@@ -545,7 +545,9 @@ final class TerminalRuntimeViewTests: XCTestCase {
         let switched = try XCTUnwrap(inspect())
         XCTAssertEqual(switched.agent?.runID, grant.runID)
         XCTAssertThrowsError(try requestRedraw(from: switched, foregroundGroup: try XCTUnwrap(newForeground))) { error in
-            XCTAssertEqual(error as? TerminalRuntimeConnectionError, .rejected("replay_redraw_unavailable"))
+            guard case .rejected("replay_redraw_unavailable")? = error as? TerminalRuntimeConnectionError else {
+                return XCTFail("Unexpected redraw error: \(error)")
+            }
         }
         XCTAssertEqual(inspect()?.outputGridSequence, final.outputGridSequence)
     }
