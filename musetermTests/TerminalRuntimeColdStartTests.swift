@@ -112,7 +112,7 @@ final class TerminalRuntimeColdStartTests: XCTestCase {
         let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
         let session = try XCTUnwrap(workspace.selectedTab)
         attach(session, executable: root.appendingPathComponent("missing-helper"))
-        try await wait { session.controller.runtimeHandle?.lastErrorStage == "startup" && session.runtimeConnectionIssue == .disconnected }
+        try await wait { session.controller.runtimeHandle?.lastErrorStage == "startup" && session.runtimeConnectionIssue == .reconnecting }
         XCTAssertFalse(session.runtimeRequiresExisting)
         XCTAssertEqual(try workspace.runtimeWorkspaceRecord().snapshot.tabs.first?.runtimeRequiresExisting, false)
         try await startService()
@@ -120,6 +120,20 @@ final class TerminalRuntimeColdStartTests: XCTestCase {
         try await wait { session.controller.runtimeHandle?.connected == true }
         XCTAssertTrue(session.runtimeRequiresExisting)
         XCTAssertNil(session.runtimeConnectionIssue)
+        XCTAssertEqual(try sessions().count, 1)
+    }
+
+    func testStartupRecoversAfterFastRetriesWithoutManualReconnect() async throws {
+        stopService()
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        let session = try XCTUnwrap(workspace.selectedTab)
+        attach(session, executable: root.appendingPathComponent("missing-helper"))
+        try await wait { session.controller.runtimeHandle?.lastErrorStage == "startup" }
+        XCTAssertFalse(session.runtimeRequiresExisting)
+        try await startService()
+        try await wait { session.controller.runtimeHandle?.connected == true }
+        XCTAssertNil(session.runtimeConnectionIssue)
+        XCTAssertTrue(session.runtimeRequiresExisting)
         XCTAssertEqual(try sessions().count, 1)
     }
 

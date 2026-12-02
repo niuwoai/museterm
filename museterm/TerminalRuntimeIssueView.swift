@@ -16,7 +16,7 @@ struct TerminalRuntimeIssueView: View {
                 } else if issue == .sessionEnded {
                     Button(L10n.string("runtime.new_local_terminal")) { session.onNewLocalTerminal?() }
                         .disabled(session.onNewLocalTerminal == nil)
-                } else if issue == .disconnected {
+                } else if issue == .disconnected || issue == .reconnecting {
                     Button(L10n.string("runtime.reconnect")) { session.controller.reconnectRuntime() }
                 } else { ProgressView().controlSize(.small) }
             }

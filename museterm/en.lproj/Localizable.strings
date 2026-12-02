@@ -1571,6 +1571,7 @@
 "attention.occurrences" = "%d reminders combined";
 "runtime.issue.connecting" = "Connecting to the terminal background service…";
 "runtime.issue.disconnected" = "Terminal connection unavailable. Reconnect to check the original session.";
+"runtime.issue.reconnecting" = "Terminal connection interrupted. Reconnecting to the original session; you can retry now.";
 "runtime.issue.outputGap" = "Earlier output is incomplete. This is the original session; resize or redraw the terminal if needed.";
 "runtime.reconnect" = "Reconnect";
 "runtime.issue.sessionEnded" = "The original terminal process has ended. You can open a new local terminal.";
