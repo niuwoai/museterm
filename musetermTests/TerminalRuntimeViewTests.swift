@@ -159,6 +159,32 @@ final class TerminalRuntimeViewTests: XCTestCase {
         XCTAssertEqual(handle.info?.generation, original.generation)
     }
 
+    func testAutomaticReconnectNoticePersistsUntilOriginalSessionResumes() async throws {
+        let (root, helper) = try await startService()
+        let session = TerminalSession(sequence: 1)
+        attach(session, launch: .init(executable: "/bin/sh", arguments: ["-c", "printf '__BANNER_READY__'; sleep 30"],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TERM": "xterm-256color"], directory: root.path),
+            root: root, helper: helper)
+        try await waitUntil("initial terminal output") { session.controller.visibleScreenText().contains("__BANNER_READY__") }
+        let handle = try XCTUnwrap(session.controller.runtimeHandle)
+        let original = try XCTUnwrap(handle.info)
+        let showOutput = handle.onOutput
+        var breakTransport = true
+        handle.onOutput = { [weak handle] response, historicalBytes, completion in
+            showOutput?(response, historicalBytes, completion)
+            if breakTransport { handle?.interruptSubscriptionForTesting() }
+        }
+        handle.interruptSubscriptionForTesting()
+        try await waitUntil("automatic reconnect notice") { session.runtimeConnectionIssue == .reconnecting }
+        XCTAssertFalse(handle.connected)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(session.runtimeConnectionIssue, .reconnecting)
+        breakTransport = false
+        try await waitUntil("original session resumed") { handle.connected && session.runtimeConnectionIssue == nil }
+        XCTAssertEqual(handle.info?.pid, original.pid)
+        XCTAssertEqual(handle.info?.generation, original.generation)
+    }
+
     func testSlowConsumerAcknowledgementKeepsSubscriptionAndReconnectRestartsIt() async throws {
         let previousDeadline = TerminalRuntimeLimits.consumerAcknowledgementDeadlineOverride
         TerminalRuntimeLimits.consumerAcknowledgementDeadlineOverride = 1
