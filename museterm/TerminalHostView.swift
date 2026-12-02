@@ -2199,6 +2199,12 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             if case TerminalRuntimeConnectionError.sessionMissing = error {
                 session?.runtimeConnectionIssue = .sessionEnded
                 session?.state = .exited(nil)
+            } else if (handle.lastErrorStage == "startup" || handle.lastErrorStage == "subscription"),
+                      let connectionError = error as? TerminalRuntimeConnectionError {
+                switch connectionError {
+                case .unavailable, .timedOut: session?.runtimeConnectionIssue = .reconnecting
+                default: session?.runtimeConnectionIssue = .disconnected
+                }
             } else {
                 session?.runtimeConnectionIssue = .disconnected
             }
@@ -2212,6 +2218,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             // means the backend is gone, so the banner has to come down at once
             // instead of waiting for the next frame to finish rendering.
             if self.session?.runtimeConnectionIssue == .disconnected
+                || self.session?.runtimeConnectionIssue == .reconnecting
                 || self.session?.runtimeConnectionIssue == .connecting {
                 self.session?.runtimeConnectionIssue = nil
             }
