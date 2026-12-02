@@ -7,6 +7,7 @@ enum RuntimeFailure: String, Error {
     case controlOwned = "control_owned", resourceLimit = "resource_limit", processLaunchFailed = "process_launch_failed"
     case writeFailed = "write_failed", resizeFailed = "resize_failed"
     case inputEchoChanged = "input_echo_changed", inputForegroundChanged = "input_foreground_changed"
+    case replayRedrawUnavailable = "replay_redraw_unavailable"
 }
 
 final class RuntimeSession {
@@ -33,6 +34,15 @@ final class RuntimeSession {
     private let attention: TerminalAttentionStore
     private(set) var reminderPolicy: TerminalReminderPolicy
     private let events: TerminalSessionEventStore
+    private struct ReplayRedraw {
+        static let settleTime: TimeInterval = 0.3
+        static let maximumWait: TimeInterval = 1.25
+        let grid: TerminalRuntimeGrid
+        let offset: UInt64
+        let startedAt: TimeInterval
+    }
+    private var replayRedraw: ReplayRedraw?
+    private var willDeepForeground: (runID: UUID, group: pid_t)?
 
     init(id: UUID, launch: TerminalRuntimeLaunch, nativeRoot: URL, events: TerminalSessionEventStore,
          attention: TerminalAttentionStore) throws {
@@ -128,6 +138,13 @@ final class RuntimeSession {
             events.publish(tabID: id, kind: .agentChanged, agent: agentMonitor.snapshot)
         }
         return value
+    }
+
+    func bindAgent(kind: TerminalAgentKind, commandID: UUID? = nil) throws -> TerminalAgentGrant {
+        let group = fd >= 0 && kind == .willdeep ? tcgetpgrp(fd) : 0
+        let grant = try updateAgent { try $0.bind(kind: kind, commandID: commandID, now: Date()) }
+        willDeepForeground = group > 0 ? (grant.runID, group) : nil
+        return grant
     }
 
     func validate(_ request: TerminalRuntimeRequest, control: Bool = false) throws {
@@ -250,14 +267,62 @@ final class RuntimeSession {
               (1...1000).contains(columns), (1...1000).contains(rows), running, fd >= 0 else {
             throw RuntimeFailure.resizeFailed
         }
-        guard columns != self.columns || rows != self.rows else { return }
-        // Journal pending output before the ioctl can wake the child with SIGWINCH.
+        if columns != self.columns || rows != self.rows {
+            try readOutput()
+            try applyGrid(.init(columns: columns, rows: rows))
+        }
+        // A real layout request wins even if it matches the temporary grid.
+        replayRedraw = nil
+    }
+
+    func redrawAfterReplayGap(_ request: TerminalRuntimeRequest) throws {
+        guard replayRedraw == nil, running, fd >= 0 else { throw RuntimeFailure.replayRedrawUnavailable }
+        // Drain output first: a shell marker can end the WillDeep run.
         try readOutput()
-        guard fd >= 0, museterm_pty_resize(fd, Int32(columns), Int32(rows)) == 0 else {
+        let head = journal.head(includingGrid: true)
+        guard fd >= 0, owner == nil, let agent = agentMonitor.snapshot,
+              agent.kind == .willdeep, agent.source == .integration, agent.runID == request.expectedAgentRunID,
+              agent.activity != .exited, agent.reason != .expired,
+              let replayed = request.after, replayed.generation == head.generation,
+              replayed.gridSequence == head.gridSequence, replayed.offset <= head.offset,
+              request.columns == columns, request.rows == rows,
+              let foreground = request.expectedForegroundPID, foreground > 0,
+              let binding = willDeepForeground, binding.runID == agent.runID, binding.group == foreground,
+              tcgetpgrp(fd) == foreground, museterm_pty_echo(fd) == 0,
+              try journal.read(after: nil, limit: 1, includingGrid: true).hasGap else {
+            throw RuntimeFailure.replayRedrawUnavailable
+        }
+        // Vary rows, not columns, to avoid reflowing shell scrollback.
+        let grid = TerminalRuntimeGrid(columns: columns, rows: rows)
+        let temporaryRows = rows == 1_000 ? rows - 1 : rows + 1
+        try applyGrid(.init(columns: columns, rows: temporaryRows))
+        replayRedraw = .init(grid: grid, offset: head.offset, startedAt: ProcessInfo.processInfo.systemUptime)
+    }
+
+    func restoreReplayRedrawIfDue() {
+        guard let redraw = replayRedraw else { return }
+        guard running, fd >= 0 else { replayRedraw = nil; return }
+        let elapsed = ProcessInfo.processInfo.systemUptime - redraw.startedAt
+        guard elapsed >= ReplayRedraw.maximumWait ||
+            (elapsed >= ReplayRedraw.settleTime && journal.cursor.offset > redraw.offset) else { return }
+        // The runtime owns both changes, even if the viewer detached after the
+        // first resize. Successful ordinary resize requests clear this state.
+        replayRedraw = nil
+        do {
+            try readOutput()
+            guard fd >= 0 else { return }
+            try applyGrid(redraw.grid)
+        } catch {
+            NSLog("MuseTerm runtime could not restore the terminal grid after replay redraw: %@", String(describing: error))
+        }
+    }
+
+    private func applyGrid(_ grid: TerminalRuntimeGrid) throws {
+        guard fd >= 0, museterm_pty_resize(fd, Int32(grid.columns), Int32(grid.rows)) == 0 else {
             throw RuntimeFailure.resizeFailed
         }
-        journal.recordResize(.init(columns: columns, rows: rows))
-        self.columns = columns; self.rows = rows
+        journal.recordResize(grid)
+        columns = grid.columns; rows = grid.rows
         revision += 1
     }
 

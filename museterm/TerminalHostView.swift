@@ -2132,6 +2132,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         }
         var didBecomeReady = false
         var appliedGrid: TerminalRuntimeGrid?
+        var initialReplayHadGap = false
         handle.onOutput = { [weak self, weak handle] response, historicalBytes, consumed in
             guard let self, let handle, self.runtimeHandle === handle, let session = self.session else { consumed(); return }
             self.runtimeForegroundPID = response.foregroundPID
@@ -2147,6 +2148,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                 appliedGrid = grid
             }
             if response.hasGap == true {
+                initialReplayHadGap = initialReplayThrough != nil
                 self.terminalView.beginTruncatedRuntimeReplay()
                 self.terminalView.feed(text: "\u{1b}[0m\u{1b}[2J\u{1b}[H")
             }
@@ -2165,7 +2167,22 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                     self.terminalView.setRuntimeGridControl(ordered: ordered)
                     if self.canStartProcess {
                         didSynchronizeInitialSize = true
-                        self.terminalView.synchronizeTerminalSizeWithBackend()
+                        // A normal layout resize already requests a repaint. Only
+                        // recover explicitly when the restored PTY is at the same size.
+                        let needsRedraw = initialReplayFinished && initialReplayHadGap && ordered && !self.isTerminating
+                        let requestedRedraw: Bool
+                        if needsRedraw, let grid = appliedGrid, let layout = self.terminalView.layoutGridDimensions,
+                           grid.columns == layout.cols, grid.rows == layout.rows {
+                            requestedRedraw = handle.redrawWillDeepAfterReplayGap(grid: grid, cursor: response.cursor,
+                                                                                   foregroundPID: self.runtimeForegroundPID) { [weak self, weak handle] in
+                                guard let self, let handle, self.runtimeHandle === handle,
+                                      self.canStartProcess, !self.isTerminating else { return }
+                                self.terminalView.synchronizeTerminalSizeWithBackend()
+                            }
+                        } else {
+                            requestedRedraw = false
+                        }
+                        if !requestedRedraw { self.terminalView.synchronizeTerminalSizeWithBackend() }
                     }
                 }
                 consumed()

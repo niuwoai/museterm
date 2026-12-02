@@ -77,6 +77,7 @@ final class RuntimeServer {
                     } catch { session.close() }
                 }
             }
+            for session in sessions.values { session.restoreReplayRedrawIfDue() }
             publishSubscriptions()
             expireClients()
             if shutdownRequested && sessions.isEmpty && retired.isEmpty && waits.pendingCount == 0 && waits.completions.isEmpty
@@ -169,7 +170,8 @@ final class RuntimeServer {
         var response = TerminalRuntimeResponse(serviceEpoch: epoch, id: request.id, action: request.action)
         response.features = [TerminalRuntimeLimits.restartExitedFeature, TerminalRuntimeLimits.agentToolsFeature,
                              TerminalRuntimeLimits.eventWaitFeature, TerminalRuntimeLimits.commandLifecycleFeature,
-                             TerminalRuntimeLimits.terminalAttentionFeature, TerminalRuntimeLimits.outputGridFeature]
+                             TerminalRuntimeLimits.terminalAttentionFeature, TerminalRuntimeLimits.outputGridFeature,
+                             TerminalRuntimeLimits.replayRedrawFeature]
         do {
             guard request.protocolVersion == TerminalRuntimeLimits.protocolVersion else {
                 response.ok = false; response.error = "incompatible_protocol"; return response
@@ -218,7 +220,7 @@ final class RuntimeServer {
                     try session.configureReminders(policy)
                 case .bindAgent:
                     guard session.running, let kind = request.agentKind else { throw TerminalAgentReportError.unavailable }
-                    response.agentGrant = try session.updateAgent { try $0.bind(kind: kind, commandID: request.commandID, now: Date()) }
+                    response.agentGrant = try session.bindAgent(kind: kind, commandID: request.commandID)
                 case .reportAgent:
                     guard session.running else { throw TerminalAgentReportError.unavailable }
                     guard let report = request.agentReport else { throw TerminalAgentReportError.invalidState }
@@ -246,6 +248,7 @@ final class RuntimeServer {
                     try fillOutput(&response, session: session, after: request.after, includingGrid: request.includeOutputGrid == true)
                 case .input: response.echoEnabled = try session.input(request)
                 case .resize: try session.resize(request)
+                case .redrawAfterReplayGap: try session.redrawAfterReplayGap(request)
                 case .acquireControl, .renewControl, .releaseControl: try session.updateControl(request)
                 case .close:
                     try session.validate(request, control: true)
@@ -263,8 +266,8 @@ final class RuntimeServer {
                     response.attention = attention.activeItems.filter { $0.tabID == id }
                 }
             }
-            if [.create, .restartExited, .bindAgent, .reportAgent, .input, .resize, .close, .acquireControl, .renewControl, .releaseControl,
-                .acknowledgeAttention, .configureReminders].contains(request.action) {
+            if [.create, .restartExited, .bindAgent, .reportAgent, .input, .resize, .redrawAfterReplayGap, .close,
+                .acquireControl, .renewControl, .releaseControl, .acknowledgeAttention, .configureReminders].contains(request.action) {
                 replies[request.id] = response; replyOrder.append(request.id)
                 if replyOrder.count > Self.maximumRememberedRequests { replies[replyOrder.removeFirst()] = nil }
             }
