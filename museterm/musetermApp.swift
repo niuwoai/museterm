@@ -41,6 +41,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         PerformanceWatchdog.shared.stop()
+        // Closing the mobile-access gateway invalidates every temporary pairing
+        // before the process exits.
+        MobileLANGatewayManager.shared.shutdown()
         // Closing a floating window during teardown must still detach its PTY.
         TerminalWindowCloseState.isAppTerminating = true
     }

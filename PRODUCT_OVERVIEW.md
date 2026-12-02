@@ -1,6 +1,8 @@
 # Product Overview
 
-> 最后更新：2026-12-02 | 当前版本：v1.264.0-rc12
+> 最后更新：2026-12-02 | 当前版本：v1.265.0-rc1
+
+设置中的[移动端接入](docs/MOBILE_LAN_CONTINUATION.md)可让配对的 WillDeep Android 同网接回指定的后台聊天，不占终端标签。查看、发送与新建由 Mac 按设备独立授权。
 
 ## 项目简介
 

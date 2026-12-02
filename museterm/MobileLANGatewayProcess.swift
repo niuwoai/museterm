@@ -1,0 +1,429 @@
+import Darwin
+import Foundation
+
+/// Serializes management requests over the gateway's stdin/stdout NDJSON
+/// channel and matches replies strictly by request id. All methods are
+/// confined to the process's private serial queue; callers must not use this
+/// type from other threads directly.
+nonisolated final class MobileLANGatewayConnection {
+    private struct PendingRequest {
+        let completion: (Result<Data, MobileLANGatewayError>) -> Void
+        let timeout: DispatchWorkItem
+    }
+
+    private let writeHandle: FileHandle
+    private let queue: DispatchQueue
+    private let requestTimeout: TimeInterval
+    private var pending: [String: PendingRequest] = [:]
+    private var buffer = Data()
+    private var closedError: MobileLANGatewayError?
+
+    /// Called once when the channel closes. Executed on the gateway queue.
+    var onClose: ((MobileLANGatewayError) -> Void)?
+
+    init(writeHandle: FileHandle, queue: DispatchQueue, requestTimeout: TimeInterval = MobileLANProtocol.requestTimeout) {
+        self.writeHandle = writeHandle
+        self.queue = queue
+        self.requestTimeout = requestTimeout
+    }
+
+    func send(
+        _ request: MobileLANGatewayRequest,
+        completion: @escaping (Result<Data, MobileLANGatewayError>) -> Void
+    ) {
+        if let closedError {
+            completion(.failure(closedError))
+            return
+        }
+
+        let timeout = DispatchWorkItem { [weak self] in
+            self?.timeOut(requestID: request.id)
+        }
+        pending[request.id] = PendingRequest(completion: completion, timeout: timeout)
+        queue.asyncAfter(deadline: .now() + requestTimeout, execute: timeout)
+
+        do {
+            try writeHandle.write(contentsOf: request.encodedLine())
+        } catch {
+            // Never include the underlying error text: it may contain payload
+            // data from the transport layer.
+            pending.removeValue(forKey: request.id)
+            timeout.cancel()
+            completion(.failure(.local(.launchFailed)))
+        }
+    }
+
+    /// Appends stdout bytes. Lines are split on LF; malformed or unmatched
+    /// lines are ignored so one bad line cannot poison other in-flight
+    /// requests. A pending request still times out on its own.
+    func ingest(_ data: Data) {
+        buffer.append(data)
+        while let newline = buffer.firstIndex(of: 0x0A) {
+            let line = Data(buffer[buffer.startIndex..<newline])
+            buffer.removeSubrange(buffer.startIndex...newline)
+            handleLine(line)
+        }
+    }
+
+    func close(_ error: MobileLANGatewayError) {
+        guard closedError == nil else { return }
+        closedError = error
+        let requests = pending
+        pending.removeAll()
+        for (_, request) in requests {
+            request.timeout.cancel()
+            request.completion(.failure(error))
+        }
+        onClose?(error)
+    }
+
+    private func handleLine(_ line: Data) {
+        guard !line.isEmpty,
+              let parsed = try? JSONSerialization.jsonObject(with: line),
+              let object = parsed as? [String: Any],
+              let id = object["id"] as? String,
+              let request = pending.removeValue(forKey: id) else {
+            return
+        }
+        request.timeout.cancel()
+
+        guard let ok = object["ok"] as? Bool else {
+            request.completion(.failure(.malformedReply))
+            return
+        }
+
+        if ok {
+            let dataObject = object["data"] ?? [String: Any]()
+            guard JSONSerialization.isValidJSONObject(dataObject),
+                  let data = try? JSONSerialization.data(withJSONObject: dataObject) else {
+                request.completion(.failure(.malformedReply))
+                return
+            }
+            request.completion(.success(data))
+        } else {
+            let rawCode = (object["error"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let code = (rawCode?.isEmpty == false ? rawCode : nil) ?? "unknown"
+            request.completion(.failure(.remote(code: code)))
+        }
+    }
+
+    private func timeOut(requestID: String) {
+        guard let request = pending.removeValue(forKey: requestID) else { return }
+        request.completion(.failure(.timedOut))
+    }
+}
+
+/// Owns one `willdeep mobile-lan --bind <private-ipv4:port>` child. It is only
+/// created after the user explicitly enables mobile access. The gateway only
+/// connects to a running Daemon.
+nonisolated final class MobileLANGatewayProcess {
+    nonisolated struct Configuration: Equatable {
+        let executableURL: URL
+        let bindAddress: String
+        let port: Int
+
+        var bindArgument: String {
+            MobileLANLaunchValidation.bindArgument(address: bindAddress, port: port)
+        }
+
+        var validationError: MobileLANGatewayError? {
+            if let addressError = MobileLANLaunchValidation.bindAddressError(bindAddress) {
+                return addressError
+            }
+            if let portError = MobileLANLaunchValidation.portError(port) {
+                return portError
+            }
+            guard FileManager.default.isExecutableFile(atPath: executableURL.path) else {
+                return .local(.executableMissing)
+            }
+            return nil
+        }
+    }
+
+    private let configuration: Configuration
+    private let queue = DispatchQueue(label: "im.some.museterm.mobile-lan.gateway")
+    private var process: Process?
+    private var stdinHandle: FileHandle?
+    private var stdoutHandle: FileHandle?
+    private var stderrHandle: FileHandle?
+    private var connection: MobileLANGatewayConnection?
+    private var startCompletion: ((Result<String, MobileLANGatewayError>) -> Void)?
+    private var readyTimeoutItem: DispatchWorkItem?
+    private var forcedStopItem: DispatchWorkItem?
+    private var stopCompletion: (() -> Void)?
+    private var buffer = Data()
+    private var isReady = false
+    private var isExiting = false
+    private var reportedExit = false
+
+    /// Called on the gateway queue after the child exits.
+    var onExit: ((Int32) -> Void)?
+
+    init(configuration: Configuration) {
+        self.configuration = configuration
+    }
+
+    var isRunning: Bool {
+        queue.sync { process?.isRunning == true && !isExiting }
+    }
+
+    /// Starts the child and waits for the ready line. The completion is
+    /// evaluated on the gateway queue.
+    func start(completion: @escaping (Result<String, MobileLANGatewayError>) -> Void) {
+        queue.async { [self] in
+            guard process == nil else {
+                completion(.failure(.local(.alreadyRunning)))
+                return
+            }
+            if let error = configuration.validationError {
+                completion(.failure(error))
+                return
+            }
+
+            startCompletion = completion
+
+            let child = Process()
+            child.executableURL = configuration.executableURL
+            child.arguments = ["mobile-lan", "--bind", configuration.bindArgument]
+            child.environment = MobileLANChildEnvironment.filtered()
+            child.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
+
+            let stdinPipe = Pipe()
+            let stdoutPipe = Pipe()
+            let stderrPipe = Pipe()
+            child.standardInput = stdinPipe
+            child.standardOutput = stdoutPipe
+            child.standardError = stderrPipe
+
+            _ = fcntl(stdinPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+
+            process = child
+            stdinHandle = stdinPipe.fileHandleForWriting
+            stdoutHandle = stdoutPipe.fileHandleForReading
+            stderrHandle = stderrPipe.fileHandleForReading
+
+            stdoutPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+                let data = handle.availableData
+                guard let self else { return }
+                self.queue.async { self.consumeStdout(data) }
+            }
+            stderrPipe.fileHandleForReading.readabilityHandler = { handle in
+                // Drain but discard. Gateway stderr may contain pairing
+                // material, so it must never reach logs or the UI.
+                _ = handle.availableData
+            }
+            child.terminationHandler = { [weak self] proc in
+                guard let self else { return }
+                self.queue.async { self.handleExit(status: proc.terminationStatus) }
+            }
+
+            do {
+                try child.run()
+            } catch {
+                self.failStart(.local(.launchFailed))
+                return
+            }
+
+            let timeout = DispatchWorkItem { [weak self] in
+                self?.failStart(.timedOut)
+            }
+            readyTimeoutItem = timeout
+            queue.asyncAfter(deadline: .now() + MobileLANProtocol.readyTimeout, execute: timeout)
+        }
+    }
+
+    /// Sends one request. The completion runs on the gateway queue.
+    func request(
+        _ request: MobileLANGatewayRequest,
+        completion: @escaping (Result<Data, MobileLANGatewayError>) -> Void
+    ) {
+        queue.async { [self] in
+            guard isReady, !isExiting, let connection else {
+                completion(.failure(.local(.notRunning)))
+                return
+            }
+            connection.send(request, completion: completion)
+        }
+    }
+
+    /// Sends `action=stop`, then closes stdin (EOF) and escalates to SIGTERM
+    /// if the child does not exit within the grace period. Completion runs on
+    /// the gateway queue.
+    func stop(completion: (() -> Void)? = nil) {
+        queue.async { [self] in
+            if isExiting {
+                stopCompletion = completion
+                return
+            }
+            isExiting = true
+            stopCompletion = completion
+
+            if let connection {
+                connection.send(MobileLANGatewayRequest(action: .stop)) { _ in }
+                connection.close(.local(.gatewayStopped))
+                self.connection = nil
+            }
+
+            // stdin EOF is the documented stop signal, even if the stop
+            // request could not be written.
+            stdinHandle?.closeFile()
+            stdinHandle = nil
+
+            guard let process, process.isRunning else {
+                finishStop()
+                return
+            }
+            let forced = DispatchWorkItem { [weak self] in
+                self?.terminateForcibly()
+            }
+            forcedStopItem = forced
+            queue.asyncAfter(deadline: .now() + MobileLANProtocol.stopGracePeriod, execute: forced)
+        }
+    }
+
+    /// Synchronous teardown for application termination. Closing stdin makes
+    /// the gateway drop every temporary pairing.
+    func shutdown() {
+        queue.sync {
+            isExiting = true
+            stdinHandle?.closeFile()
+            stdinHandle = nil
+            connection?.close(.local(.gatewayStopped))
+            connection = nil
+            readyTimeoutItem?.cancel()
+            forcedStopItem?.cancel()
+            closeReadHandles()
+            if let process, process.isRunning {
+                process.terminate()
+            }
+            process = nil
+        }
+    }
+
+    private func consumeStdout(_ data: Data) {
+        if data.isEmpty {
+            // EOF: the child closed stdout. Stop requests and wait for the
+            // termination handler; a pending start fails immediately.
+            if !isReady {
+                failStart(.local(.gatewayStopped))
+            }
+            connection?.close(.local(.gatewayStopped))
+            return
+        }
+
+        buffer.append(data)
+        while let newline = buffer.firstIndex(of: 0x0A) {
+            let line = Data(buffer[buffer.startIndex..<newline])
+            buffer.removeSubrange(buffer.startIndex...newline)
+            guard !line.isEmpty else { continue }
+
+            if !isReady {
+                guard let ready = try? JSONDecoder().decode(MobileLANGatewayReady.self, from: line),
+                      let baseURL = ready.validatedBaseURL else {
+                    failStart(.malformedReply)
+                    return
+                }
+                guard let writeHandle = stdinHandle else {
+                    failStart(.local(.launchFailed))
+                    return
+                }
+                readyTimeoutItem?.cancel()
+                readyTimeoutItem = nil
+                isReady = true
+
+                let channel = MobileLANGatewayConnection(writeHandle: writeHandle, queue: queue)
+                channel.onClose = { [weak self] error in
+                    self?.handleChannelClose(error)
+                }
+                connection = channel
+
+                let completion = startCompletion
+                startCompletion = nil
+                completion?(.success(baseURL.absoluteString))
+            } else {
+                var framed = line
+                framed.append(0x0A)
+                connection?.ingest(framed)
+            }
+        }
+    }
+
+    private func handleChannelClose(_ error: MobileLANGatewayError) {
+        // A channel close caused by the child exiting is reported through
+        // handleExit. A close while the child still lives means the protocol
+        // endpoint is gone; tear the child down so it cannot linger.
+        guard !isExiting, reportedExit == false else { return }
+        if !isReady {
+            failStart(error)
+        }
+        if let process, process.isRunning {
+            process.terminate()
+        }
+    }
+
+    private func failStart(_ error: MobileLANGatewayError) {
+        readyTimeoutItem?.cancel()
+        readyTimeoutItem = nil
+        let completion = startCompletion
+        startCompletion = nil
+        closeReadHandles()
+        stdinHandle?.closeFile()
+        stdinHandle = nil
+        if let process, process.isRunning {
+            process.terminate()
+        }
+        process = nil
+        isExiting = true
+        completion?(.failure(error))
+    }
+
+    private func handleExit(status: Int32) {
+        guard !reportedExit else { return }
+        reportedExit = true
+        readyTimeoutItem?.cancel()
+        readyTimeoutItem = nil
+        forcedStopItem?.cancel()
+        forcedStopItem = nil
+
+        if !isReady {
+            let completion = startCompletion
+            startCompletion = nil
+            completion?(.failure(.local(.gatewayStopped)))
+        }
+
+        connection?.close(.local(.gatewayStopped))
+        connection = nil
+        closeReadHandles()
+        process = nil
+        finishStop()
+        onExit?(status)
+    }
+
+    private func terminateForcibly() {
+        guard let process, process.isRunning else {
+            finishStop()
+            return
+        }
+        process.terminate()
+    }
+
+    private func finishStop() {
+        forcedStopItem?.cancel()
+        forcedStopItem = nil
+        let completion = stopCompletion
+        stopCompletion = nil
+        completion?()
+    }
+
+    private func closeReadHandles() {
+        stdoutHandle?.readabilityHandler = nil
+        stderrHandle?.readabilityHandler = nil
+        try? stdoutHandle?.close()
+        try? stderrHandle?.close()
+        stdoutHandle = nil
+        stderrHandle = nil
+        buffer.removeAll(keepingCapacity: false)
+    }
+
+}

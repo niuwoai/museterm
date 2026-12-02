@@ -118,6 +118,8 @@ struct SettingsView: View {
             toolsSection
         case .plugins:
             pluginsSection
+        case .mobileLAN:
+            MobileLANSettingsView(manager: MobileLANGatewayManager.shared)
         }
     }
 
@@ -1270,6 +1272,7 @@ private enum SettingsTab: CaseIterable, Identifiable {
     case ai
     case tools
     case plugins
+    case mobileLAN
 
     var id: Self { self }
 
@@ -1287,6 +1290,7 @@ private enum SettingsTab: CaseIterable, Identifiable {
         case .ai: return "settings.tab.ai"
         case .tools: return "settings.tab.tools"
         case .plugins: return "settings.tab.plugins"
+        case .mobileLAN: return "settings.tab.mobile_lan"
         }
     }
 
@@ -1304,6 +1308,7 @@ private enum SettingsTab: CaseIterable, Identifiable {
         case .ai: return "sparkles"
         case .tools: return "hammer"
         case .plugins: return "puzzlepiece.extension"
+        case .mobileLAN: return "wifi"
         }
     }
 }
@@ -1336,7 +1341,7 @@ private enum SettingsGroup: CaseIterable, Identifiable {
         case .terminal:
             return [.behavior, .sidebar]
         case .connections:
-            return [.profiles]
+            return [.profiles, .mobileLAN]
         case .notifications:
             return [.notifications]
         case .intelligence:
