@@ -87,7 +87,7 @@ final class TerminalRuntimeSessionHandle {
                 self.lastError = (error as? TerminalRuntimeConnectionError) ?? .unavailable
                 self.lastErrorStage = stage
                 self.onFailure?(error)
-                if stage == "input", !wasRecovering,
+                if (stage == "input" || stage == TerminalRuntimeAction.inspectInput.rawValue), !wasRecovering,
                    let connectionError = error as? TerminalRuntimeConnectionError {
                     switch connectionError {
                     case .unavailable, .timedOut: self.reconnect()
@@ -483,6 +483,7 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
                             }
                         }
                         outputCursor = response.cursor
+                        reportedProlongedFailure = false
                         lastAcknowledgedAt = ProcessInfo.processInfo.systemUptime
                         if connectedAt == nil { connectedAt = lastAcknowledgedAt }
                         if isStopped || !isCurrentReader(generation) { return }

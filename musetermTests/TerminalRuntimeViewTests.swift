@@ -148,6 +148,15 @@ final class TerminalRuntimeViewTests: XCTestCase {
         XCTAssertEqual(handle.info?.generation, original.generation)
         XCTAssertEqual(failures, 1)
         XCTAssertNil(handle.lastError)
+
+        // Another short-lived outage must report failure again after recovery.
+        breakTransport = true
+        handle.interruptSubscriptionForTesting()
+        try await waitUntil("second prolonged interruption") { failures == 2 }
+        breakTransport = false
+        try await waitUntil("second automatic recovery") { handle.connected }
+        XCTAssertEqual(handle.info?.pid, original.pid)
+        XCTAssertEqual(handle.info?.generation, original.generation)
     }
 
     func testSlowConsumerAcknowledgementKeepsSubscriptionAndReconnectRestartsIt() async throws {
