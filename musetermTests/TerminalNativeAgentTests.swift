@@ -81,9 +81,17 @@ final class TerminalNativeAgentTests: XCTestCase {
     func testNativeIdentityMetadataRejectsTextAndDoesNotGuessScreens() throws {
         let tab = TerminalSession(sequence: 1)
         let grant = try tab.bindAgent(kind: .willdeep)
-        XCTAssertThrowsError(try tab.reportAgent(TerminalAgentReport(instanceID: grant.instanceID, runID: grant.runID,
+        // Task titles may contain words; characters that could turn metadata
+        // into command text (quotes, shell punctuation, control bytes) stay refused.
+        try tab.reportAgent(TerminalAgentReport(instanceID: grant.instanceID, runID: grant.runID,
             token: grant.token, sequence: 1, activity: .working,
-            context: TerminalAgentReportedContext(sessionID: UUID(), taskID: "private command text with spaces"))))
+            context: TerminalAgentReportedContext(sessionID: UUID(), taskID: "private command text with spaces")))
+        XCTAssertThrowsError(try tab.reportAgent(TerminalAgentReport(instanceID: grant.instanceID, runID: grant.runID,
+            token: grant.token, sequence: 2, activity: .working,
+            context: TerminalAgentReportedContext(sessionID: UUID(), taskID: "rm -rf \"$(whoami)\""))))
+        XCTAssertThrowsError(try tab.reportAgent(TerminalAgentReport(instanceID: grant.instanceID, runID: grant.runID,
+            token: grant.token, sequence: 3, activity: .working,
+            context: TerminalAgentReportedContext(sessionID: UUID(), title: "line\nbreak"))))
         XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .willdeep,
             screen: "Do you want to proceed?\n❯ 1. Yes\n2. No").activity, .unknown)
     }
