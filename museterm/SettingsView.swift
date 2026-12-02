@@ -1518,6 +1518,7 @@ private struct AIProviderSettingsSection: View {
     @Binding var statusMessage: String
     let onSaveAPIKey: () -> Bool
     @State private var modelCandidates: [String] = []
+    @State private var modelRowWidth: CGFloat = 560
     @State private var modelDiscoveryMessage = ""
     @State private var isLoadingModels = false
 
@@ -1653,39 +1654,52 @@ private struct AIProviderSettingsSection: View {
                         .foregroundStyle(.secondary)
                 }
             } else if !modelCandidates.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(modelCandidates, id: \.self) { model in
-                            Button {
-                                preferences.aiModel = model
-                                statusMessage = L10n.format("settings.ai.models.selected", model)
-                            } label: {
-                                Text(model)
-                                    .font(.caption2.weight(.medium))
-                                    .lineLimit(1)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(
-                                        preferences.aiModel == model
-                                            ? preferences.skin.selectionFill
-                                            : preferences.skin.controlFill
-                                    )
-                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .strokeBorder(
-                                                preferences.aiModel == model
-                                                    ? preferences.skin.accent.opacity(0.5)
-                                                    : preferences.skin.hairline,
-                                                lineWidth: 1
-                                            )
-                                    )
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(SettingsChipLayout.balancedRows(modelCandidates, availableWidth: modelRowWidth).enumerated()), id: \.offset) { _, row in
+                        HStack(spacing: 6) {
+                            ForEach(row, id: \.self) { model in
+                                Button {
+                                    preferences.aiModel = model
+                                    statusMessage = L10n.format("settings.ai.models.selected", model)
+                                } label: {
+                                    Text(model)
+                                        .font(.caption2.weight(.medium))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(
+                                            preferences.aiModel == model
+                                                ? preferences.skin.selectionFill
+                                                : preferences.skin.controlFill
+                                        )
+                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                .strokeBorder(
+                                                    preferences.aiModel == model
+                                                        ? preferences.skin.accent.opacity(0.5)
+                                                        : preferences.skin.hairline,
+                                                    lineWidth: 1
+                                                )
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .layoutPriority(-1)
                             }
-                            .buttonStyle(.plain)
+                            Spacer(minLength: 0)
                         }
                     }
-                    .padding(.vertical, 1)
                 }
+                .padding(.vertical, 1)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear
+                            .onAppear { modelRowWidth = proxy.size.width }
+                            .onChange(of: proxy.size.width) { width in modelRowWidth = width }
+                    }
+                )
             } else if !modelDiscoveryMessage.isEmpty {
                 Text(modelDiscoveryMessage)
                     .font(.caption2)

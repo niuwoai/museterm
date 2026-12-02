@@ -149,7 +149,7 @@ final class RuntimeNativeBridge {
                 guard request.agentKind == .willdeep, session.nativeAgentContext.authorizes(request.nativeAgentToken) else {
                     throw TerminalAgentReportError.invalidCapability
                 }
-                response.agentGrant = try session.updateAgent { try $0.bind(kind: .willdeep, now: Date()) }
+                response.agentGrant = try session.bindAgent(kind: .willdeep)
             case "report_agent_state":
                 guard let report = request.agentReport else { throw TerminalAgentReportError.invalidState }
                 try session.updateAgent { try $0.report(report, now: Date()) }

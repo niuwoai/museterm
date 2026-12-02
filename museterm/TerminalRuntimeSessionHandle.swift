@@ -126,6 +126,20 @@ final class TerminalRuntimeSessionHandle {
         io.perform(.resize, expected: info, columns: columns, rows: rows)
     }
 
+    /// WillDeep redraws the full screen on a real grid change, but not on a same-size resize.
+    func redrawWillDeepAfterReplayGap(grid: TerminalRuntimeGrid, cursor: TerminalRuntimeOutputCursor?, foregroundPID: Int32?,
+                                     onUnavailable: @escaping () -> Void) -> Bool {
+        guard connected, features.contains(TerminalRuntimeLimits.replayRedrawFeature),
+              let info, info.running, info.controlOwner == nil, let agent = info.agent,
+              agent.kind == .willdeep, agent.source == .integration, agent.activity != .exited, agent.reason != .expired,
+              let cursor, cursor.gridSequence != nil, let foregroundPID, foregroundPID > 0 else { return false }
+        io.perform(.redrawAfterReplayGap, expected: info, columns: grid.columns, rows: grid.rows,
+                   replayedThrough: cursor, expectedForegroundPID: foregroundPID, expectedAgentRunID: agent.runID) { result in
+            if case .failure = result { DispatchQueue.main.async { onUnavailable() } }
+        }
+        return true
+    }
+
     func prepareInput(completion: @escaping (Result<TerminalRuntimeInputPreparation, Error>) -> Void) {
         guard connected, let info, info.running else { completion(.failure(TerminalRuntimeConnectionError.unavailable)); return }
         io.perform(.inspectInput, expected: info) { result in
@@ -538,6 +552,7 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
 
     func perform(_ action: TerminalRuntimeAction, expected: TerminalRuntimeSessionInfo, owner: String? = nil,
                  columns: Int? = nil, rows: Int? = nil,
+                 replayedThrough: TerminalRuntimeOutputCursor? = nil, expectedForegroundPID: Int32? = nil, expectedAgentRunID: UUID? = nil,
                  attentionID: UUID? = nil, attentionVersion: Int? = nil,
                  agentKind: TerminalAgentKind? = nil, agentReport: TerminalAgentReport? = nil, commandID: UUID? = nil,
                  reminderPolicy: TerminalReminderPolicy? = nil,
@@ -547,8 +562,13 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
             do {
                 let connection = try TerminalRuntimeConnection(root: root)
                 defer { connection.close() }
-                let feature = action == .configureReminders ? TerminalRuntimeLimits.terminalAttentionFeature
-                    : [.bindAgent, .reportAgent, .getAgentState].contains(action) ? TerminalRuntimeLimits.agentToolsFeature : nil
+                let feature: String?
+                switch action {
+                case .configureReminders: feature = TerminalRuntimeLimits.terminalAttentionFeature
+                case .bindAgent, .reportAgent, .getAgentState: feature = TerminalRuntimeLimits.agentToolsFeature
+                case .redrawAfterReplayGap: feature = TerminalRuntimeLimits.replayRedrawFeature
+                default: feature = nil
+                }
                 let info = try current(connection, expected: expected, requiring: feature)
                 if [.acquireControl, .renewControl, .releaseControl].contains(action), info.controlEpoch != expected.controlEpoch {
                     throw TerminalRuntimeConnectionError.rejected("control_changed")
@@ -556,6 +576,8 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
                 var request = TerminalRuntimeRequest(action: action)
                 request.sessionID = id; request.generation = info.generation; request.controlEpoch = info.controlEpoch
                 request.owner = owner; request.columns = columns; request.rows = rows
+                request.after = replayedThrough; request.expectedForegroundPID = expectedForegroundPID
+                request.expectedAgentRunID = expectedAgentRunID
                 request.attentionID = attentionID; request.attentionVersion = attentionVersion
                 request.agentKind = agentKind; request.agentReport = agentReport; request.commandID = commandID
                 request.reminderPolicy = reminderPolicy
@@ -565,7 +587,9 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
             } catch {
                 completion?(.failure(error))
                 if case TerminalRuntimeConnectionError.rejected = error { return }
-                if !isStopped { onFailure?(error, action.rawValue) }
+                if action == .redrawAfterReplayGap {
+                    NSLog("MuseTerm could not request a terminal redraw: %@", String(describing: error))
+                } else if !isStopped { onFailure?(error, action.rawValue) }
             }
         }
     }
