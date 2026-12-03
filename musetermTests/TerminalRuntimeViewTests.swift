@@ -11,10 +11,13 @@ final class TerminalRuntimeViewTests: XCTestCase {
         XCTAssertEqual(policy.nextDelay(for: TerminalRuntimeConnectionError.unavailable, healthyFor: 1), 1)
         XCTAssertEqual(policy.nextDelay(for: TerminalRuntimeConnectionError.timedOut, healthyFor: 2), 3)
         XCTAssertNil(policy.nextDelay(for: TerminalRuntimeConnectionError.unavailable, healthyFor: 0))
-        XCTAssertEqual(policy.nextDelay(for: TerminalRuntimeConnectionError.timedOut, healthyFor: 30), 0.25)
+        XCTAssertEqual(policy.nextDelay(for: TerminalRuntimeConnectionError.unavailable, healthyFor: 0, sustained: true), 5)
+        XCTAssertEqual(policy.nextDelay(for: TerminalRuntimeConnectionError.timedOut, healthyFor: 0, sustained: true), 5)
+        XCTAssertEqual(policy.nextDelay(for: TerminalRuntimeConnectionError.timedOut, healthyFor: 30, sustained: true), 0.25)
         for error in [TerminalRuntimeConnectionError.serviceChanged, .invalidCapability, .invalidResponse,
                       .incompatibleProtocol, .cancelled, .frameTooLarge, .rejected("control_changed")] {
             XCTAssertNil(policy.nextDelay(for: error, healthyFor: 60))
+            XCTAssertNil(policy.nextDelay(for: error, healthyFor: 60, sustained: true))
         }
     }
 
@@ -121,6 +124,65 @@ final class TerminalRuntimeViewTests: XCTestCase {
         XCTAssertEqual(handle.info?.pid, original.pid)
         XCTAssertEqual(handle.info?.generation, original.generation)
         XCTAssertEqual(failures, 1)
+    }
+
+    func testSubscriptionRecoversAutomaticallyAfterFastRetriesAreExhausted() async throws {
+        let (root, helper) = try await startService()
+        let handle = TerminalRuntimeSessionHandle(id: UUID(), root: root, executable: helper)
+        defer { handle.detach() }
+        var failures = 0
+        var breakTransport = true
+        handle.onFailure = { _ in failures += 1 }
+        handle.onOutput = { [weak handle] _, _, completion in
+            completion()
+            if breakTransport { handle?.interruptSubscriptionForTesting() }
+        }
+        handle.start(.init(executable: "/bin/sh", arguments: ["-c", "sleep 30"],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path], directory: root.path))
+        try await waitUntil("initial fast retries exhausted") { failures == 1 }
+        let original = try XCTUnwrap(handle.info)
+        XCTAssertFalse(handle.connected)
+        breakTransport = false
+        try await waitUntil("automatic sustained recovery") { handle.connected }
+        XCTAssertEqual(handle.info?.pid, original.pid)
+        XCTAssertEqual(handle.info?.generation, original.generation)
+        XCTAssertEqual(failures, 1)
+        XCTAssertNil(handle.lastError)
+
+        // Another short-lived outage must report failure again after recovery.
+        breakTransport = true
+        handle.interruptSubscriptionForTesting()
+        try await waitUntil("second prolonged interruption") { failures == 2 }
+        breakTransport = false
+        try await waitUntil("second automatic recovery") { handle.connected }
+        XCTAssertEqual(handle.info?.pid, original.pid)
+        XCTAssertEqual(handle.info?.generation, original.generation)
+    }
+
+    func testAutomaticReconnectNoticePersistsUntilOriginalSessionResumes() async throws {
+        let (root, helper) = try await startService()
+        let session = TerminalSession(sequence: 1)
+        attach(session, launch: .init(executable: "/bin/sh", arguments: ["-c", "printf '__BANNER_READY__'; sleep 30"],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TERM": "xterm-256color"], directory: root.path),
+            root: root, helper: helper)
+        try await waitUntil("initial terminal output") { session.controller.visibleScreenText().contains("__BANNER_READY__") }
+        let handle = try XCTUnwrap(session.controller.runtimeHandle)
+        let original = try XCTUnwrap(handle.info)
+        let showOutput = handle.onOutput
+        var breakTransport = true
+        handle.onOutput = { [weak handle] response, historicalBytes, completion in
+            showOutput?(response, historicalBytes, completion)
+            if breakTransport { handle?.interruptSubscriptionForTesting() }
+        }
+        handle.interruptSubscriptionForTesting()
+        try await waitUntil("automatic reconnect notice") { session.runtimeConnectionIssue == .reconnecting }
+        XCTAssertFalse(handle.connected)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(session.runtimeConnectionIssue, .reconnecting)
+        breakTransport = false
+        try await waitUntil("original session resumed") { handle.connected && session.runtimeConnectionIssue == nil }
+        XCTAssertEqual(handle.info?.pid, original.pid)
+        XCTAssertEqual(handle.info?.generation, original.generation)
     }
 
     func testSlowConsumerAcknowledgementKeepsSubscriptionAndReconnectRestartsIt() async throws {

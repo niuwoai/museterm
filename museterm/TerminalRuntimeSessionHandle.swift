@@ -1,7 +1,7 @@
 import Foundation
 
 enum TerminalRuntimePresentationIssue: String {
-    case connecting, disconnected, sessionEnded, sessionReopened, outputGap, inputRejected, inputTooLarge
+    case connecting, reconnecting, disconnected, sessionEnded, sessionReopened, outputGap, inputRejected, inputTooLarge
 }
 
 nonisolated struct TerminalRuntimeInputPreparation {
@@ -80,11 +80,20 @@ final class TerminalRuntimeSessionHandle {
         }
         io.onFailure = { [weak self] error, stage in
             DispatchQueue.main.async {
-                self?.connected = false
-                self?.reconnecting = false
-                self?.lastError = (error as? TerminalRuntimeConnectionError) ?? .unavailable
-                self?.lastErrorStage = stage
-                self?.onFailure?(error)
+                guard let self else { return }
+                let wasRecovering = self.reconnecting
+                self.connected = false
+                self.reconnecting = false
+                self.lastError = (error as? TerminalRuntimeConnectionError) ?? .unavailable
+                self.lastErrorStage = stage
+                self.onFailure?(error)
+                if (stage == "input" || stage == TerminalRuntimeAction.inspectInput.rawValue), !wasRecovering,
+                   let connectionError = error as? TerminalRuntimeConnectionError {
+                    switch connectionError {
+                    case .unavailable, .timedOut: self.reconnect()
+                    default: break
+                    }
+                }
             }
         }
         io.onRecovering = { [weak self] error in
@@ -295,6 +304,7 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
         commands.async { [self] in
             self.pendingCreationEpoch = pendingCreationEpoch
             var retry = TerminalRuntimeReconnectPolicy()
+            var reportedProlongedFailure = false
             while !isStopped {
                 do {
                     try startAttempt(launch, restoring: generation, existingOnly: existingOnly,
@@ -303,11 +313,17 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
                     return
                 } catch {
                     guard !isStopped else { return }
-                    guard let delay = retry.nextDelay(for: error, healthyFor: 0) else {
+                    let wasExhausted = retry.initialRetriesExhausted
+                    guard let delay = retry.nextDelay(for: error, healthyFor: 0, sustained: true) else {
                         onFailure?(error, "startup")
                         return
                     }
-                    onRecovering?(error)
+                    if wasExhausted {
+                        if !reportedProlongedFailure {
+                            reportedProlongedFailure = true
+                            onFailure?(error, "startup")
+                        }
+                    } else { onRecovering?(error) }
                     let deadline = ProcessInfo.processInfo.systemUptime + delay
                     while !isStopped, ProcessInfo.processInfo.systemUptime < deadline {
                         Thread.sleep(forTimeInterval: min(0.1, max(0, deadline - ProcessInfo.processInfo.systemUptime)))
@@ -427,6 +443,7 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
             }
             guard stillCurrent else { return }
             var retry = TerminalRuntimeReconnectPolicy()
+            var reportedProlongedFailure = false
             while !isStopped, isCurrentReader(generation) {
                 var connectedAt: TimeInterval?
                 var lastAcknowledgedAt: TimeInterval?
@@ -466,6 +483,7 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
                             }
                         }
                         outputCursor = response.cursor
+                        reportedProlongedFailure = false
                         lastAcknowledgedAt = ProcessInfo.processInfo.systemUptime
                         if connectedAt == nil { connectedAt = lastAcknowledgedAt }
                         if isStopped || !isCurrentReader(generation) { return }
@@ -474,10 +492,18 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
                 } catch {
                     guard !isStopped, isCurrentReader(generation) else { return }
                     let healthyFor = connectedAt.map { (lastAcknowledgedAt ?? $0) - $0 } ?? 0
-                    guard let delay = retry.nextDelay(for: error, healthyFor: healthyFor) else {
+                    if healthyFor >= TerminalRuntimeReconnectPolicy.stableInterval {
+                        reportedProlongedFailure = false
+                    }
+                    let wasExhausted = !reportedProlongedFailure && retry.initialRetriesExhausted
+                        && healthyFor < TerminalRuntimeReconnectPolicy.stableInterval
+                    guard let delay = retry.nextDelay(for: error, healthyFor: healthyFor, sustained: true) else {
                         onFailure?(error, "subscription"); return
                     }
-                    onRecovering?(error)
+                    if wasExhausted {
+                        reportedProlongedFailure = true
+                        onFailure?(error, "subscription")
+                    } else if !reportedProlongedFailure { onRecovering?(error) }
                     let deadline = ProcessInfo.processInfo.systemUptime + delay
                     while !isStopped, isCurrentReader(generation), ProcessInfo.processInfo.systemUptime < deadline {
                         Thread.sleep(forTimeInterval: min(0.1, max(0, deadline - ProcessInfo.processInfo.systemUptime)))

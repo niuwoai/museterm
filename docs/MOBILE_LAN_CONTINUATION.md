@@ -1,12 +1,12 @@
 # 移动端接入（mobile-lan 网关）关键决策
 
-更新日期：2026-12-02。MuseTerm 版本：`1.265.0-rc1` / Build `402`。
+更新日期：2026-12-04。MuseTerm 版本：`1.266.0-rc1` / Build `405`。
 
 ## 范围与兼容性
 
 - MuseTerm 负责设置界面、探测、网关子进程生命周期和协议客户端。后台会话与执行由 WillDeep Daemon 持有，不创建终端标签。
-- 发布候选在 MuseTerm `1.264.0-rc12` / Build `401` 的主线基础上新增接入功能，保留此前的回放修复。
-- WillDeep CLI 与 Daemon 都需要支持该网关和 `session.create_registered`。公开候选从 WillDeep `0.172.0-rc1` 提供这些能力。
+- 本次在已发布的 MuseTerm `1.265.0` / Build `404` 基础上增加移动端接入，保留录制捷径和终端重连改进。
+- WillDeep CLI 与 Daemon 都需要支持 `mobile-lan` 和 `session.create_registered`，已发布的 WillDeep `0.175.0-rc1` 包含所需能力。手机也需要支持同网证书配对的 WillDeep Android，现有公开版本 `1.26.0-rc5` 尚不支持该接入方式。
 
 ## 生命周期决策
 

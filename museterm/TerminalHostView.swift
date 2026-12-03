@@ -2199,6 +2199,13 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             if case TerminalRuntimeConnectionError.sessionMissing = error {
                 session?.runtimeConnectionIssue = .sessionEnded
                 session?.state = .exited(nil)
+            } else if (handle.lastErrorStage == "startup" || handle.lastErrorStage == "subscription"
+                       || handle.lastErrorStage == "input" || handle.lastErrorStage == TerminalRuntimeAction.inspectInput.rawValue),
+                      let connectionError = error as? TerminalRuntimeConnectionError {
+                switch connectionError {
+                case .unavailable, .timedOut: session?.runtimeConnectionIssue = .reconnecting
+                default: session?.runtimeConnectionIssue = .disconnected
+                }
             } else {
                 session?.runtimeConnectionIssue = .disconnected
             }
@@ -2208,9 +2215,9 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         }
         handle.onRecovering = { [weak self, weak handle] in
             guard let self, let handle, self.runtimeHandle === handle else { return }
-            // A slow parse and a manual reconnect both come through here. Neither
-            // means the backend is gone, so the banner has to come down at once
-            // instead of waiting for the next frame to finish rendering.
+            // A slow parse and manual reconnect do not prove the backend is gone.
+            // Keep an active automatic-reconnect notice until the original session
+            // actually delivers output; it also offers an immediate retry.
             if self.session?.runtimeConnectionIssue == .disconnected
                 || self.session?.runtimeConnectionIssue == .connecting {
                 self.session?.runtimeConnectionIssue = nil

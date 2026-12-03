@@ -166,8 +166,13 @@ struct TerminalShortcutEvent: Codable, Equatable, Identifiable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(UUID.self, forKey: .id)
-        delayMilliseconds = try container.decode(Int.self, forKey: .delayMilliseconds)
+        if decoder.userInfo[.shortcutEventDraft] != nil {
+            id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+            delayMilliseconds = max(0, try container.decodeIfPresent(Int.self, forKey: .delayMilliseconds) ?? 0)
+        } else {
+            id = try container.decode(UUID.self, forKey: .id)
+            delayMilliseconds = max(0, try container.decode(Int.self, forKey: .delayMilliseconds))
+        }
         requiresEchoOff = try container.decodeIfPresent(Bool.self, forKey: .requiresEchoOff) ?? false
         if requiresEchoOff {
             bytes = []
@@ -193,11 +198,19 @@ struct TerminalShortcutEvent: Codable, Equatable, Identifiable {
         try container.encode(delayMilliseconds, forKey: .delayMilliseconds)
         try container.encode(requiresEchoOff, forKey: .requiresEchoOff)
         if requiresEchoOff {
-            try container.encode([UInt8](), forKey: .bytes)
+            if encoder.userInfo[.shortcutEventDraft] == nil {
+                try container.encode([UInt8](), forKey: .bytes)
+            }
         } else {
             let text = TerminalShortcutTextCodec.escapedText(from: bytes)
-            try container.encode(text, forKey: .text)
-            try container.encode(text, forKey: .bytes)
+            if TerminalShortcutTextCodec.bytes(fromEscapedText: text) == bytes {
+                try container.encode(text, forKey: .text)
+                if encoder.userInfo[.shortcutEventDraft] == nil {
+                    try container.encode(text, forKey: .bytes)
+                }
+            } else {
+                try container.encode(bytes, forKey: .bytes)
+            }
         }
         try container.encodeIfPresent(protectedBytesReference, forKey: .protectedBytesReference)
     }
@@ -267,6 +280,8 @@ struct TerminalShortcut: Codable, Equatable, Identifiable {
     /// 为 false 时，MCP、CLI 与 AppleScript 不能回放这条录制。
     /// 本人在界面里点击不受影响。旧录制默认仍允许自动化，与既有行为一致。
     var allowsAutomationPlayback: Bool = true
+    /// 侧栏里跟在名称下方的标签。旧录制没有这个字段，解码后为空。
+    var tags: [String] = []
 
     var eventCount: Int { events.count }
     var isPlayable: Bool { !events.isEmpty }
@@ -278,6 +293,7 @@ struct TerminalShortcut: Codable, Equatable, Identifiable {
         copy.durationMilliseconds = max(0, durationMilliseconds)
         copy.events = events.filter(\.isPlayable)
         copy.hasProtectedInput = copy.events.contains(where: \.requiresEchoOff)
+        copy.tags = TerminalShortcutTag.normalized(tags)
         return copy
     }
 
@@ -291,7 +307,8 @@ struct TerminalShortcut: Codable, Equatable, Identifiable {
         hasProtectedInput: Bool,
         executionContext: TerminalExecutionContext? = nil,
         requiresUserAuthentication: Bool = false,
-        allowsAutomationPlayback: Bool = true
+        allowsAutomationPlayback: Bool = true,
+        tags: [String] = []
     ) {
         self.id = id
         self.title = title
@@ -303,6 +320,7 @@ struct TerminalShortcut: Codable, Equatable, Identifiable {
         self.executionContext = executionContext
         self.requiresUserAuthentication = requiresUserAuthentication
         self.allowsAutomationPlayback = allowsAutomationPlayback
+        self.tags = tags
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -316,6 +334,7 @@ struct TerminalShortcut: Codable, Equatable, Identifiable {
         case executionContext
         case requiresUserAuthentication
         case allowsAutomationPlayback
+        case tags
     }
 
     init(from decoder: Decoder) throws {
@@ -336,6 +355,34 @@ struct TerminalShortcut: Codable, Equatable, Identifiable {
             try container.decodeIfPresent(Bool.self, forKey: .allowsAutomationPlayback),
             default: true
         )
+        tags = TerminalShortcutTag.normalized(try container.decodeIfPresent([String].self, forKey: .tags) ?? [])
+    }
+}
+
+enum TerminalShortcutTag {
+    static let maxCount = 8
+    static let maxLength = 24
+
+    static func cleaned(_ label: String) -> String {
+        label.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    static func key(for label: String) -> String {
+        cleaned(label).lowercased()
+    }
+
+    static func normalized(_ tags: [String]) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        for tag in tags {
+            let cleaned = cleaned(tag)
+            guard !cleaned.isEmpty else { continue }
+            let clipped = String(cleaned.prefix(maxLength))
+            guard seen.insert(key(for: clipped)).inserted else { continue }
+            result.append(clipped)
+            if result.count == maxCount { break }
+        }
+        return result
     }
 }
 
@@ -449,7 +496,8 @@ enum TerminalShortcutDraft {
             events: events,
             hasProtectedInput: false,
             requiresUserAuthentication: requiresUserAuthentication ?? target?.requiresUserAuthentication ?? false,
-            allowsAutomationPlayback: allowsAutomationPlayback ?? target?.allowsAutomationPlayback ?? true
+            allowsAutomationPlayback: allowsAutomationPlayback ?? target?.allowsAutomationPlayback ?? true,
+            tags: target?.tags ?? []
         ).normalized
     }
 }
@@ -622,14 +670,47 @@ enum TerminalShortcutStore {
     }
 
     static func save(_ shortcuts: [TerminalShortcut]) {
-        let prepared = normalized(shortcuts).map { prepareForPersistence($0) }
         do {
-            try ensureDirectory()
-            let data = try encoder.encode(prepared)
-            try data.write(to: fileURL, options: .atomic)
+            try saveOrThrow(shortcuts)
         } catch {
             NSLog("MuseTerm shortcut save failed: \(error.localizedDescription)")
         }
+    }
+
+    static func saveOrThrow(_ shortcuts: [TerminalShortcut]) throws {
+        let prepared = normalized(shortcuts).map { prepareForPersistence($0) }
+        try ensureDirectory()
+        let data = try encoder.encode(prepared)
+        try data.write(to: fileURL, options: .atomic)
+    }
+
+    static func storedShortcutsForEditing() throws -> [TerminalShortcut] {
+        do {
+            let data = try Data(contentsOf: fileURL)
+            return normalized(try decoder.decode([TerminalShortcut].self, from: data))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return []
+        }
+    }
+
+    static func updateStoredShortcut(
+        id: UUID,
+        touchUpdatedAt: Bool = true,
+        update: (inout TerminalShortcut) throws -> Void
+    ) throws -> [TerminalShortcut] {
+        let original = try storedShortcutsForEditing()
+        guard let index = original.firstIndex(where: { $0.id == id }) else {
+            throw TerminalShortcutExternalDraftError.missingRecording
+        }
+        var edited = original
+        try update(&edited[index])
+        guard edited[index] != original[index] else { return original }
+        if touchUpdatedAt {
+            edited[index].updatedAt = Date()
+        }
+        try saveOrThrow(edited)
+        deleteProtectedInputs(removedFrom: original, keeping: edited)
+        return normalized(edited)
     }
 
     static func editableText(for shortcuts: [TerminalShortcut]) -> String {
@@ -702,6 +783,10 @@ enum TerminalShortcutStore {
         for account in protectedInputAccounts(in: [shortcut]) {
             deleteProtectedInput(account: account)
         }
+    }
+
+    static func libraryNormalized(_ shortcuts: [TerminalShortcut]) -> [TerminalShortcut] {
+        normalized(shortcuts)
     }
 
     private static func normalized(_ shortcuts: [TerminalShortcut]) -> [TerminalShortcut] {
