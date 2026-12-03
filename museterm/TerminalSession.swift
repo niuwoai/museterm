@@ -2043,6 +2043,7 @@ final class TerminalWorkspace: ObservableObject {
     }
 
     private func updateShortcut(id: UUID, mutate: (inout TerminalShortcut) -> Void) {
+        reloadShortcutsFromDisk()
         guard let index = shortcuts.firstIndex(where: { $0.id == id }) else { return }
         var shortcut = shortcuts[index]
         mutate(&shortcut)
@@ -2141,6 +2142,7 @@ final class TerminalWorkspace: ObservableObject {
     }
 
     func renameShortcut(id: UUID, title: String) {
+        reloadShortcutsFromDisk()
         guard let index = shortcuts.firstIndex(where: { $0.id == id }) else { return }
         var shortcut = shortcuts[index]
         shortcut.title = title
@@ -2150,11 +2152,52 @@ final class TerminalWorkspace: ObservableObject {
     }
 
     func deleteShortcut(id: UUID) {
+        reloadShortcutsFromDisk()
         for shortcut in shortcuts where shortcut.id == id {
             TerminalShortcutStore.deleteProtectedInputs(for: shortcut)
         }
         shortcuts.removeAll { $0.id == id }
         persistShortcuts()
+    }
+
+    private func reloadShortcutsFromDisk() {
+        guard let stored = try? TerminalShortcutStore.storedShortcutsForEditing() else { return }
+        shortcuts = stored
+    }
+
+    func shortcutForEditing(id: UUID) throws -> TerminalShortcut {
+        guard let shortcut = try TerminalShortcutStore.storedShortcutsForEditing().first(where: { $0.id == id }) else {
+            throw TerminalShortcutExternalDraftError.missingRecording
+        }
+        return shortcut
+    }
+
+    func setShortcutTags(_ tags: [String], replacing originalTags: [String], id: UUID) throws {
+        shortcuts = try TerminalShortcutStore.updateStoredShortcut(id: id, touchUpdatedAt: false) { shortcut in
+            guard shortcut.tags == originalTags else { throw TerminalShortcutExternalDraftError.changedRecording }
+            shortcut.tags = TerminalShortcutTag.normalized(tags)
+        }
+    }
+
+    func applyExternalShortcutEdit(_ draft: TerminalShortcutExternalDraft) throws {
+        guard let shortcutID = draft.shortcutID else {
+            throw TerminalShortcutExternalDraftError.missingRecording
+        }
+        shortcuts = try TerminalShortcutStore.updateStoredShortcut(id: shortcutID) { shortcut in
+            try draft.apply(to: &shortcut)
+        }
+    }
+
+    func shortcutsForExternalEditing() throws -> [TerminalShortcut] {
+        try TerminalShortcutStore.storedShortcutsForEditing()
+    }
+
+    func applyShortcutLibraryDraft(_ draft: TerminalShortcutExternalDraft) throws {
+        let current = try TerminalShortcutStore.storedShortcutsForEditing()
+        let edited = try draft.editedLibrary(replacing: current)
+        try TerminalShortcutStore.saveOrThrow(edited)
+        TerminalShortcutStore.deleteProtectedInputs(removedFrom: current, keeping: edited)
+        shortcuts = TerminalShortcutStore.libraryNormalized(edited)
     }
 
     func editableShortcutsText() -> String {
@@ -2451,8 +2494,9 @@ final class TerminalWorkspace: ObservableObject {
     }
 
     func upsertShortcut(_ shortcut: TerminalShortcut) {
+        reloadShortcutsFromDisk()
         for existingShortcut in shortcuts where existingShortcut.id == shortcut.id {
-            TerminalShortcutStore.deleteProtectedInputs(for: existingShortcut)
+            TerminalShortcutStore.deleteProtectedInputs(removedFrom: [existingShortcut], keeping: [shortcut])
         }
         shortcuts.removeAll { $0.id == shortcut.id }
         shortcuts.insert(shortcut.normalized, at: 0)
