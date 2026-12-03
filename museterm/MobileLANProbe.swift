@@ -144,7 +144,7 @@ nonisolated struct MobileLANProbe: Equatable {
     let availability: Availability
 
     var isReady: Bool { availability == .ready }
-    var canStartDaemon: Bool { daemon == .stopped && executableIdentity != nil }
+    var canStartDaemon: Bool { cliSupportsGateway && daemon == .stopped && executableIdentity != nil }
 }
 
 nonisolated struct MobileLANExecutableIdentity: Equatable {

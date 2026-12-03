@@ -390,6 +390,22 @@ final class MobileLANGatewayTests: XCTestCase {
         XCTAssertEqual(probe.daemon, .stopped)
     }
 
+    func testStoppedDaemonCannotStartWithIncompatibleCLI() throws {
+        let executable = try makeExecutableFile()
+        defer { try? FileManager.default.removeItem(at: executable.deletingLastPathComponent()) }
+
+        let service = MobileLANProbeService(
+            runner: makeRunner(help: help(withGateway: false), daemonStatus: "stopped\n"),
+            searchPaths: [executable.deletingLastPathComponent().path]
+        )
+        let probe = service.probe(userPath: "")
+        XCTAssertEqual(probe.daemon, .stopped)
+        XCTAssertFalse(probe.canStartDaemon)
+        if case .success = service.startDaemon(from: probe, userPath: "") {
+            XCTFail("Incompatible CLI must not start the Daemon")
+        }
+    }
+
     func testStoppedDaemonCanStartSelectedBinaryInPlace() throws {
         let executable = try makeExecutableFile()
         defer { try? FileManager.default.removeItem(at: executable.deletingLastPathComponent()) }
