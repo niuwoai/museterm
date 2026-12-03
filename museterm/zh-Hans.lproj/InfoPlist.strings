@@ -3,5 +3,6 @@
 "NSDesktopFolderUsageDescription" = "MuseTerm 需要访问“桌面”文件夹，以便你在终端中运行的命令读写其中的文件。";
 "NSDocumentsFolderUsageDescription" = "MuseTerm 需要访问“文稿”文件夹，以便你在终端中运行的命令读写其中的文件。";
 "NSDownloadsFolderUsageDescription" = "MuseTerm 需要访问“下载”文件夹，以便你在终端中运行的命令读写其中的文件。";
+"NSLocalNetworkUsageDescription" = "只有在你启用“移动端接入”后，MuseTerm 才会使用本地网络，让同一 Wi-Fi 下的手机配对这台 Mac 上运行的 WillDeep 会话。";
 "NSNetworkVolumesUsageDescription" = "MuseTerm 需要访问网络宗卷，以便你在终端中运行的命令读写其中的文件。";
 "NSRemovableVolumesUsageDescription" = "MuseTerm 需要访问可移除宗卷，以便你在终端中运行的命令读写其中的文件。";
