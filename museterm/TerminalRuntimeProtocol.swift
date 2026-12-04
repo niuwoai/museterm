@@ -6,6 +6,7 @@ nonisolated enum TerminalRuntimeLimits {
     static let defaultRows = 24
     static let restartExitedFeature = "restart_exited_v1"
     static let agentToolsFeature = "agent_tools_v1"
+    static let bindAgentIfUnboundFeature = "bind_agent_if_unbound_v1"
     static let eventWaitFeature = "event_wait_v1"
     static let commandLifecycleFeature = "command_lifecycle_v1"
     static let terminalAttentionFeature = "terminal_attention_v1"
@@ -44,7 +45,7 @@ nonisolated enum TerminalRuntimeAction: String, Codable {
     case acquireControl, renewControl, releaseControl
     case listAttention, acknowledgeAttention, readEvents
     case shutdownIfEmpty, diagnostics
-    case bindAgent, reportAgent, getAgentState
+    case bindAgent, bindAgentIfUnbound, reportAgent, getAgentState
     case configureReminders, redrawAfterReplayGap
 }
 

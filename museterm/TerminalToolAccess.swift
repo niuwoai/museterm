@@ -3,6 +3,7 @@ import Security
 
 enum TerminalToolAccess {
     static let builtInClientID = "museterm-cli"
+    static let mobileControlClientID = "museterm-mobile-control"
     static let keychainServiceName = "im.some.museterm.tool-access"
     static let auditFileName = "access-audit.jsonl"
 
@@ -33,6 +34,16 @@ enum TerminalToolAccess {
         MuseTermKeychain.delete(account: clientID, serviceName: keychainServiceName)
         if clientID == builtInClientID {
             MuseTermKeychain.delete(account: MuseTermLegacyCompatibility.legacyClientID, serviceName: keychainServiceName)
+        }
+    }
+
+    static func allowsAction(clientID: String?, action: String) -> Bool {
+        let isMobile = normalizedClientID(clientID) == mobileControlClientID
+        if action == TerminalAgentToolService.mobileBindAction { return isMobile }
+        guard isMobile else { return true }
+        switch action {
+        case "get_agent_state": return true
+        default: return false
         }
     }
 

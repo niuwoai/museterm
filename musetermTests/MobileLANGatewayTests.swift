@@ -1,3 +1,5 @@
+import CryptoKit
+import Darwin
 import Foundation
 import XCTest
 @testable import museterm
@@ -146,6 +148,54 @@ final class MobileLANGatewayTests: XCTestCase {
         XCTAssertNil(try JSONDecoder().decode(MobileLANGatewayReady.self, from: userInfo).validatedBaseURL)
     }
 
+    func testInternetGatewayURLIsStrictLoopbackHTTPS() {
+        XCTAssertEqual(MobileLANAccessMode.internetGatewayURL("https://127.0.0.1:8443")?.port, 8443)
+        XCTAssertEqual(MobileLANAccessMode.internetGatewayURL("https://127.0.0.1:8443/")?.port, 8443)
+        XCTAssertNil(MobileLANAccessMode.internetGatewayURL("http://127.0.0.1:8443"))
+        XCTAssertNil(MobileLANAccessMode.internetGatewayURL("https://192.168.1.5:8443"))
+        XCTAssertNil(MobileLANAccessMode.internetGatewayURL("https://localhost:8443"))
+        XCTAssertNil(MobileLANAccessMode.internetGatewayURL("https://user@127.0.0.1:8443"))
+        XCTAssertNil(MobileLANAccessMode.internetGatewayURL("https://127.0.0.1:8443/path"))
+        XCTAssertNil(MobileLANAccessMode.internetGatewayURL("https://127.0.0.1"))
+        XCTAssertNil(MobileLANAccessMode.internetGatewayURL("https://127.0.0.1:0"))
+    }
+
+    func testInternetModeUsesIsolatedMobileControlAndRejectsNonLoopbackReady() throws {
+        let executable = try makeExecutableFile()
+        defer { try? FileManager.default.removeItem(at: executable.deletingLastPathComponent()) }
+
+        let internet = MobileLANGatewayProcess.Configuration(
+            executableURL: executable,
+            bindAddress: "",
+            port: 0,
+            mode: .internet,
+            controlStateDirectory: executable.deletingLastPathComponent(),
+            controlMCPHelper: executable
+        )
+        XCTAssertEqual(internet.arguments, ["mobile-control", "--state-dir", executable.deletingLastPathComponent().path, "--mcp-helper", executable.path])
+        XCTAssertNil(internet.validationError)
+        let noControl = MobileLANGatewayProcess.Configuration(executableURL: executable, bindAddress: "", port: 0, mode: .internet)
+        XCTAssertEqual(noControl.validationError, .local(.invalidRequest))
+
+        let good = MobileLANGatewayReady(type: "ready", baseURL: "https://127.0.0.1:8443")
+        XCTAssertEqual(internet.readyBaseURL(good)?.absoluteString, "https://127.0.0.1:8443")
+        let privateHost = MobileLANGatewayReady(type: "ready", baseURL: "https://192.168.1.5:8443")
+        XCTAssertNil(internet.readyBaseURL(privateHost))
+        let publicHost = MobileLANGatewayReady(type: "ready", baseURL: "https://example.com:8443")
+        XCTAssertNil(internet.readyBaseURL(publicHost))
+
+        let lan = MobileLANGatewayProcess.Configuration(
+            executableURL: executable,
+            bindAddress: "192.168.1.5",
+            port: 0,
+            mode: .lan
+        )
+        XCTAssertEqual(lan.arguments, ["mobile-lan", "--bind", "192.168.1.5:0"])
+        XCTAssertNil(lan.readyBaseURL(good))
+        let lanReady = MobileLANGatewayReady(type: "ready", baseURL: "https://192.168.1.5:8443")
+        XCTAssertEqual(lan.readyBaseURL(lanReady)?.absoluteString, "https://192.168.1.5:8443")
+    }
+
     func testRepliesAreMatchedByRequestIDEvenWhenOutOfOrder() throws {
         let queue = DispatchQueue(label: "test.mobile-lan.connection")
         let connection = MobileLANGatewayConnection(
@@ -275,6 +325,119 @@ final class MobileLANGatewayTests: XCTestCase {
         XCTAssertTrue(payload.redactedDescription.contains("mobile-gateway.v1"))
     }
 
+    func testCompactPairingWireVectorAndQRCodeDensity() throws {
+        let syntheticToken = Data(repeating: 0, count: 32).base64EncodedString().replacingOccurrences(of: "=", with: "")
+        func payload(certificate: Data) -> MobileLANPairingPayload {
+            MobileLANPairingPayload(
+                baseURL: "https://192.168.1.5:8443",
+                pairingToken: syntheticToken,
+                protocolVersion: "mobile-gateway.v1",
+                desktopName: "MuseTerm",
+                expiresAt: "2030-01-01T00:00:00Z",
+                certificateDER: certificate.base64EncodedString()
+            )
+        }
+        let vector = try XCTUnwrap(MobileLANQRCode.compactContent(for: payload(certificate: Data([0x30]))))
+        XCTAssertEqual(String(decoding: vector, as: UTF8.self),
+                       "MTL2:0GO 50S741CETGR000000000000000000000000000000000000000000000000V5C7YT5FWW2EELR3AFJ$D4WDNSO-OO:/R+II*1DI9RK2555B")
+        let sample = payload(certificate: Data((0..<360).map { UInt8(truncatingIfNeeded: $0) }))
+        let compact = try XCTUnwrap(MobileLANQRCode.image(for: sample, scale: 1))
+        let legacy = try XCTUnwrap(MobileLANQRCode.image(for: sample, compatibility: true, scale: 1))
+        XCTAssertLessThan(compact.size.width, legacy.size.width)
+        XCTAssertLessThanOrEqual(compact.size.width, 45)
+    }
+
+    func testInternetPairingVectorMatchesSharedContract() throws {
+        let pairing = makeInternetPairing()
+        let content = try XCTUnwrap(MobileLANQRCode.content(for: pairing, mode: .internet))
+        XCTAssertEqual(
+            String(decoding: content, as: UTF8.self),
+            "MTR1:000000000000000000000000W50W50W50W50W50W50W50W50W50W50W50W50W50W50W50W50JB0JB0JB0JB0JB0JB0JB0JB0JB0JB0JB0JB0JB0JB0JB0JB0V5C7YT5FWW2EELR3AFJ$D4WDNSO-OO:/R+II*1DI9RK2555B1CETGR"
+        )
+        let payload = try XCTUnwrap(decodeBase45(Data(content.dropFirst("MTR1:".utf8.count))))
+        XCTAssertEqual(payload.count, 116)
+        XCTAssertEqual(payload.prefix(16), Data(repeating: 0, count: 16))
+        XCTAssertEqual(payload.dropFirst(16).prefix(32), Data(repeating: 1, count: 32))
+        XCTAssertEqual(payload.dropFirst(48).prefix(32), Data(repeating: 2, count: 32))
+        XCTAssertEqual(payload.dropFirst(80).prefix(32), Data(SHA256.hash(data: Data([0x30]))))
+        XCTAssertEqual(payload.suffix(4), Data([0x70, 0xDB, 0xD8, 0x80]))
+        XCTAssertNotNil(MobileLANQRCode.image(for: pairing, mode: .internet))
+    }
+
+    func testInternetPairingNeverFallsBackToLANQRCode() {
+        let lanOnly = MobileLANPairingPayload(
+            baseURL: "https://127.0.0.1:8443",
+            pairingToken: String(repeating: "t", count: 32),
+            protocolVersion: "mobile-gateway.v1",
+            desktopName: "MuseTerm",
+            expiresAt: "2030-01-01T00:00:00Z",
+            certificateDER: Data([0x30]).base64EncodedString()
+        )
+        XCTAssertNil(MobileLANQRCode.content(for: lanOnly, mode: .internet))
+        XCTAssertNil(MobileLANQRCode.image(for: lanOnly, mode: .internet))
+
+        let internet = makeInternetPairing()
+        XCTAssertNil(MobileLANQRCode.content(for: internet, mode: .lan))
+        XCTAssertNil(MobileLANQRCode.content(for: internet, mode: .lan, compatibility: true))
+        XCTAssertNil(MobileLANQRCode.image(for: internet, mode: .lan))
+        XCTAssertNil(internet.qrContent())
+    }
+
+    func testInternetPairingFieldsAreStrictlyValidated() {
+        func pairing(room: String, relay: String) -> MobileLANPairingPayload {
+            MobileLANPairingPayload(
+                baseURL: "https://127.0.0.1:8443",
+                pairingToken: base64url(Data(repeating: 2, count: 32)),
+                protocolVersion: "mobile-gateway.v1",
+                desktopName: "MuseTerm",
+                expiresAt: "2030-01-01T00:00:00Z",
+                certificateDER: Data([0x30]).base64EncodedString(),
+                relayRoom: room,
+                relayToken: relay
+            )
+        }
+        let room = "mtr-" + String(repeating: "0", count: 32)
+        let relay = base64url(Data(repeating: 1, count: 32))
+
+        XCTAssertNotNil(MobileLANQRCode.content(for: pairing(room: room, relay: relay), mode: .internet))
+        let standardClaim = MobileLANPairingPayload(
+            baseURL: "https://127.0.0.1:8443",
+            pairingToken: Data(repeating: 2, count: 32).base64EncodedString(),
+            protocolVersion: "mobile-gateway.v1",
+            desktopName: "MuseTerm",
+            expiresAt: "2030-01-01T00:00:00Z",
+            certificateDER: Data([0x30]).base64EncodedString(),
+            relayRoom: room,
+            relayToken: relay
+        )
+        XCTAssertNotNil(MobileLANQRCode.content(for: standardClaim, mode: .internet))
+        XCTAssertNil(MobileLANQRCode.content(
+            for: pairing(room: "mtr-" + String(repeating: "A", count: 32), relay: relay),
+            mode: .internet
+        ))
+        XCTAssertNil(MobileLANQRCode.content(
+            for: pairing(room: "mtr-" + String(repeating: "0", count: 30), relay: relay),
+            mode: .internet
+        ))
+        XCTAssertNil(MobileLANQRCode.content(
+            for: pairing(room: room, relay: relay + "="),
+            mode: .internet
+        ))
+        XCTAssertNil(MobileLANQRCode.content(
+            for: pairing(room: room, relay: String(repeating: "A", count: 31)),
+            mode: .internet
+        ))
+        XCTAssertFalse(MobileLANGatewayManager.acceptsPairing(
+            pairing(room: room, relay: relay), mode: .lan, baseURL: "https://127.0.0.1:8443"
+        ))
+        XCTAssertFalse(MobileLANGatewayManager.acceptsPairing(
+            pairing(room: room, relay: relay), mode: .internet, baseURL: "https://127.0.0.1:9443"
+        ))
+        XCTAssertTrue(MobileLANGatewayManager.acceptsPairing(
+            pairing(room: room, relay: relay), mode: .internet, baseURL: "https://127.0.0.1:8443"
+        ))
+    }
+
     func testPairingPayloadRejectsExpiredOrWrongProtocol() {
         let certificate = Data(repeating: 0x30, count: 32).base64EncodedString()
         let expired = MobileLANPairingPayload(
@@ -330,6 +493,39 @@ final class MobileLANGatewayTests: XCTestCase {
         } else {
             XCTFail("Expected a running Daemon")
         }
+    }
+
+    func testAutomaticProbeSkipsAnOlderWillDeepBeforeTheInternetGateway() throws {
+        let older = try makeExecutableFile()
+        let newer = try makeExecutableFile()
+        defer {
+            try? FileManager.default.removeItem(at: older.deletingLastPathComponent())
+            try? FileManager.default.removeItem(at: newer.deletingLastPathComponent())
+        }
+        let oldRunner = makeRunner(help: help(withGateway: true))
+        let currentRunner = makeRunner(help: help(withGateway: true, publicGateway: true))
+        let service = MobileLANProbeService(
+            runner: MobileLANCommandClosureRunner { executable, arguments, timeout in
+                let runner = executable.path == older.path ? oldRunner : currentRunner
+                return runner.run(executable: executable, arguments: arguments, timeout: timeout)
+            },
+            searchPaths: [older.deletingLastPathComponent().path, newer.deletingLastPathComponent().path]
+        )
+
+        XCTAssertEqual(service.probe(userPath: "", mode: .internet).executablePath, newer.path)
+        XCTAssertEqual(service.probe(userPath: older.path, mode: .internet).availability, .unsupportedGateway)
+    }
+
+    @MainActor
+    func testManagerDefaultsToInternetWithoutASelectedAddress() {
+        let suite = "MobileLANGatewayTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let manager = MobileLANGatewayManager(defaults: defaults, listAddresses: { [] })
+
+        XCTAssertEqual(manager.mode, .internet)
+        XCTAssertNil(manager.launchValidationError)
+        XCTAssertFalse(manager.isEnabled)
     }
 
     func testProbeReportsUnsupportedGatewayWhenHelpLacksMobileLAN() throws {
@@ -480,6 +676,28 @@ final class MobileLANGatewayTests: XCTestCase {
         XCTAssertFalse(started)
     }
 
+    func testProbeInInternetModeRequiresMobileControlCommand() throws {
+        let executable = try makeExecutableFile()
+        defer { try? FileManager.default.removeItem(at: executable.deletingLastPathComponent()) }
+
+        let lanOnly = MobileLANProbeService(
+            runner: makeRunner(help: help(withGateway: true)),
+            searchPaths: [executable.deletingLastPathComponent().path]
+        )
+        XCTAssertEqual(lanOnly.probe(userPath: "", mode: .lan).availability, .ready)
+        let unsupported = lanOnly.probe(userPath: "", mode: .internet)
+        XCTAssertEqual(unsupported.availability, .unsupportedGateway)
+        XCTAssertFalse(unsupported.cliSupportsGateway)
+
+        let publicCLI = MobileLANProbeService(
+            runner: makeRunner(help: help(withGateway: true, publicGateway: true)),
+            searchPaths: [executable.deletingLastPathComponent().path]
+        )
+        let supported = publicCLI.probe(userPath: "", mode: .internet)
+        XCTAssertEqual(supported.availability, .ready)
+        XCTAssertTrue(supported.cliSupportsGateway)
+    }
+
     func testProbeReportsMissingExecutable() {
         let service = MobileLANProbeService(
             runner: makeRunner(help: help(withGateway: true)),
@@ -568,6 +786,58 @@ final class MobileLANGatewayTests: XCTestCase {
         XCTAssertFalse(gateway.isRunning)
     }
 
+    func testTimedOutChildIgnoringSIGTERMIsReapedBeforeRetry() throws {
+        let executable = try makeExecutableFile()
+        defer { try? FileManager.default.removeItem(at: executable.deletingLastPathComponent()) }
+        let fixture = #"""
+        #!/usr/bin/ruby
+        marker = File.join(File.dirname(__FILE__), "first-launch")
+        if File.exist?(marker)
+          STDOUT.puts '{"type":"ready","base_url":"https://192.168.1.5:8443"}'
+          STDOUT.flush
+          STDIN.read
+        else
+          Signal.trap("TERM", "IGNORE")
+          File.write(marker, "started")
+          sleep 20
+        end
+        """#
+        try fixture.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let gateway = MobileLANGatewayProcess(configuration: .init(
+            executableURL: executable, bindAddress: "192.168.1.5", port: 0), readyTimeout: 1)
+        defer { gateway.shutdown() }
+
+        let timedOut = expectation(description: "startup times out")
+        let stopped = expectation(description: "timed out child is reaped")
+        let exited = expectation(description: "ignored SIGTERM and exited after SIGKILL")
+        gateway.onExit = { status in
+            XCTAssertEqual(status, SIGKILL)
+            exited.fulfill()
+        }
+        gateway.start { result in
+            switch result {
+            case .failure(.timedOut): break
+            default: XCTFail("Expected the silent child to time out")
+            }
+            timedOut.fulfill()
+            gateway.stop { stopped.fulfill() }
+        }
+        wait(for: [timedOut, stopped, exited], timeout: 8, enforceOrder: true)
+        XCTAssertFalse(gateway.isRunning)
+
+        let ready = expectation(description: "retry starts a new gateway child")
+        let retryStopped = expectation(description: "retry stops normally")
+        gateway.onExit = nil
+        gateway.start { result in
+            XCTAssertEqual(try? result.get(), "https://192.168.1.5:8443")
+            ready.fulfill()
+        }
+        wait(for: [ready], timeout: 5)
+        gateway.stop { retryStopped.fulfill() }
+        wait(for: [retryStopped], timeout: 5)
+    }
+
     // MARK: - Manager gating
 
     @MainActor
@@ -583,7 +853,7 @@ final class MobileLANGatewayTests: XCTestCase {
             },
             searchPaths: []
         )
-        let manager = MobileLANGatewayManager(defaults: defaults, probeService: probeService)
+        let manager = MobileLANGatewayManager(defaults: defaults, probeService: probeService, initialMode: .lan)
 
         XCTAssertEqual(manager.phase, .disabled)
         XCTAssertFalse(manager.isEnabled)
@@ -608,7 +878,7 @@ final class MobileLANGatewayTests: XCTestCase {
             },
             searchPaths: []
         )
-        let manager = MobileLANGatewayManager(defaults: defaults, probeService: probeService)
+        let manager = MobileLANGatewayManager(defaults: defaults, probeService: probeService, initialMode: .lan)
         manager.bindAddress = "8.8.8.8"
 
         manager.setEnabled(true)
@@ -616,6 +886,44 @@ final class MobileLANGatewayTests: XCTestCase {
         XCTAssertEqual(manager.error, .local(.bindAddressNotPrivate))
         XCTAssertEqual(manager.phase, .disabled)
         XCTAssertFalse(manager.isEnabled)
+    }
+
+    @MainActor
+    func testManagerInternetModeSkipsLANAddressAndLocksModeWhileProbing() throws {
+        let executable = try makeExecutableFile()
+        defer { try? FileManager.default.removeItem(at: executable.deletingLastPathComponent()) }
+        let suite = "MobileLANGatewayTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let service = MobileLANProbeService(
+            runner: makeRunner(help: help(withGateway: true, publicGateway: true)),
+            searchPaths: [executable.deletingLastPathComponent().path]
+        )
+        let manager = MobileLANGatewayManager(defaults: defaults, probeService: service, initialMode: .lan)
+
+        XCTAssertEqual(manager.mode, .lan)
+        XCTAssertEqual(manager.launchValidationError, .local(.bindAddressRequired))
+
+        manager.selectMode(.internet)
+        XCTAssertEqual(manager.mode, .internet)
+        XCTAssertNil(manager.launchValidationError)
+        XCTAssertFalse(manager.canChangeMode)
+
+        manager.selectMode(.lan)
+        XCTAssertEqual(manager.mode, .internet)
+
+        let deadline = Date().addingTimeInterval(2)
+        while manager.phase != .ready, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(manager.phase, .ready)
+        XCTAssertNil(manager.error)
+        XCTAssertEqual(manager.probe?.availability, .ready)
+        XCTAssertTrue(manager.canChangeMode)
+
+        manager.selectMode(.lan)
+        XCTAssertEqual(manager.mode, .lan)
     }
 
     // MARK: - Helpers
@@ -630,6 +938,58 @@ final class MobileLANGatewayTests: XCTestCase {
     /// singleton and can be left invalid by unrelated tests in the host app.
     private func nullWriteHandle() throws -> FileHandle {
         try FileHandle(forWritingTo: URL(fileURLWithPath: "/dev/null"))
+    }
+
+    private func base64url(_ data: Data) -> String {
+        data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    private func makeInternetPairing() -> MobileLANPairingPayload {
+        MobileLANPairingPayload(
+            baseURL: "https://127.0.0.1:8443",
+            pairingToken: base64url(Data(repeating: 2, count: 32)),
+            protocolVersion: "mobile-gateway.v1",
+            desktopName: "MuseTerm",
+            expiresAt: "2030-01-01T00:00:00Z",
+            certificateDER: Data([0x30]).base64EncodedString(),
+            relayRoom: "mtr-" + String(repeating: "0", count: 32),
+            relayToken: base64url(Data(repeating: 1, count: 32))
+        )
+    }
+
+    private func decodeBase45(_ encoded: Data) -> Data? {
+        let alphabet = Array("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:".utf8)
+        let characters = Array(encoded)
+        guard characters.count % 3 != 1 else { return nil }
+        var bytes = [UInt8]()
+        var index = 0
+        while index < characters.count {
+            let remaining = characters.count - index
+            let width = remaining == 1 ? 1 : (remaining == 2 ? 2 : 3)
+            var digits = [Int]()
+            for offset in 0..<width {
+                guard let digit = alphabet.firstIndex(of: characters[index + offset]) else { return nil }
+                digits.append(digit)
+            }
+            index += width
+            if width == 3 {
+                let value = digits[0] + digits[1] * 45 + digits[2] * 45 * 45
+                guard value <= 0xFFFF else { return nil }
+                bytes.append(UInt8(value >> 8))
+                bytes.append(UInt8(value & 0xFF))
+            } else if width == 2 {
+                let value = digits[0] + digits[1] * 45
+                guard value <= 0xFF else { return nil }
+                bytes.append(UInt8(value))
+            } else {
+                guard digits[0] <= 0xFF else { return nil }
+                bytes.append(UInt8(digits[0]))
+            }
+        }
+        return Data(bytes)
     }
 
     private func makeFakeGateway() throws -> URL {
@@ -697,7 +1057,7 @@ final class MobileLANGatewayTests: XCTestCase {
         }
     }
 
-    private func help(withGateway: Bool) -> String {
+    private func help(withGateway: Bool, publicGateway: Bool = false) -> String {
         var lines = [
             "Cross-platform WillDeep coding agent",
             "",
@@ -708,6 +1068,9 @@ final class MobileLANGatewayTests: XCTestCase {
         ]
         if withGateway {
             lines.append("  mobile-lan    Serve the same-network MuseTerm gateway")
+        }
+        if publicGateway {
+            lines.append("  mobile-control Serve the private MuseTerm control gateway")
         }
         lines.append(contentsOf: [
             "  daemon        Manage the persistent local Runtime Daemon",

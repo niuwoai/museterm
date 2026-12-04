@@ -214,21 +214,40 @@ nonisolated struct MobileLANProbeService {
             }
             return executableURL(at: candidate)
         }
-        for directory in searchPaths {
-            let candidate = (directory as NSString).appendingPathComponent("willdeep")
-            if let url = executableURL(at: candidate) {
-                return url
-            }
+        return automaticExecutables().first
+    }
+
+    private func automaticExecutables() -> [URL] {
+        var seen = Set<URL>()
+        return searchPaths.compactMap { directory in
+            executableURL(at: (directory as NSString).appendingPathComponent("willdeep"))
+        }.filter { seen.insert($0.resolvingSymlinksInPath()).inserted }
+    }
+
+    private func commandNames(for executable: URL) -> Set<String> {
+        let output = runner.run(executable: executable, arguments: ["--help"], timeout: 5)
+        return output.succeeded ? Self.parseCommandNames(output.stdout + "\n" + output.stderr) : []
+    }
+
+    private func gatewayCandidate(userPath: String, mode: MobileLANAccessMode) -> (URL, Set<String>)? {
+        if !userPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return resolveExecutable(userPath: userPath).map { ($0, commandNames(for: $0)) }
         }
-        return nil
+        var fallback: (URL, Set<String>)?
+        for executable in automaticExecutables() {
+            let commands = commandNames(for: executable)
+            if commands.contains(mode.rawValue) { return (executable, commands) }
+            if fallback == nil { fallback = (executable, commands) }
+        }
+        return fallback
     }
 
     /// Read-only probe: `--version`, `--help`, `daemon status` and
     /// `daemon capabilities`. It never starts, stops or upgrades the Daemon,
-    /// and never executes `mobile-lan` (an unknown subcommand may be treated
-    /// as a prompt by older CLIs).
-    func probe(userPath: String) -> MobileLANProbe {
-        guard let executable = resolveExecutable(userPath: userPath) else {
+    /// and never executes a gateway subcommand (older CLIs may treat an
+    /// unknown subcommand as a prompt).
+    func probe(userPath: String, mode: MobileLANAccessMode = .lan) -> MobileLANProbe {
+        guard let (executable, commands) = gatewayCandidate(userPath: userPath, mode: mode) else {
             return MobileLANProbe(
                 executablePath: nil,
                 executableIdentity: nil,
@@ -255,11 +274,20 @@ nonisolated struct MobileLANProbeService {
             )
         }
 
-        let helpOutput = runner.run(executable: executable, arguments: ["--help"], timeout: 5)
-        let commands = helpOutput.succeeded
-            ? Self.parseCommandNames(helpOutput.stdout + "\n" + helpOutput.stderr)
-            : []
-
+        if mode == .internet {
+            // mobile-control owns an isolated runtime. The normal daemon's status and
+            // capability set are irrelevant and must not gate public pairing.
+            let enabled = commands.contains(mode.rawValue)
+            return MobileLANProbe(
+                executablePath: executable.path,
+                executableIdentity: executableIdentity,
+                version: version,
+                daemon: .unavailable,
+                cliSupportsGateway: enabled,
+                capabilities: nil,
+                availability: enabled ? .ready : .unsupportedGateway
+            )
+        }
         let daemon = commands.contains("daemon") ? daemonStatus(for: executable) : .unavailable
         var capabilities: MobileLANCapabilities?
         if daemon.isRunning {
@@ -269,7 +297,7 @@ nonisolated struct MobileLANProbeService {
 
         // The selected binary itself must advertise the subcommand; a newer
         // running Daemon does not prove that an older CLI can launch it safely.
-        let supportsGateway = commands.contains("mobile-lan")
+        let supportsGateway = commands.contains(mode.rawValue)
         let daemonSupportsGateway = capabilities?.operations.contains("session.create_registered") ?? false
 
         let availability: MobileLANProbe.Availability
@@ -299,9 +327,12 @@ nonisolated struct MobileLANProbeService {
     /// Run only on explicit user action. Recheck the probed executable and its
     /// current Daemon state before invoking the CLI's lock-protected start.
     func startDaemon(from probe: MobileLANProbe, userPath: String) -> Result<Void, MobileLANGatewayError> {
+        let hasOverride = !userPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard probe.canStartDaemon,
               let identity = probe.executableIdentity,
-              let executable = resolveExecutable(userPath: userPath),
+              let path = probe.executablePath,
+              let executable = executableURL(at: path),
+              hasOverride ? resolveExecutable(userPath: userPath) == executable : automaticExecutables().contains(executable),
               identity == MobileLANExecutableIdentity(url: executable, fileManager: fileManager) else {
             return .failure(.local(.probeFailed))
         }

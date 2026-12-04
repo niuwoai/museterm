@@ -1716,7 +1716,15 @@
 /* Mobile access (mobile-lan gateway) */
 "settings.tab.mobile_lan" = "Mobile Access";
 "settings.mobile_lan.title" = "Mobile Access";
-"settings.mobile_lan.summary" = "Pair a phone on the same network to access WillDeep sessions on this Mac. Choose what each paired device can do.";
+"settings.mobile_lan.summary" = "Scan with WillDeep on your phone to open a private MuseTerm control space.";
+"settings.mobile_lan.control_scope" = "Paired devices can view and associate tabs from this space. Pairing does not allow them to type in a terminal.";
+"settings.mobile_lan.advanced" = "Advanced settings";
+"settings.mobile_lan.mode.title" = "Connection method";
+"settings.mobile_lan.mode.lan" = "Local network";
+"settings.mobile_lan.mode.internet" = "Over the internet";
+"settings.mobile_lan.mode.internet.help" = "Your phone can connect from another network or over cellular. Keep this Mac online and mobile access enabled.";
+"settings.mobile_lan.mode.lan.help" = "Pair and connect over the same local network, as before.";
+"settings.mobile_lan.mode.stop_to_switch" = "Turn off mobile access to change the connection method.";
 "settings.mobile_lan.enable" = "Enable mobile access";
 "settings.mobile_lan.status.running" = "On";
 "settings.mobile_lan.status.starting" = "Starting gateway";
@@ -1762,12 +1770,15 @@
 "settings.mobile_lan.refresh_all" = "Refresh all";
 "settings.mobile_lan.pairing.title" = "Phone pairing";
 "settings.mobile_lan.pairing.refresh" = "Refresh pairing code";
-"settings.mobile_lan.pairing.hint" = "Scan this code with the pairing screen on your phone. It is valid only for this local gateway.";
-"settings.mobile_lan.pairing.expires" = "Valid until %@";
+"settings.mobile_lan.pairing.hint" = "Scan with WillDeep on your phone. Each code can be used only once.";
+"settings.mobile_lan.pairing.remaining" = "%@ remaining";
+"settings.mobile_lan.pairing.expired" = "This pairing code has expired. Refresh it to get a new one.";
+"settings.mobile_lan.pairing.compatibility" = "Use legacy QR code";
 "settings.mobile_lan.pairing.warning" = "The QR code contains a temporary pairing credential and the gateway certificate. Do not screenshot or share it.";
 "settings.mobile_lan.pairing.empty" = "No pairing code yet. Choose Refresh pairing code to create one.";
 "settings.mobile_lan.pairing.qr_label" = "Phone pairing QR code";
 "settings.mobile_lan.pairing.too_large" = "The pairing payload is too large to encode. Refresh the pairing code and try again.";
+"settings.mobile_lan.pairing.internet_unavailable" = "Could not create an internet pairing code. Refresh the pairing code and try again.";
 "settings.mobile_lan.workspaces.title" = "Create a WillDeep session";
 "settings.mobile_lan.workspaces.picker" = "Workspace";
 "settings.mobile_lan.workspaces.placeholder" = "Choose a registered workspace";
@@ -1815,6 +1826,7 @@
 "settings.mobile_lan.error.daemon_stopped" = "The WillDeep Daemon is not running. Choose Start WillDeep Daemon, then enable.";
 "settings.mobile_lan.error.daemon_start" = "Could not start the WillDeep Daemon. Check that the selected binary is trusted, then try again.";
 "settings.mobile_lan.error.gateway_unsupported" = "This WillDeep version does not include the mobile-lan gateway. Upgrade the CLI.";
+"settings.mobile_lan.error.internet_gateway_unsupported" = "Update WillDeep to a version that supports the private MuseTerm control space.";
 "settings.mobile_lan.error.probe_failed" = "Probing WillDeep failed. Check the executable and try again.";
 "settings.mobile_lan.error.invalid_request" = "The request is invalid. Choose the device and session again.";
 "settings.mobile_lan.error.remote" = "Gateway error: %@";

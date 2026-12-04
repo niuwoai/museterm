@@ -22,6 +22,56 @@ final class TerminalAgentStateTests: XCTestCase {
         XCTAssertFalse(session.aiRequiresTakeover)
     }
 
+    func testMobileBindingPreservesExistingReporterAndItsState() throws {
+        let registry = TerminalSessionRegistry()
+        let session = TerminalSession(sequence: 1)
+        registry.register(session)
+        let fields = ["id": UUID().uuidString, "action": TerminalAgentToolService.mobileBindAction,
+            "tab": session.id.uuidString, "clientID": TerminalToolAccess.mobileControlClientID, "agentKind": "willdeep"]
+        let request = try JSONDecoder().decode(TerminalToolRequest.self, from: JSONEncoder().encode(fields))
+        func bind(paired: Bool) -> TerminalToolResponse {
+            TerminalAgentToolService.perform(request, registry: registry, snapshotSequence: 1, paired: { paired })
+        }
+
+        XCTAssertFalse(TerminalToolAccess.allowsAction(clientID: request.clientID, action: "bind_agent"))
+        XCTAssertTrue(TerminalToolAccess.allowsAction(clientID: request.clientID, action: request.action))
+        XCTAssertFalse(TerminalToolAccess.allowsAction(clientID: TerminalToolAccess.builtInClientID, action: request.action))
+        XCTAssertFalse(bind(paired: false).ok)
+        XCTAssertNil(session.agentStatus)
+
+        let created = bind(paired: true)
+        XCTAssertTrue(created.ok)
+        let grant = try XCTUnwrap(created.agentGrant)
+        XCTAssertEqual(created.agent?.instanceID, grant.instanceID)
+        XCTAssertNil(session.aiLease)
+        try session.reportAgent(report(grant, sequence: 4, activity: .idle, result: .completed))
+        let snapshot = session.agentStatus
+        let cursor = registry.events.cursor
+        let rejected = bind(paired: true)
+        XCTAssertFalse(rejected.ok)
+        XCTAssertEqual(rejected.error, TerminalAgentReportError.alreadyBound.rawValue)
+        XCTAssertNil(rejected.agentGrant)
+        XCTAssertEqual(session.agentStatus, snapshot)
+        XCTAssertEqual(registry.events.cursor, cursor)
+        try session.reportAgent(report(grant, sequence: 5))
+        XCTAssertEqual(session.agentStatus?.reportSequence, 5)
+    }
+
+    func testMobileBindingPreservesObservedAndExitedSnapshots() throws {
+        var monitor = TerminalAgentMonitor()
+        let runID = UUID()
+        monitor.observe(kind: .codex, runID: runID, source: .shellCommand, screen: nil, now: now)
+        for activity in [TerminalAgentActivity.unknown, .exited] {
+            let snapshot = try XCTUnwrap(monitor.snapshot)
+            XCTAssertEqual(snapshot.activity, activity)
+            XCTAssertThrowsError(try monitor.bind(kind: .willdeep, onlyIfUnbound: true, now: now)) { error in
+                XCTAssertEqual(error as? TerminalAgentReportError, .alreadyBound)
+            }
+            XCTAssertEqual(monitor.snapshot, snapshot)
+            monitor.endObservedRun(runID, now: now)
+        }
+    }
+
     func testReportRepresentsQuestionAndCompletionSeparatelyFromIdle() throws {
         var monitor = TerminalAgentMonitor()
         let grant = try monitor.bind(kind: .claude, now: now)

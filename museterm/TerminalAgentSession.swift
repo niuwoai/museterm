@@ -20,10 +20,10 @@ extension TerminalSession {
               TerminalAgentScreenRules.launchedKind(command: block.command) == kind else { return nil }
         return block.id
     }
-    func bindAgent(kind: TerminalAgentKind, now: Date = Date()) throws -> TerminalAgentGrant {
+    func bindAgent(kind: TerminalAgentKind, onlyIfUnbound: Bool = false, now: Date = Date()) throws -> TerminalAgentGrant {
         guard case .running = state else { throw TerminalAgentReportError.unavailable }
         let commandID = observedAgentCommandID(kind: kind)
-        return try updateAgent { try $0.bind(kind: kind, commandID: commandID, now: now) }
+        return try updateAgent { try $0.bind(kind: kind, commandID: commandID, onlyIfUnbound: onlyIfUnbound, now: now) }
     }
 
     func reportAgent(_ report: TerminalAgentReport, now: Date = Date()) throws {

@@ -1953,6 +1953,16 @@ final class TerminalRuntimeViewTests: XCTestCase {
         let denied = try await request("bind_agent", extra: ["agentKind": "willdeep"])
         XCTAssertEqual(denied["ok"] as? Bool, false)
         XCTAssertNil(session.agentStatus)
+        let mobileClientID = TerminalToolAccess.mobileControlClientID
+        let mobileToken = UUID().uuidString
+        try MuseTermKeychain.save(mobileToken, account: mobileClientID, serviceName: TerminalToolAccess.keychainServiceName)
+        let mobile = ["clientID": mobileClientID, "authToken": mobileToken, "agentKind": "codex"]
+        let mobileBind = TerminalAgentToolService.mobileBindAction
+        let legacyMobileBind = try await request("bind_agent", extra: mobile)
+        XCTAssertEqual(legacyMobileBind["ok"] as? Bool, false)
+        let initialMobileBind = try await request(mobileBind, extra: mobile)
+        XCTAssertEqual(initialMobileBind["ok"] as? Bool, true)
+        XCTAssertEqual((initialMobileBind["agent"] as? [String: Any])?["kind"] as? String, "codex")
         let bound = try await request("bind_agent", extra: ["agentKind": "willdeep"], paired: true)
         XCTAssertEqual(bound["ok"] as? Bool, true)
         let grant = try XCTUnwrap(bound["agentGrant"] as? [String: Any])
@@ -1969,6 +1979,10 @@ final class TerminalRuntimeViewTests: XCTestCase {
         let actual = try XCTUnwrap(backend.request(.init(action: .list)).sessions?.first)
         XCTAssertEqual(actual.agent?.instanceID.uuidString, grant["instanceID"] as? String)
         XCTAssertEqual(actual.agent?.activity, .blocked)
+        let refusedMobileBind = try await request(mobileBind, extra: mobile)
+        XCTAssertEqual(refusedMobileBind["error"] as? String, TerminalAgentReportError.alreadyBound.rawValue)
+        XCTAssertNil(refusedMobileBind["agentGrant"])
+        XCTAssertEqual(try backend.request(.init(action: .list)).sessions?.first?.agent, actual.agent)
         var invalid = report
         invalid["sequence"] = 2; invalid["token"] = "wrong-fixture-status-token"
         let rejected = try await request("report_agent_state", extra: ["agentReport": invalid])
@@ -2004,7 +2018,8 @@ final class TerminalRuntimeViewTests: XCTestCase {
         binding["reportRoot"] = try XCTUnwrap(replacement["agentReportRoot"] as? String)
         let bindingFile = root.appendingPathComponent("private-cli-binding.json")
         try TerminalToolPrivateWriter.write(JSONSerialization.data(withJSONObject: binding), to: bindingFile)
-        let definitions = try XCTUnwrap(MuseTermCLIInstaller.script.components(separatedBy: "\ncommand = ARGV.shift").first)
+        let entryPoint = try XCTUnwrap(MuseTermCLIInstaller.script.range(of: "\ncommand = MOBILE_CONTROL_ONLY"))
+        let definitions = MuseTermCLIInstaller.script[..<entryPoint.lowerBound]
         let script = root.appendingPathComponent("direct-agent-report.rb")
         try (definitions + "\nputs JSON.generate(report_agent_binding({\"bindingFile\" => ARGV.fetch(0), \"activity\" => \"working\"}))\n")
             .write(to: script, atomically: true, encoding: .utf8)

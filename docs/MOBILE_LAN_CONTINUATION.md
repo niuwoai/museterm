@@ -1,24 +1,24 @@
 # 移动端接入（mobile-lan 网关）关键决策
 
-更新日期：2026-12-04。MuseTerm 版本：`1.266.0-rc1` / Build `405`。
+更新日期：2026-12-05。MuseTerm 版本：`1.268.0-rc2` / Build `410`。
 
 ## 范围与兼容性
 
 - MuseTerm 负责设置界面、探测、网关子进程生命周期和协议客户端。后台会话与执行由 WillDeep Daemon 持有，不创建终端标签。
 - 本次在已发布的 MuseTerm `1.265.0` / Build `404` 基础上增加移动端接入，保留录制捷径和终端重连改进。
-- WillDeep CLI 与 Daemon 都需要支持 `mobile-lan` 和 `session.create_registered`，已发布的 WillDeep `0.175.0-rc1` 包含所需能力。手机也需要支持同网证书配对的 WillDeep Android，现有公开版本 `1.26.0-rc5` 尚不支持该接入方式。
+- WillDeep CLI 与 Daemon 都需要支持所选网关模式；局域网需要 `mobile-lan`，公网需要 `mobile-control`。公网模式使用独立私有运行时，不连接普通 Daemon；局域网仍要求 Daemon 声明 `session.create_registered`。手机也需要支持对应配对码的 WillDeep Android：局域网同网证书配对与公网 `MTR1:` 的具体版本由手机端并行工作确认。
+- 公网扫码进入这台 Mac 的 MuseTerm 专属空间：首次认领由宿主幂等准备一条空白对话，可继续新建；该空间不出现在普通 WillDeep 项目或会话列表，也不复用普通 Daemon 的会话、项目或工具。专属空间只暴露 `list_tabs`、`get_agent_state`、`bind_agent` 三个本机工具，本版不开放终端输入，也不会更改普通本机工具的输入授权。
 
 ## 生命周期决策
 
-1. **默认关闭，永不自动启动。** 不持久化“已启用”状态；每次启动 MuseTerm 都从未启用开始。只有用户在设置中显式打开开关才会启动网关。
+1. **默认关闭，永不自动启动。** 不持久化“已启用”状态；每次启动 MuseTerm 都从未启用开始，默认连接方式为“通过互联网”。只有用户在设置中显式打开开关才会启动网关。选择连接方式只改变下一次启动的模式，不会自行启动网关；局域网接口、端口和 WillDeep 路径覆盖位于「高级设置」，自动探测会跳过不支持当前网关的旧 WillDeep。
 2. **探测带门禁。** 只在用户主动探测或开启时运行：
    - `willdeep --version`
-   - `willdeep --help`（用于确认 CLI 是否提供 `mobile-lan` 子命令）
+   - `willdeep --help`（用于确认 CLI 是否提供当前模式所需的子命令）
    - `willdeep daemon status`
    - 仅当 `daemon status` 为已运行时才读取 `daemon capabilities`
 
-   选定 CLI 的 `--help` 必须列出 `mobile-lan`；运行中的 Daemon 必须声明 `session.create_registered`。仅升级 CLI 或仅运行新版 Daemon 都不视为兼容。
-   不运行 `willdeep mobile-lan` 做探测：旧版 CLI 会把未知子命令当作模型提示词。探测不启动、停止或升级 Daemon。
+   选定 CLI 的 `--help` 必须列出当前模式对应的子命令（`mobile-lan` 或 `mobile-control`）。局域网模式还要求运行中的 Daemon 声明 `session.create_registered`；公网模式使用隔离的私有运行时，不读取普通 Daemon 状态。不运行网关子命令做探测：旧版 CLI 会把未知子命令当作模型提示词。探测不启动、停止或升级普通 Daemon。
 
    **Daemon 启动门禁（仅当 Daemon 已确认停止时）。** 用户在界面上明确点击“启动 WillDeep Daemon”后：
    - 只启动此前探测并核对过的同一个可信二进制：在拉起前重新解析用户选择路径并比对（卷号、inode、修改时间、大小）一致，才允许启动。
@@ -33,8 +33,20 @@
    - 首版要求手机与所选私有 IPv4 地址的前三段相同（同一 `/24`）；仅连接同一个 Wi‑Fi 名称不一定满足条件。
    - 端口取 0–65535；0 表示网关自动分配。
    - 子进程只继承小型环境白名单（PATH、HOME、TMPDIR、WILLDEEP_* 等），不继承模型凭据；工作目录为用户主目录。
-4. **停止顺序。** 先写 `action=stop`，再关闭 stdin 触发 EOF；3 秒未退出则 SIGTERM。App 退出时同步关闭 stdin 并终止子进程。
+4. **停止顺序。** 先写 `action=stop`，再关闭 stdin 触发 EOF。3 秒未退出则发 SIGTERM，再等 3 秒仍未退出则向同一个子进程发 SIGKILL。启动失败时关闭通道并立即发 SIGTERM，必要时同样升级到 SIGKILL。回收该子进程后可重新启动。App 退出时同步关闭 stdin 并终止子进程。
 5. **配对失效。** 网关退出、用户关闭开关或 App 退出都会使全部临时配对失效；MuseTerm 同时清空内存中的二维码、配对凭据、会话与设备列表。
+6. **连接方式切换。** 网关未运行时才允许在“局域网直连”和“通过互联网”之间切换；运行中先关闭移动端接入。切换只影响下一次启动，不替换正在运行的网关。
+
+## 公网专属空间（mobile-control）
+
+共享合同见 `docs/decisions/2026-12-04-mobile-internet-access.md` 的「首版互操作协议」，本仓库只负责桌面端接线，不修改合同。
+
+- 启动命令为 `willdeep mobile-control --state-dir <私有运行目录> --mcp-helper <专用可执行文件>`，不传 `--bind`；桌面使用固定公网入口，不要求用户填写地址。`--relay-origin` 仅留给 CLI 的回环测试。启用时创建独立的本机工具身份，停用或子进程退出时撤销。
+- 管理协议与局域网相同，仍走原 NDJSON `ready` 和 `action`。公网网关的 `ready.base_url` 必须严格是 `https://127.0.0.1:<port>`（仅允许可省略的尾部 `/`）；其他主机、路径、用户信息、非 HTTPS 或无效端口一律视为协议错误并停止子进程。
+- 公网 `pair` 在原有字段上增加 `relay_room`（`mtr-` 加 32 位小写十六进制）和 `relay_token`（32 字节无填充 Base64url）；`base_url` 仍是内层回环 HTTPS 网关。MuseTerm 不把这两个值写入偏好、文件、日志或错误信息。
+- 公网配对只生成 `MTR1:` + Base45 的 116 字节载荷：16 字节房间 ID、32 字节路由凭据、32 字节网关认领码、32 字节证书 DER 的 SHA-256、4 字节 Unix 秒到期时间（大端）。字段缺失、格式不符或编码失败时显示“无法生成配对码”，**不会**退回局域网 `MTL2:`/JSON 兼容码。
+- 外层 `museterm.pilot-tls.v1`、房间路由、证书指纹校验和重连语义由 CLI/中继实施；MuseTerm 不接触外层帧，也不开启 WillDeep 的全 Runtime 中继。
+- 公网模式同样默认关闭；Mac 需保持在线且网关运行。局域网模式的绑定地址、探测与配对路径保持不变。
 
 ## 管理协议
 
@@ -43,6 +55,8 @@ stdout 首行必须是：
 ```json
 {"type":"ready","base_url":"https://<ip>:<port>"}
 ```
+
+局域网模式要求 `<ip>` 等于用户选择的私有 IPv4；公网模式要求 `https://127.0.0.1:<port>`。
 
 之后 stdin/stdout 使用 NDJSON，一行一个对象：
 
@@ -78,7 +92,7 @@ stdout 首行必须是：
 
 ## 配对与证书
 
-`pair` 返回的 `data` 就是二维码内容，字段固定为：
+`pair` 返回的 `data` 是网关与 MuseTerm 之间使用的完整配对原始数据：
 
 ```json
 {
@@ -87,13 +101,19 @@ stdout 首行必须是：
   "protocol_version": "mobile-gateway.v1",
   "desktop_name": "MuseTerm",
   "expires_at": "<ISO8601>",
-  "certificate_der": "<base64 DER>"
+  "certificate_der": "<base64 DER>",
+  "relay_room": "mtr-<32 lowercase hex>",
+  "relay_token": "<32-byte Base64url>"
 }
 ```
 
-- QR 使用低纠错等级直接编码紧凑 JSON，手机扫码后只信任其中的 `certificate_der`。
+`relay_room` 与 `relay_token` 仅公网模式返回；局域网模式没有这两个字段。
+
+- QR 默认编码 `MTL2:` + Base45：4 字节 IPv4、2 字节端口、4 字节 Unix 秒到期时间（大端）、32 字节原始认领码，以及证书 DER 的 32 字节 SHA-256（共 74 字节，实测 35×35 模块）。手机只接受 TLS 握手中摘要与二维码一致的服务端证书，不发送任何 HTTP 请求或配对凭据，再以该证书为唯一锚点发起健康检查和认领，同时保留主机名校验。无需短链服务或新增 HTTP 接口。字段不符时退回旧版紧凑 JSON，设置中也可手动切换「使用旧版兼容码」。紧凑码需要 WillDeep Android `1.27.0-rc3` 或更新版本。
+- 公网 `pair` 只生成 `MTR1:`（见「公网接入」），不生成 `MTL2:`/JSON 码；公网界面不显示“使用旧版兼容码”开关。局域网配对数据若带 `relay_room`/`relay_token`，桌面端拒绝显示，避免把公网载荷当成本地码展示。
+- WillDeep CLI `0.176.0-rc2` 签发的配对码有效 5 分钟；旧 CLI 仍按其返回的实际时限倒计时。成功认领或重新签发使旧码失效，到期后 MuseTerm 隐藏二维码。手机对带证书的局域网配对以网关的健康检查和认领结果为准，不使用手机本地时钟提前拒绝。
 - 不关闭 hostname 校验，不提供“忽略证书错误”选项；HTTPS 证书必须带 IP SAN。
-- `pairing_token`、`certificate_der` 只存在内存和二维码中，不写偏好、不写文件、不打印；界面只显示有效期，不显示原始凭据。
+- `pairing_token`、`certificate_der` 只存在内存和二维码中，不写偏好、不写文件、不打印；界面只显示剩余时间，不显示原始凭据。
 
 ## 授权模型
 
@@ -119,11 +139,11 @@ stdout 首行必须是：
 
 ## 安全与日志
 
-- 不记录 `pairing_token`、证书 DER、消息正文、设备 token、`workspace_id` 的机密内容或完整 HTTP/WS 请求。
+- 不记录 `pairing_token`、`certificate_der`、`relay_room`、`relay_token`、消息正文、设备 token、`workspace_id` 的机密内容或完整 HTTP/WS 请求。
 - 错误信息只包含稳定码与本地化说明。
 - 网关子进程不接收 GUI 环境中的模型密钥；stderr 丢弃。
 - Daemon 启动仅使用持久化到内存、经探测核对过的同一二进制，绝不下发或发送本机路径；启动前再次确认其仍为已确认停止状态。不接入用户真实 Daemon/模型/设备。
-- 用户可见警示：只在可信局域网使用，用完后关闭开关。
+- 用户可见警示：只在可信网络使用局域网模式；公网模式仍需保持 Mac 在线，用完后关闭开关。公网入口为固定 WSS，不新增或修改公网部署。
 
 ## 本地化
 
@@ -131,6 +151,7 @@ stdout 首行必须是：
 
 ## 验证范围
 
-- 隔离 DerivedData 构建通过；新增单测覆盖私有 IPv4 校验、接口过滤、启动参数校验、请求编码、ready 行、乱序 ID 匹配、稳定错误码、超时、工作区/会话/设备（含重复会话授权与新建权限）解码、配对校验、二维码生成、配对信息脱敏、探测解析与 Daemon 启动门禁、manager 启用门禁。
+- 隔离 DerivedData 构建通过；`MobileLANGatewayTests` 34 个用例全部通过。新增/更新覆盖：连接方式与 `mobile-public` 能力探测、公网 `ready` 仅接受回环 HTTPS、`MTR1:` 固定互操作向量（room 16 字节全 0、route 32 字节全 1、claim 32 字节全 2、DER 单字节 `0x30`、到期 `2030-01-01T00:00:00Z`）、公网配对不回退局域网码、连接方式运行中锁定，以及既有局域网探测、请求编码、配对、二维码、进程生命周期与 manager 门禁用例。
+- MTR1 固定向量：`MTR1:000000000000000000000000W50W50W50W50W50W50W50W50W50W50W50W50W50W50W50W50JB0JB0JB0JB0JB0JB0JB0JB0JB0JB0JB0JB0JB0JB0JB0JB0V5C7YT5FWW2EELR3AFJ$D4WDNSO-OO:/R+II*1DI9RK2555B1CETGR`。
 - 探测只读访问了本机已运行 Daemon 的 `status` 与 `capabilities`，没有启动、停止或升级 Daemon，没有触碰真实手机账号。
-- 本机 `willdeep 0.170.0-rc1` 尚不含 `mobile-lan` 子命令，因此未做真实网关端到端联调，也未安装或启动正式 App。Rust 网关与手机端联调由主会话在独立仓库继续验收。
+- 未覆盖：本机未安装支持 `mobile-public` 的 WillDeep，因此未启动真实公网网关、未连接现网 WSS/中继，也未做 Android 真机扫码、蜂窝网络和撤销复连联调。公网传输与手机端由并行工作继续验收。

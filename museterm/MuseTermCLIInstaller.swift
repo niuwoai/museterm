@@ -23,7 +23,29 @@ enum MuseTermCLIInstaller {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: installURL.path)
     }
 
-    static let script = #"""
+    static func prepareMobileControl(at root: URL) throws -> (stateDirectory: URL, helper: URL) {
+        let manager = FileManager.default
+        let stateDirectory = root.appendingPathComponent("Runtime", isDirectory: true)
+        for directory in [root, stateDirectory] {
+            try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard values.isDirectory == true, values.isSymbolicLink != true else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        }
+        let helper = root.appendingPathComponent("museterm-control-mcp")
+        // Atomic replacement keeps a stale or symlinked executable from being followed.
+        try Data(mobileControlScript.utf8).write(to: helper, options: .atomic)
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        return (stateDirectory, helper)
+    }
+
+    static let script = makeScript(mobileControlOnly: false)
+    static let mobileControlScript = makeScript(mobileControlOnly: true)
+
+    private static func makeScript(mobileControlOnly: Bool) -> String {
+        #"""
 #!/usr/bin/env ruby
 # MuseTerm CLI and MCP bridge.
 # Installed by MuseTerm. Safe to replace on app updates.
@@ -50,7 +72,8 @@ ROOT.replace(LEGACY_ROOT) if !File.exist?(ROOT) && File.exist?(LEGACY_ROOT)
 STATE = File.join(ROOT, "state.json")
 REQUESTS = File.join(ROOT, "requests")
 RESPONSES = File.join(ROOT, "responses")
-CLIENT_ID = "museterm-cli"
+CLIENT_ID = "\#(mobileControlOnly ? TerminalToolAccess.mobileControlClientID : TerminalToolAccess.builtInClientID)"
+MOBILE_CONTROL_ONLY = \#(mobileControlOnly ? "true" : "false")
 CONTROL_ID = SecureRandom.uuid
 CONTROLLED_TABS = {}
 MCP_WRITE_LOCK = Mutex.new
@@ -63,7 +86,8 @@ def ensure_dirs
 end
 
 def access_token
-  [CLIENT_ID, "qterm-cli"].each do |account|
+  accounts = MOBILE_CONTROL_ONLY ? [CLIENT_ID] : [CLIENT_ID, "qterm-cli"]
+  accounts.each do |account|
     output, _error, status = Open3.capture3(
       "security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"
     )
@@ -1192,7 +1216,7 @@ def command_help
   HELP
 end
 
-command = ARGV.shift
+command = MOBILE_CONTROL_ONLY ? "mcp" : ARGV.shift
 begin
   case command
   when "tabs" then command_tabs(ARGV)
@@ -1221,4 +1245,5 @@ rescue => e
   abort e.message
 end
 """#
+    }
 }

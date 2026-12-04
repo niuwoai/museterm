@@ -818,7 +818,12 @@ final class TerminalToolBridge {
                 let data = try Data(contentsOf: file)
                 let request = try decoder.decode(TerminalToolRequest.self, from: data)
                 suppressResponse = request.noResponse == true && ["cancel_wait", "cancel_all_waits"].contains(request.action)
-                if handleRuntimeAgentRequest(request) || handleRuntimeControlRequest(request) || handleRuntimeInputRequest(request) {
+                if !TerminalToolAccess.allowsAction(clientID: request.clientID, action: request.action) {
+                    TerminalToolAccess.recordAuthorization(clientID: request.clientID, action: request.action, allowed: false)
+                    response = TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
+                        action: request.action, tabID: nil, message: nil, error: TerminalToolError.accessDenied.localizedDescription)
+                    suppressResponse = false
+                } else if handleRuntimeAgentRequest(request) || handleRuntimeControlRequest(request) || handleRuntimeInputRequest(request) {
                     response = nil
                 } else if let waiting = try handleWaitRequest(request) {
                     response = waiting
@@ -846,6 +851,7 @@ final class TerminalToolBridge {
     /// an operation is merely queued would misrepresent ownership to CLI/MCP.
     private func handleRuntimeAgentRequest(_ request: TerminalToolRequest) -> Bool {
         let actions: [String: TerminalRuntimeAction] = ["bind_agent": .bindAgent,
+            TerminalAgentToolService.mobileBindAction: .bindAgentIfUnbound,
             "report_agent_state": .reportAgent, "get_agent_state": .getAgentState]
         guard actions[request.action] != nil || request.action == "bind_native_agent",
               let workspace, let selector = request.tab, let id = UUID(uuidString: selector),
@@ -880,7 +886,7 @@ final class TerminalToolBridge {
         if request.action != "get_agent_state", !workspace.sessionRegistry.agentMonitoringEnabled {
             respond(.failure(TerminalAgentReportError.unavailable)); return true
         }
-        if request.action == "bind_agent" {
+        if request.action == "bind_agent" || request.action == TerminalAgentToolService.mobileBindAction {
             let allowed = TerminalToolAccess.authorizes(clientID: request.clientID, token: request.authToken)
             TerminalToolAccess.recordAuthorization(clientID: request.clientID, action: request.action, allowed: allowed)
             guard allowed else { respond(.failure(TerminalAgentReportError.invalidCapability)); return true }

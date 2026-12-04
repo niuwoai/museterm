@@ -62,6 +62,7 @@ nonisolated struct TerminalAgentReport: Codable {
 
 nonisolated enum TerminalAgentReportError: String, Error {
     case invalidCapability, staleSequence, invalidState, unavailable
+    case alreadyBound = "agent_already_bound"
 }
 
 /// Pure reducer: callers supply time. Silence never becomes success or idle.
@@ -74,8 +75,11 @@ nonisolated struct TerminalAgentMonitor {
     private var isClosed = false
     private var retiredObservedRunIDs: Set<UUID> = []
 
-    mutating func bind(kind: TerminalAgentKind, commandID: UUID? = nil, now: Date) throws -> TerminalAgentGrant {
+    mutating func bind(kind: TerminalAgentKind, commandID: UUID? = nil, onlyIfUnbound: Bool = false,
+                       now: Date) throws -> TerminalAgentGrant {
         guard !isClosed else { throw TerminalAgentReportError.unavailable }
+        // A mobile bind must preserve observed and historical state as well as active reporters.
+        if onlyIfUnbound, snapshot != nil { throw TerminalAgentReportError.alreadyBound }
         let grant = TerminalAgentGrant(instanceID: UUID(), runID: UUID(),
                                        token: UUID().uuidString + UUID().uuidString)
         capability = grant.token

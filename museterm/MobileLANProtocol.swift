@@ -1,8 +1,22 @@
 import Darwin
 import Foundation
 
-/// Mobile access wire contract shared with the
-/// `willdeep mobile-lan` gateway. The gateway is a short-lived child process:
+nonisolated enum MobileLANAccessMode: String {
+    case lan = "mobile-lan"
+    case internet = "mobile-control"
+
+    static let loopbackHost = "127.0.0.1"
+
+    static func internetGatewayURL(_ address: String) -> URL? {
+        guard let url = URL(string: address),
+              let port = url.port, port > 0, port <= MobileLANProtocol.maximumPort else { return nil }
+        let origin = "https://\(loopbackHost):\(port)"
+        guard address == origin || address == origin + "/" else { return nil }
+        return url
+    }
+}
+
+/// Mobile access wire contract shared with the WillDeep gateways. The gateway is a short-lived child process:
 /// MuseTerm writes one JSON object per line to its stdin and reads one JSON
 /// object per line from its stdout. Credentials, pairing tokens and message
 /// bodies must never be written to logs or diagnostics.
@@ -16,6 +30,7 @@ nonisolated enum MobileLANProtocol {
     static let maximumPort = 65_535
 
     static let readyTimeout: TimeInterval = 12
+    static let controlReadyTimeout: TimeInterval = 30
     static let requestTimeout: TimeInterval = 10
     static let stopGracePeriod: TimeInterval = 3
 
@@ -185,6 +200,30 @@ nonisolated struct MobileLANPairingPayload: Codable, Equatable {
     let desktopName: String
     let expiresAt: String
     let certificateDER: String
+    let relayRoom: String?
+    let relayToken: String?
+
+    init(
+        baseURL: String,
+        pairingToken: String,
+        protocolVersion: String,
+        desktopName: String,
+        expiresAt: String,
+        certificateDER: String,
+        relayRoom: String? = nil,
+        relayToken: String? = nil
+    ) {
+        self.baseURL = baseURL
+        self.pairingToken = pairingToken
+        self.protocolVersion = protocolVersion
+        self.desktopName = desktopName
+        self.expiresAt = expiresAt
+        self.certificateDER = certificateDER
+        self.relayRoom = relayRoom
+        self.relayToken = relayToken
+    }
+
+    var hasRelayFields: Bool { relayRoom != nil || relayToken != nil }
 
     enum CodingKeys: String, CodingKey {
         case baseURL = "base_url"
@@ -193,6 +232,8 @@ nonisolated struct MobileLANPairingPayload: Codable, Equatable {
         case desktopName = "desktop_name"
         case expiresAt = "expires_at"
         case certificateDER = "certificate_der"
+        case relayRoom = "relay_room"
+        case relayToken = "relay_token"
     }
 
     static func expectedProtocolVersion() -> String {
@@ -231,6 +272,7 @@ nonisolated struct MobileLANPairingPayload: Codable, Equatable {
 
     /// Compact JSON for the QR code. No pretty printing: QR capacity is tight.
     func qrContent() -> Data? {
+        guard !hasRelayFields else { return nil }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return try? encoder.encode(self)
@@ -260,6 +302,7 @@ nonisolated enum MobileLANLocalErrorCode: String {
     case daemonStopped = "daemon_stopped"
     case daemonStartFailed = "daemon_start_failed"
     case gatewayUnsupported = "gateway_unsupported"
+    case internetGatewayUnsupported = "internet_gateway_unsupported"
     case probeFailed = "probe_failed"
     case invalidRequest = "invalid_request"
 }
