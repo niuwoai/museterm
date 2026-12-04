@@ -2018,8 +2018,7 @@ final class TerminalRuntimeViewTests: XCTestCase {
         binding["reportRoot"] = try XCTUnwrap(replacement["agentReportRoot"] as? String)
         let bindingFile = root.appendingPathComponent("private-cli-binding.json")
         try TerminalToolPrivateWriter.write(JSONSerialization.data(withJSONObject: binding), to: bindingFile)
-        let entryPoint = try XCTUnwrap(MuseTermCLIInstaller.script.range(of: "\ncommand = MOBILE_CONTROL_ONLY"))
-        let definitions = MuseTermCLIInstaller.script[..<entryPoint.lowerBound]
+        let definitions = MuseTermCLIInstaller.scriptDefinitions
         let script = root.appendingPathComponent("direct-agent-report.rb")
         try (definitions + "\nputs JSON.generate(report_agent_binding({\"bindingFile\" => ARGV.fetch(0), \"activity\" => \"working\"}))\n")
             .write(to: script, atomically: true, encoding: .utf8)
@@ -2119,7 +2118,7 @@ final class TerminalRuntimeViewTests: XCTestCase {
     }
 
     private func eventCLI(_ fixture: OfflineEventFixture, body: String) throws -> (Process, Pipe, Pipe, Pipe) {
-        let definitions = try XCTUnwrap(MuseTermCLIInstaller.script.components(separatedBy: "\ncommand = ARGV.shift").first)
+        let definitions = MuseTermCLIInstaller.scriptDefinitions
         let path = fixture.root.appendingPathComponent("event-cli-\(UUID()).rb")
         try (definitions + "\n" + body + "\n").write(to: path, atomically: true, encoding: .utf8)
         let process = Process(), input = Pipe(), output = Pipe(), errors = Pipe()

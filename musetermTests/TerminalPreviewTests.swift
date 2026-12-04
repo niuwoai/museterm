@@ -140,7 +140,7 @@ final class TerminalPreviewTests: XCTestCase {
         defer { MuseTermKeychain._useTestStorage(false) }
         XCTAssertNoThrow(try MuseTermKeychain.save("preview-fixture-only", account: "museterm-cli", serviceName: TerminalToolAccess.keychainServiceName))
         preferences.toolBridgeWritesEnabled = true
-        let definitions = try XCTUnwrap(MuseTermCLIInstaller.script.components(separatedBy: "\ncommand = ARGV.shift").first)
+        let definitions = MuseTermCLIInstaller.scriptDefinitions
         let report = root.appendingPathComponent("cli-report.md")
         try "# CLI file preview".write(to: report, atomically: true, encoding: .utf8)
         let body = """

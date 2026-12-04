@@ -17,7 +17,7 @@ final class TerminalWaitMCPTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("museterm-wait-mcp-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let script = root.appendingPathComponent("museterm.rb")
-        let definitions = try XCTUnwrap(MuseTermCLIInstaller.script.components(separatedBy: "\ncommand = ARGV.shift").first)
+        let definitions = MuseTermCLIInstaller.scriptDefinitions
         try (definitions + "\ndef access_token; nil; end\ncommand_mcp\n").write(to: script, atomically: true, encoding: .utf8)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ruby")

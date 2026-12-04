@@ -41,10 +41,11 @@ enum MuseTermCLIInstaller {
         return (stateDirectory, helper)
     }
 
-    static let script = makeScript(mobileControlOnly: false)
-    static let mobileControlScript = makeScript(mobileControlOnly: true)
+    static let scriptDefinitions = makeDefinitions(mobileControlOnly: false)
+    static let script = scriptDefinitions + "\n" + commandDispatch
+    static let mobileControlScript = makeDefinitions(mobileControlOnly: true) + "\n" + commandDispatch
 
-    private static func makeScript(mobileControlOnly: Bool) -> String {
+    private static func makeDefinitions(mobileControlOnly: Bool) -> String {
         #"""
 #!/usr/bin/env ruby
 # MuseTerm CLI and MCP bridge.
@@ -1215,8 +1216,10 @@ def command_help
       {"mcpServers":{"museterm":{"command":"museterm","args":["mcp"]}}}
   HELP
 end
+"""#
+    }
 
-# Keep the command boundary so CLI fixtures can source definitions without dispatch.
+    private static let commandDispatch = #"""
 command = ARGV.shift
 command = "mcp" if MOBILE_CONTROL_ONLY
 begin
@@ -1247,5 +1250,4 @@ rescue => e
   abort e.message
 end
 """#
-    }
 }
