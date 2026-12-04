@@ -818,7 +818,12 @@ final class TerminalToolBridge {
                 let data = try Data(contentsOf: file)
                 let request = try decoder.decode(TerminalToolRequest.self, from: data)
                 suppressResponse = request.noResponse == true && ["cancel_wait", "cancel_all_waits"].contains(request.action)
-                if handleRuntimeAgentRequest(request) || handleRuntimeControlRequest(request) || handleRuntimeInputRequest(request) {
+                if !TerminalToolAccess.allowsAction(clientID: request.clientID, action: request.action) {
+                    TerminalToolAccess.recordAuthorization(clientID: request.clientID, action: request.action, allowed: false)
+                    response = TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
+                        action: request.action, tabID: nil, message: nil, error: TerminalToolError.accessDenied.localizedDescription)
+                    suppressResponse = false
+                } else if handleRuntimeAgentRequest(request) || handleRuntimeControlRequest(request) || handleRuntimeInputRequest(request) {
                     response = nil
                 } else if let waiting = try handleWaitRequest(request) {
                     response = waiting

@@ -2,13 +2,64 @@ import Foundation
 
 enum TerminalMCPDispatcher {
     static let script = #"""
+MOBILE_CONTROL_TOOLS = %w[list_tabs get_agent_state bind_agent].freeze
+
+# The generated mobile helper always enters this branch. Keeping this check at
+# dispatch, not just in tools/list, also rejects requests that bypass discovery.
+def mobile_control_call(name, args)
+  raise "Tool is not available in the MuseTerm control space." unless MOBILE_CONTROL_TOOLS.include?(name)
+  raise "Invalid MuseTerm tool arguments." unless args.is_a?(Hash)
+  raise "MuseTerm mobile control is disabled on this Mac." unless access_token
+
+  case name
+  when "list_tabs"
+    raise "Invalid MuseTerm tool arguments." unless (args.keys - ["metadata"]).empty?
+    tabs = tab_summaries(read_state).map { |tab| tab.slice("id", "index", "title", "state", "isSelected") }
+    tool_result_text(JSON.generate(tabs))
+  when "get_agent_state", "bind_agent"
+    bind = name == "bind_agent"
+    allowed_keys = bind ? %w[tab kind] : %w[tab]
+    raise "Invalid MuseTerm tool arguments." unless (args.keys - allowed_keys).empty?
+    tab = explicit_agent_tab(args.fetch("tab"))
+    kind = args["kind"]
+    raise "Unsupported agent type." if bind && !%w[claude codex willdeep].include?(kind)
+    begin
+      response = agent_request(name, {"tab" => tab, "kind" => kind}.compact)
+    rescue StandardError
+      raise "MuseTerm could not inspect or bind this terminal. Check it is running and available on the Mac."
+    end
+    agent = response["agent"]
+    fields = response.slice("ok", "action", "tabID")
+    if agent.is_a?(Hash)
+      fields["agent"] = agent.slice("kind", "activity", "result", "blockReason")
+      context = agent["context"]
+      fields["agent"]["sessionID"] = context["sessionID"] if context.is_a?(Hash) && context.key?("sessionID")
+    end
+    tool_result_text(JSON.generate(fields))
+  end
+end
+
 def mcp_result(method, params)
   case method
   when "initialize"
     {"protocolVersion" => "2024-11-05", "serverInfo" => {"name" => "museterm", "version" => "\#(AppVersion.value)"}, "capabilities" => {"tools" => {}}}
   when "ping" then {}
-  when "tools/list" then {"tools" => mcp_tools}
-  when "tools/call" then call_tool(params.fetch("name"), params["arguments"] || {})
+  when "tools/list"
+    tools = mcp_tools
+    if MOBILE_CONTROL_ONLY
+      tools = tools.select { |tool| MOBILE_CONTROL_TOOLS.include?(tool.fetch("name")) }.map do |tool|
+        if tool.fetch("name") == "bind_agent"
+          tool.merge("description" => "Bind a status-only agent reporter to an explicit MuseTerm tab UUID. Does not grant terminal input and does not disclose the reporter credential.")
+        else
+          tool
+        end
+      end
+    end
+    {"tools" => tools}
+  when "tools/call"
+    name = params.fetch("name")
+    args = params["arguments"] || {}
+    MOBILE_CONTROL_ONLY ? mobile_control_call(name, args) : call_tool(name, args)
   else raise "Unsupported MCP method: #{method}"
   end
 end
@@ -31,7 +82,7 @@ def command_mcp
       next
     end
     next if id.nil? && method&.start_with?("notifications/")
-    if method == "tools/call" && params["name"] == "wait_session"
+    if !MOBILE_CONTROL_ONLY && method == "tools/call" && params["name"] == "wait_session"
       rejected = jobs_lock.synchronize { jobs.length >= 16 || jobs.key?(id) }
       if rejected
         write_mcp_message({"jsonrpc" => "2.0", "id" => id, "error" => {"code" => -32000, "message" => "Too many waits or duplicate request ID."}})

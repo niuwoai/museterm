@@ -147,6 +147,48 @@ final class MCPTransportFramingTests: XCTestCase {
         }
     }
 
+    func testMobileControlHelperExposesOnlyViewAndBindingTools() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let root = fixture.root.appendingPathComponent("Library/Application Support/MuseTerm")
+        let control = try MuseTermCLIInstaller.prepareMobileControl(at: root)
+        let attributes = try FileManager.default.attributesOfItem(atPath: control.helper.path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+        let testBin = fixture.root.appendingPathComponent("test-bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: testBin, withIntermediateDirectories: true)
+        let fakeSecurity = testBin.appendingPathComponent("security")
+        try "#!/bin/sh\nprintf '%s\\n' fixture-authorization\n".write(to: fakeSecurity, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeSecurity.path)
+
+        func call(_ id: Int, _ name: String, _ arguments: [String: Any]) -> [String: Any] {
+            [
+                "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": ["name": name, "arguments": arguments]
+            ]
+        }
+        var input = newlineFramed(initializeMessage)
+        input += newlineFramed(["jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": [:] as [String: Any]])
+        input += newlineFramed(call(3, "list_tabs", ["metadata": true]))
+        input += newlineFramed(call(4, "send_text", ["tab": "00000000-0000-0000-0000-000000000000", "text": "pwd\r"]))
+        input += newlineFramed(call(5, "bind_agent", ["tab": "../../secret", "kind": "claude"]))
+        let raw = try runMCPRaw(scriptURL: control.helper, home: fixture.root, input: input, controlOnly: true)
+        let replies = try newlineFramedResponses(raw)
+        XCTAssertEqual(replies.count, 5)
+
+        let listed = try XCTUnwrap(replies[1]["result"] as? [String: Any])
+        let tools = try XCTUnwrap(listed["tools"] as? [[String: Any]])
+        XCTAssertEqual(Set(tools.compactMap { $0["name"] as? String }),
+                       ["list_tabs", "get_agent_state", "bind_agent"])
+
+        let tabResult = try XCTUnwrap(replies[2]["result"] as? [String: Any])
+        let tabContent = try XCTUnwrap(tabResult["content"] as? [[String: Any]])
+        let tabText = try XCTUnwrap(tabContent.first?["text"] as? String)
+        XCTAssertTrue(tabText.contains(Self.nonASCIITabTitle))
+        XCTAssertFalse(tabText.contains("aiControlled"))
+        XCTAssertNotNil(replies[3]["error"], "terminal writes must not be exposed by the control helper")
+        XCTAssertNotNil(replies[4]["error"], "bind_agent must reject non-UUID selectors")
+    }
+
     private static let nonASCIITabTitle = "生产服务器 · 巡检"
 
     private var initializeMessage: [String: Any] {
@@ -207,13 +249,15 @@ final class MCPTransportFramingTests: XCTestCase {
         return Data("Content-Length: \(data.count)\r\n\r\n".utf8) + data
     }
 
-    private func runMCPRaw(scriptURL: URL, home: URL, input: Data) throws -> String {
+    private func runMCPRaw(scriptURL: URL, home: URL, input: Data, controlOnly: Bool = false) throws -> String {
         let process = Process()
         let stdin = Pipe()
         let stdout = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ruby")
-        process.arguments = [scriptURL.path, "mcp"]
-        process.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+        process.arguments = controlOnly ? [scriptURL.path] : [scriptURL.path, "mcp"]
+        let defaultPath = "/usr/bin:/bin:/usr/sbin:/sbin"
+        let path = controlOnly ? home.appendingPathComponent("test-bin").path + ":" + defaultPath : defaultPath
+        process.environment = ["HOME": home.path, "PATH": path]
         process.standardInput = stdin
         process.standardOutput = stdout
         try process.run()

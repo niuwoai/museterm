@@ -1716,7 +1716,15 @@
 /* 移动端接入（mobile-lan 网关） */
 "settings.tab.mobile_lan" = "移动端接入";
 "settings.mobile_lan.title" = "移动端接入";
-"settings.mobile_lan.summary" = "配对同一局域网内的手机以访问这台 Mac 上的 WillDeep 会话，并为每台设备设置权限。";
+"settings.mobile_lan.summary" = "用手机上的 WillDeep 扫码，进入这台 Mac 的 MuseTerm 专属空间。";
+"settings.mobile_lan.control_scope" = "配对设备可以在专属空间里查看和绑定标签页。扫码不会授予终端输入权限。";
+"settings.mobile_lan.advanced" = "高级设置";
+"settings.mobile_lan.mode.title" = "连接方式";
+"settings.mobile_lan.mode.lan" = "局域网直连";
+"settings.mobile_lan.mode.internet" = "通过互联网";
+"settings.mobile_lan.mode.internet.help" = "手机可通过其他网络或蜂窝数据连接。请让这台 Mac 保持在线，并保持移动端接入开启。";
+"settings.mobile_lan.mode.lan.help" = "仍在同一局域网内配对和连接，原有使用方式不变。";
+"settings.mobile_lan.mode.stop_to_switch" = "关闭移动端接入后即可切换连接方式。";
 "settings.mobile_lan.enable" = "开启移动端接入";
 "settings.mobile_lan.status.running" = "已开启";
 "settings.mobile_lan.status.starting" = "正在启动网关";
@@ -1762,12 +1770,15 @@
 "settings.mobile_lan.refresh_all" = "全部刷新";
 "settings.mobile_lan.pairing.title" = "手机配对";
 "settings.mobile_lan.pairing.refresh" = "刷新配对码";
-"settings.mobile_lan.pairing.hint" = "用手机上的 MuseTerm 配对界面扫描二维码。二维码只对本机网关有效。";
-"settings.mobile_lan.pairing.expires" = "有效期至 %@";
+"settings.mobile_lan.pairing.hint" = "用手机上的 WillDeep 扫描。每个配对码只能用一次。";
+"settings.mobile_lan.pairing.remaining" = "剩余 %@";
+"settings.mobile_lan.pairing.expired" = "配对码已到期，请刷新配对码。";
+"settings.mobile_lan.pairing.compatibility" = "使用旧版兼容码";
 "settings.mobile_lan.pairing.warning" = "二维码包含临时配对凭据与网关证书，请勿截图或转发。";
 "settings.mobile_lan.pairing.empty" = "尚未获取配对码。点击“刷新配对码”生成。";
 "settings.mobile_lan.pairing.qr_label" = "手机配对二维码";
 "settings.mobile_lan.pairing.too_large" = "配对信息过大，无法生成二维码。请刷新配对码后重试。";
+"settings.mobile_lan.pairing.internet_unavailable" = "无法生成公网配对码。请刷新配对码后重试。";
 "settings.mobile_lan.workspaces.title" = "创建 WillDeep 会话";
 "settings.mobile_lan.workspaces.picker" = "工作区";
 "settings.mobile_lan.workspaces.placeholder" = "选择已登记的工作区";
@@ -1815,6 +1826,7 @@
 "settings.mobile_lan.error.daemon_stopped" = "WillDeep Daemon 未运行。请点击“启动 WillDeep Daemon”后再开启。";
 "settings.mobile_lan.error.daemon_start" = "无法启动 WillDeep Daemon。请确认所选二进制仍然有效，再重试。";
 "settings.mobile_lan.error.gateway_unsupported" = "当前 WillDeep 版本不包含 mobile-lan 网关，请升级 CLI。";
+"settings.mobile_lan.error.internet_gateway_unsupported" = "请更新 WillDeep，以支持 MuseTerm 专属空间。";
 "settings.mobile_lan.error.probe_failed" = "探测 WillDeep 失败，请检查可执行文件后重试。";
 "settings.mobile_lan.error.invalid_request" = "请求无效，请重新选择设备和会话。";
 "settings.mobile_lan.error.remote" = "网关返回错误：%@";

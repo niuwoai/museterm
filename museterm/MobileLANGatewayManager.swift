@@ -19,6 +19,7 @@ final class MobileLANGatewayManager: ObservableObject {
     static let shared = MobileLANGatewayManager()
 
     @Published private(set) var phase: Phase = .disabled
+    @Published private(set) var mode: MobileLANAccessMode
     @Published private(set) var probe: MobileLANProbe?
     @Published private(set) var addresses: [MobileLANInterfaceAddress] = []
     @Published private(set) var baseURL: String?
@@ -69,15 +70,18 @@ final class MobileLANGatewayManager: ObservableObject {
     private let listAddresses: () -> [MobileLANInterfaceAddress]
     private let worker = DispatchQueue(label: "im.some.museterm.mobile-lan.probe", qos: .userInitiated)
     private var gateway: MobileLANGatewayProcess?
+    private var mobileToolAccessActive = false
     private var probeToken = UUID()
-    private var isStopping = false
+    @Published private var isStopping = false
 
     init(
         defaults: UserDefaults = .standard,
         probeService: MobileLANProbeService? = nil,
+        initialMode: MobileLANAccessMode = .internet,
         listAddresses: @escaping () -> [MobileLANInterfaceAddress] = MobileLANNetworkInterfaces.systemPrivateIPv4Addresses
     ) {
         self.defaults = defaults
+        mode = initialMode
         self.probeService = probeService ?? MobileLANProbeService()
         self.listAddresses = listAddresses
         willdeepPath = defaults.string(forKey: Keys.willdeepPath) ?? ""
@@ -97,6 +101,14 @@ final class MobileLANGatewayManager: ObservableObject {
     }
 
     var isBusy: Bool { isChangingProcess || isManaging }
+
+    var canChangeMode: Bool { gateway == nil && !isChangingProcess }
+
+    func selectMode(_ mode: MobileLANAccessMode) {
+        guard mode != self.mode, canChangeMode else { return }
+        self.mode = mode
+        refreshProbe()
+    }
 
     var canStartDaemon: Bool {
         !isEnabled && !isChangingProcess && probe?.canStartDaemon == true
@@ -128,9 +140,10 @@ final class MobileLANGatewayManager: ObservableObject {
         phase = .probing
         error = nil
         let path = willdeepPath
+        let mode = self.mode
         let service = probeService
         worker.async { [weak self] in
-            let result = service.probe(userPath: path)
+            let result = service.probe(userPath: path, mode: mode)
             DispatchQueue.main.async {
                 guard let self, self.probeToken == token else { return }
                 self.applyProbe(result)
@@ -146,12 +159,13 @@ final class MobileLANGatewayManager: ObservableObject {
         phase = .startingDaemon
         error = nil
         let path = willdeepPath
+        let mode = self.mode
         let service = probeService
         worker.async { [weak self] in
             let start = service.startDaemon(from: probe, userPath: path)
             let refreshedProbe: MobileLANProbe?
             if case .success = start {
-                refreshedProbe = service.probe(userPath: path)
+                refreshedProbe = service.probe(userPath: path, mode: mode)
             } else {
                 refreshedProbe = nil
             }
@@ -176,7 +190,7 @@ final class MobileLANGatewayManager: ObservableObject {
     private func applyProbe(_ result: MobileLANProbe) {
         probe = result
         phase = result.isReady ? .ready : .disabled
-        error = Self.probeError(for: result)
+        error = probeError(for: result)
     }
 
     // MARK: - Enable / disable
@@ -196,16 +210,8 @@ final class MobileLANGatewayManager: ObservableObject {
         error = nil
         refreshEnvironment()
 
-        if let validationError = MobileLANLaunchValidation.validationError(
-            address: bindAddress,
-            port: port
-        ) {
+        if let validationError = launchValidationError {
             error = validationError
-            phase = .disabled
-            return
-        }
-        guard selectedAddressIsAvailable else {
-            error = .local(.bindAddressNotPrivate)
             phase = .disabled
             return
         }
@@ -214,14 +220,15 @@ final class MobileLANGatewayManager: ObservableObject {
         probeToken = token
         phase = .probing
         let path = willdeepPath
+        let mode = self.mode
         let service = probeService
         worker.async { [weak self] in
-            let result = service.probe(userPath: path)
+            let result = service.probe(userPath: path, mode: mode)
             DispatchQueue.main.async {
                 guard let self, self.probeToken == token else { return }
                 self.probe = result
                 guard result.isReady, let executablePath = result.executablePath else {
-                    self.error = Self.probeError(for: result) ?? .local(.probeFailed)
+                    self.error = self.probeError(for: result) ?? .local(.probeFailed)
                     self.phase = .disabled
                     return
                 }
@@ -235,7 +242,12 @@ final class MobileLANGatewayManager: ObservableObject {
         probeToken = UUID()
         error = nil
         clearSensitiveState()
+        revokeMobileToolAccess()
         phase = .disabled
+        stopGateway()
+    }
+
+    private func stopGateway() {
         guard let gateway else { return }
         isStopping = true
         gateway.stop { [weak self] in
@@ -252,6 +264,7 @@ final class MobileLANGatewayManager: ObservableObject {
     func shutdown() {
         isStopping = true
         probeToken = UUID()
+        revokeMobileToolAccess()
         gateway?.shutdown()
         gateway = nil
         clearSensitiveState()
@@ -262,14 +275,11 @@ final class MobileLANGatewayManager: ObservableObject {
 
     func refreshAll() {
         guard beginManagement() else { return }
-        refreshCatalog {
-            self.fetchPairing { self.isManaging = false }
-        }
+        refreshCatalog { self.isManaging = false }
     }
 
     func refreshDevices() {
-        guard beginManagement() else { return }
-        refreshCatalog { self.isManaging = false }
+        refreshAll()
     }
 
     func refreshPairing() {
@@ -331,26 +341,52 @@ final class MobileLANGatewayManager: ObservableObject {
 
     // MARK: - Internals
 
+    var launchValidationError: MobileLANGatewayError? {
+        guard mode == .lan else { return nil }
+        return MobileLANLaunchValidation.validationError(address: bindAddress, port: port)
+            ?? (selectedAddressIsAvailable ? nil : .local(.bindAddressNotPrivate))
+    }
+
     private func startGateway(executablePath: String) {
-        guard let validationError = MobileLANLaunchValidation.validationError(
-            address: bindAddress,
-            port: port
-        ) else {
-            let configuration = MobileLANGatewayProcess.Configuration(
-                executableURL: URL(fileURLWithPath: executablePath),
-                bindAddress: bindAddress,
-                port: port
-            )
-            if let error = configuration.validationError {
-                self.error = error
-                phase = .disabled
+        let control: (stateDirectory: URL, helper: URL)?
+        if mode == .internet {
+            do {
+                let root = TerminalToolPaths.rootDirectory.deletingLastPathComponent()
+                    .appendingPathComponent("Mobile Control", isDirectory: true)
+                control = try MuseTermCLIInstaller.prepareMobileControl(at: root)
+                // An explicit enable is the only action that creates this separate keychain identity.
+                _ = try TerminalToolAccess.pair(clientID: TerminalToolAccess.mobileControlClientID)
+                mobileToolAccessActive = true
+            } catch {
+                revokeMobileToolAccess()
+                self.error = .local(.launchFailed)
+                phase = .failed
                 return
             }
-            launch(configuration: configuration)
+        } else {
+            control = nil
+        }
+        let configuration = MobileLANGatewayProcess.Configuration(
+            executableURL: URL(fileURLWithPath: executablePath),
+            bindAddress: bindAddress,
+            port: port,
+            mode: mode,
+            controlStateDirectory: control?.stateDirectory,
+            controlMCPHelper: control?.helper
+        )
+        if let validationError = launchValidationError ?? configuration.validationError {
+            revokeMobileToolAccess()
+            error = validationError
+            phase = .disabled
             return
         }
-        error = validationError
-        phase = .disabled
+        launch(configuration: configuration)
+    }
+
+    private func revokeMobileToolAccess() {
+        guard mobileToolAccessActive else { return }
+        mobileToolAccessActive = false
+        TerminalToolAccess.revoke(clientID: TerminalToolAccess.mobileControlClientID)
     }
 
     private func launch(configuration: MobileLANGatewayProcess.Configuration) {
@@ -382,33 +418,28 @@ final class MobileLANGatewayManager: ObservableObject {
         }
         switch result {
         case .success(let baseURL):
-            guard let host = URL(string: baseURL)?.host, host == bindAddress else {
-                // The gateway must bind exactly the private IPv4 the user
-                // selected. Anything else is treated as a protocol error.
-                self.error = .local(.invalidRequest)
-                self.phase = .disabled
-                gateway.stop()
-                self.gateway = nil
-                return
-            }
             self.baseURL = baseURL
             phase = .running
-            refreshAll()
+            guard beginManagement() else { return }
+            refreshCatalog {
+                self.fetchPairing { self.isManaging = false }
+            }
         case .failure(let error):
+            revokeMobileToolAccess()
             self.error = error
             phase = .failed
-            self.gateway = nil
-            gateway.stop()
+            stopGateway()
         }
     }
 
     private func handleGatewayExit(_ gateway: MobileLANGatewayProcess, status: Int32) {
         guard self.gateway === gateway else { return }
         self.gateway = nil
+        revokeMobileToolAccess()
         clearSensitiveState()
         let wasStopping = isStopping
         isStopping = false
-        phase = .disabled
+        if phase != .failed { phase = .disabled }
         if !wasStopping, error == nil {
             error = .local(.gatewayStopped)
         }
@@ -429,6 +460,16 @@ final class MobileLANGatewayManager: ObservableObject {
     }
 
     private func refreshCatalog(selectingSessionID: String? = nil, completion: @escaping () -> Void) {
+        if mode == .internet {
+            perform(MobileLANGatewayRequest(action: .devices)) { result in
+                if let catalog = self.decode(MobileLANDevicesPayload.self, from: result) {
+                    self.devices = catalog.devices
+                }
+                self.lastRefreshedAt = Date()
+                completion()
+            }
+            return
+        }
         perform(MobileLANGatewayRequest(action: .workspaces)) { result in
             self.workspaces = self.decode(MobileLANWorkspacesPayload.self, from: result)?.workspaces ?? []
             self.perform(MobileLANGatewayRequest(action: .sessions)) { result in
@@ -451,15 +492,39 @@ final class MobileLANGatewayManager: ObservableObject {
     }
 
     private func fetchPairing(completion: @escaping () -> Void) {
+        // The gateway may have replaced the code even if the reply is lost.
+        pairing = nil
         perform(MobileLANGatewayRequest(action: .pair)) { result in
             if let payload = self.decode(MobileLANPairingPayload.self, from: result) {
-                if payload.isValid {
+                if payload.isValid, self.acceptsPairing(payload) {
                     self.pairing = payload
                 } else if self.error == nil {
                     self.error = .local(.invalidPairing)
                 }
             }
             completion()
+        }
+    }
+
+    private func acceptsPairing(_ payload: MobileLANPairingPayload) -> Bool {
+        Self.acceptsPairing(payload, mode: mode, baseURL: baseURL)
+    }
+
+    nonisolated static func acceptsPairing(
+        _ payload: MobileLANPairingPayload,
+        mode: MobileLANAccessMode,
+        baseURL: String?
+    ) -> Bool {
+        switch mode {
+        case .lan:
+            return !payload.hasRelayFields
+        case .internet:
+            guard let baseURL,
+                  let gatewayPort = MobileLANAccessMode.internetGatewayURL(baseURL)?.port,
+                  gatewayPort == URL(string: payload.baseURL)?.port else {
+                return false
+            }
+            return MobileLANQRCode.content(for: payload, mode: .internet) != nil
         }
     }
 
@@ -506,14 +571,14 @@ final class MobileLANGatewayManager: ObservableObject {
             .grants.first { $0.sessionID == grantSessionID }?.canSend ?? false
     }
 
-    private static func probeError(for probe: MobileLANProbe) -> MobileLANGatewayError? {
+    private func probeError(for probe: MobileLANProbe) -> MobileLANGatewayError? {
         switch probe.availability {
         case .ready:
             return nil
         case .missingExecutable:
             return .local(.executableMissing)
         case .unsupportedGateway:
-            return .local(.gatewayUnsupported)
+            return .local(mode == .internet ? .internetGatewayUnsupported : .gatewayUnsupported)
         case .daemonStopped:
             return .local(.daemonStopped)
         case .probeFailed:

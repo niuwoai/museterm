@@ -7,25 +7,32 @@ struct MobileLANSettingsView: View {
     @ObservedObject var manager: MobileLANGatewayManager
     @State private var revokeTarget: MobileLANDevice?
     @State private var appeared = false
+    @State private var showsAdvancedSettings = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
+            connectionHelp
             enableRow
-            Divider()
-            probeSection
             if shouldShowGuidance {
                 Divider()
                 guidanceSection
             }
-            Divider()
-            bindSection
             if manager.isEnabled {
                 Divider()
                 runningSection
             }
             if let error = manager.error {
                 errorBanner(error)
+            }
+            Divider()
+            DisclosureGroup(L10n.string("settings.mobile_lan.advanced"), isExpanded: $showsAdvancedSettings) {
+                VStack(alignment: .leading, spacing: 12) {
+                    modePicker
+                    if manager.mode == .lan { bindSection }
+                    probeSection
+                }
+                .padding(.top, 8)
             }
         }
         .onAppear {
@@ -65,6 +72,39 @@ struct MobileLANSettingsView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private var modePicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker(L10n.string("settings.mobile_lan.mode.title"), selection: Binding(
+                get: { manager.mode },
+                set: { manager.selectMode($0) }
+            )) {
+                Text(L10n.string("settings.mobile_lan.mode.lan")).tag(MobileLANAccessMode.lan)
+                Text(L10n.string("settings.mobile_lan.mode.internet")).tag(MobileLANAccessMode.internet)
+            }
+            .pickerStyle(.segmented)
+            .disabled(!manager.canChangeMode)
+
+            if manager.isEnabled {
+                Text(L10n.string("settings.mobile_lan.mode.stop_to_switch"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var connectionHelp: some View {
+        Label(
+            L10n.string(manager.mode == .internet
+                ? "settings.mobile_lan.mode.internet.help"
+                : "settings.mobile_lan.mode.lan.help"),
+            systemImage: manager.mode == .internet ? "globe" : "wifi"
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var enableRow: some View {
@@ -165,10 +205,12 @@ struct MobileLANSettingsView: View {
             if let version = probe.version {
                 detailRow(L10n.string("settings.mobile_lan.probe.version"), version)
             }
-            detailRow(
-                L10n.string("settings.mobile_lan.probe.daemon"),
-                daemonDescription(probe.daemon)
-            )
+            if manager.mode == .lan {
+                detailRow(
+                    L10n.string("settings.mobile_lan.probe.daemon"),
+                    daemonDescription(probe.daemon)
+                )
+            }
             detailRow(
                 L10n.string("settings.mobile_lan.probe.gateway"),
                 probe.cliSupportsGateway
@@ -329,18 +371,22 @@ struct MobileLANSettingsView: View {
 
     private var runningSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if let baseURL = manager.baseURL {
+            if manager.mode == .lan, let baseURL = manager.baseURL {
                 detailRow(L10n.string("settings.mobile_lan.base_url"), baseURL)
             }
             pairingSection
-            Divider()
-            workspaceSection
-            Divider()
-            sessionsSection
+            if manager.mode == .lan {
+                Divider()
+                workspaceSection
+                Divider()
+                sessionsSection
+            }
             Divider()
             devicesSection
-            Divider()
-            grantSection
+            if manager.mode == .lan {
+                Divider()
+                grantSection
+            }
             HStack {
                 if let refreshed = manager.lastRefreshedAt {
                     Text(L10n.format(
@@ -370,26 +416,18 @@ struct MobileLANSettingsView: View {
                 }
                 .disabled(manager.isBusy)
             }
-            if let pairing = manager.pairing {
-                HStack(alignment: .top, spacing: 14) {
-                    PairingQRCodeView(pairing: pairing)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(L10n.string("settings.mobile_lan.pairing.hint"))
+            if let pairing = manager.pairing, let expires = pairing.expiresAtDate {
+                TimelineView(.periodic(from: .now, by: 1)) { timeline in
+                    if expires > timeline.date {
+                        PairingCodeDetails(
+                            pairing: pairing,
+                            mode: manager.mode,
+                            remaining: expires.timeIntervalSince(timeline.date)
+                        )
+                    } else {
+                        Text(L10n.string("settings.mobile_lan.pairing.expired"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let expires = pairing.expiresAtDate {
-                            Text(L10n.format(
-                                "settings.mobile_lan.pairing.expires",
-                                expires.formatted(date: .abbreviated, time: .standard)
-                            ))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                        }
-                        Text(L10n.string("settings.mobile_lan.pairing.warning"))
-                            .font(.caption2)
-                            .foregroundStyle(.orange)
-                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             } else {
@@ -499,6 +537,19 @@ struct MobileLANSettingsView: View {
                     revokeTarget = device
                 }
             }
+            if manager.mode == .lan {
+                localDeviceGrants(device)
+            }
+        }
+        .font(.caption)
+        .buttonStyle(.borderless)
+        .disabled(manager.isBusy)
+        .padding(8)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    @ViewBuilder
+    private func localDeviceGrants(_ device: MobileLANDevice) -> some View {
             HStack(spacing: 8) {
                 if device.createWorkspaceID.isEmpty {
                     Text(L10n.string("settings.mobile_lan.devices.create.none"))
@@ -539,12 +590,6 @@ struct MobileLANSettingsView: View {
                     .accessibilityLabel(L10n.format("settings.mobile_lan.devices.unshare.label", sessionTitle(for: grant.sessionID)))
                 }
             }
-        }
-        .font(.caption)
-        .buttonStyle(.borderless)
-        .disabled(manager.isBusy)
-        .padding(8)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private var grantSection: some View {
@@ -634,6 +679,8 @@ struct MobileLANSettingsView: View {
                 return L10n.string("settings.mobile_lan.error.daemon_start")
             case .gatewayUnsupported:
                 return L10n.string("settings.mobile_lan.error.gateway_unsupported")
+            case .internetGatewayUnsupported:
+                return L10n.string("settings.mobile_lan.error.internet_gateway_unsupported")
             case .probeFailed:
                 return L10n.string("settings.mobile_lan.error.probe_failed")
             case .invalidRequest, .alreadyRunning:
@@ -661,8 +708,48 @@ struct MobileLANSettingsView: View {
     }
 }
 
+private struct PairingCodeDetails: View {
+    let pairing: MobileLANPairingPayload
+    let mode: MobileLANAccessMode
+    let remaining: TimeInterval
+    @State private var compatibility = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            PairingQRCodeView(pairing: pairing, mode: mode, compatibility: compatibility)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L10n.string("settings.mobile_lan.pairing.hint"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if mode == .internet {
+                    Text(L10n.string("settings.mobile_lan.control_scope"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text(L10n.format(
+                    "settings.mobile_lan.pairing.remaining",
+                    Duration.seconds(remaining.rounded(.up)).formatted(.time(pattern: .minuteSecond))
+                ))
+                .font(.caption.monospacedDigit())
+                Text(L10n.string("settings.mobile_lan.pairing.warning"))
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                if mode == .lan {
+                    Toggle(L10n.string("settings.mobile_lan.pairing.compatibility"), isOn: $compatibility)
+                        .font(.caption)
+                }
+            }
+        }
+    }
+}
+
 private struct PairingQRCodeView: View {
     let pairing: MobileLANPairingPayload
+    let mode: MobileLANAccessMode
+    let compatibility: Bool
     @State private var image: NSImage?
     @State private var failed = false
 
@@ -673,25 +760,31 @@ private struct PairingQRCodeView: View {
                     .interpolation(.none)
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 200, height: 200)
+                    .frame(width: 240, height: 240)
+                    .padding(12)
+                    .background(.white)
                     .accessibilityLabel(L10n.string("settings.mobile_lan.pairing.qr_label"))
             } else if failed {
-                Text(L10n.string("settings.mobile_lan.pairing.too_large"))
+                Text(L10n.string(mode == .internet
+                    ? "settings.mobile_lan.pairing.internet_unavailable"
+                    : "settings.mobile_lan.pairing.too_large"))
                     .font(.caption)
                     .foregroundStyle(.orange)
-                    .frame(width: 200, height: 200)
+                    .frame(width: 240, height: 240)
                     .multilineTextAlignment(.center)
             } else {
                 ProgressView()
-                    .frame(width: 200, height: 200)
+                    .frame(width: 240, height: 240)
             }
         }
         .onAppear(perform: render)
         .onChange(of: pairing) { _ in render() }
+        .onChange(of: mode) { _ in render() }
+        .onChange(of: compatibility) { _ in render() }
     }
 
     private func render() {
-        image = MobileLANQRCode.image(for: pairing)
+        image = MobileLANQRCode.image(for: pairing, mode: mode, compatibility: compatibility)
         failed = image == nil
     }
 }

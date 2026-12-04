@@ -114,30 +114,69 @@ nonisolated final class MobileLANGatewayConnection {
     }
 }
 
-/// Owns one `willdeep mobile-lan --bind <private-ipv4:port>` child. It is only
-/// created after the user explicitly enables mobile access. The gateway only
-/// connects to a running Daemon.
+/// Owns one restricted WillDeep mobile gateway child, created after the user
+/// explicitly enables mobile access. The gateway connects to a running Daemon.
 nonisolated final class MobileLANGatewayProcess {
     nonisolated struct Configuration: Equatable {
         let executableURL: URL
         let bindAddress: String
         let port: Int
+        let mode: MobileLANAccessMode
+        let controlStateDirectory: URL?
+        let controlMCPHelper: URL?
 
-        var bindArgument: String {
-            MobileLANLaunchValidation.bindArgument(address: bindAddress, port: port)
+        init(
+            executableURL: URL,
+            bindAddress: String,
+            port: Int,
+            mode: MobileLANAccessMode = .lan,
+            controlStateDirectory: URL? = nil,
+            controlMCPHelper: URL? = nil
+        ) {
+            self.executableURL = executableURL
+            self.bindAddress = bindAddress
+            self.port = port
+            self.mode = mode
+            self.controlStateDirectory = controlStateDirectory
+            self.controlMCPHelper = controlMCPHelper
+        }
+
+        var arguments: [String] {
+            switch mode {
+            case .lan:
+                return [mode.rawValue, "--bind", MobileLANLaunchValidation.bindArgument(address: bindAddress, port: port)]
+            case .internet:
+                guard let controlStateDirectory, let controlMCPHelper else { return [] }
+                return [mode.rawValue, "--state-dir", controlStateDirectory.path, "--mcp-helper", controlMCPHelper.path]
+            }
         }
 
         var validationError: MobileLANGatewayError? {
-            if let addressError = MobileLANLaunchValidation.bindAddressError(bindAddress) {
-                return addressError
+            if mode == .internet {
+                guard let controlStateDirectory, let controlMCPHelper,
+                      controlStateDirectory.isFileURL, controlMCPHelper.isFileURL,
+                      FileManager.default.fileExists(atPath: controlStateDirectory.path),
+                      FileManager.default.isExecutableFile(atPath: controlMCPHelper.path) else {
+                    return .local(.invalidRequest)
+                }
             }
-            if let portError = MobileLANLaunchValidation.portError(port) {
-                return portError
+            if mode == .lan, let error = MobileLANLaunchValidation.validationError(address: bindAddress, port: port) {
+                return error
             }
             guard FileManager.default.isExecutableFile(atPath: executableURL.path) else {
                 return .local(.executableMissing)
             }
             return nil
+        }
+
+        func readyBaseURL(_ ready: MobileLANGatewayReady) -> URL? {
+            guard let url = ready.validatedBaseURL else { return nil }
+            switch mode {
+            case .lan:
+                return url.host == bindAddress ? url : nil
+            case .internet:
+                return MobileLANAccessMode.internetGatewayURL(ready.baseURL)
+            }
         }
     }
 
@@ -185,7 +224,7 @@ nonisolated final class MobileLANGatewayProcess {
 
             let child = Process()
             child.executableURL = configuration.executableURL
-            child.arguments = ["mobile-lan", "--bind", configuration.bindArgument]
+            child.arguments = configuration.arguments
             child.environment = MobileLANChildEnvironment.filtered()
             child.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
 
@@ -229,7 +268,8 @@ nonisolated final class MobileLANGatewayProcess {
                 self?.failStart(.timedOut)
             }
             readyTimeoutItem = timeout
-            queue.asyncAfter(deadline: .now() + MobileLANProtocol.readyTimeout, execute: timeout)
+            let delay = configuration.mode == .internet ? MobileLANProtocol.controlReadyTimeout : MobileLANProtocol.readyTimeout
+            queue.asyncAfter(deadline: .now() + delay, execute: timeout)
         }
     }
 
@@ -252,12 +292,13 @@ nonisolated final class MobileLANGatewayProcess {
     /// the gateway queue.
     func stop(completion: (() -> Void)? = nil) {
         queue.async { [self] in
+            if let completion { stopCompletion = completion }
             if isExiting {
-                stopCompletion = completion
+                if process == nil { finishStop() }
                 return
             }
             isExiting = true
-            stopCompletion = completion
+            readyTimeoutItem?.cancel()
 
             if let connection {
                 connection.send(MobileLANGatewayRequest(action: .stop)) { _ in }
@@ -302,6 +343,7 @@ nonisolated final class MobileLANGatewayProcess {
     }
 
     private func consumeStdout(_ data: Data) {
+        guard !isExiting else { return }
         if data.isEmpty {
             // EOF: the child closed stdout. Stop requests and wait for the
             // termination handler; a pending start fails immediately.
@@ -320,7 +362,7 @@ nonisolated final class MobileLANGatewayProcess {
 
             if !isReady {
                 guard let ready = try? JSONDecoder().decode(MobileLANGatewayReady.self, from: line),
-                      let baseURL = ready.validatedBaseURL else {
+                      let baseURL = configuration.readyBaseURL(ready) else {
                     failStart(.malformedReply)
                     return
                 }
@@ -370,11 +412,12 @@ nonisolated final class MobileLANGatewayProcess {
         closeReadHandles()
         stdinHandle?.closeFile()
         stdinHandle = nil
+        isExiting = true
         if let process, process.isRunning {
             process.terminate()
+        } else {
+            process = nil
         }
-        process = nil
-        isExiting = true
         completion?(.failure(error))
     }
 
