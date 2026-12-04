@@ -7,7 +7,7 @@ final class TerminalAgentCLITests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("museterm-agent-cli-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let definitions = try XCTUnwrap(MuseTermCLIInstaller.script.components(separatedBy: "\ncommand = ARGV.shift").first)
+        let definitions = MuseTermCLIInstaller.scriptDefinitions
         let script = root.appendingPathComponent("fixture.rb")
         try (definitions + "\n" + body).write(to: script, atomically: true, encoding: .utf8)
         let process = Process()
