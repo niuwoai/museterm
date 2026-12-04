@@ -1,7 +1,8 @@
 import Foundation
 
 enum TerminalAgentToolService {
-    static let actions: Set<String> = ["bind_agent", "bind_native_agent", "report_agent_state", "get_agent_state", "read_session_events"]
+    static let mobileBindAction = "bind_agent_if_unbound"
+    static let actions: Set<String> = ["bind_agent", mobileBindAction, "bind_native_agent", "report_agent_state", "get_agent_state", "read_session_events"]
 
     static func perform(_ request: TerminalToolRequest, registry: TerminalSessionRegistry,
                         snapshotSequence: Int, paired: () -> Bool) -> TerminalToolResponse {
@@ -27,13 +28,13 @@ enum TerminalAgentToolService {
                     throw TerminalAgentReportError.invalidCapability
                 }
                 response.agentGrant = try session.bindAgent(kind: .willdeep)
-            case "bind_agent":
+            case "bind_agent", mobileBindAction:
                 guard registry.agentMonitoringEnabled else { throw TerminalAgentReportError.unavailable }
                 // Status binding is separate from terminal input permission and the input lease.
                 guard paired(), let kind = request.agentKind else {
                     throw TerminalAgentReportError.invalidCapability
                 }
-                response.agentGrant = try session.bindAgent(kind: kind)
+                response.agentGrant = try session.bindAgent(kind: kind, onlyIfUnbound: request.action == mobileBindAction)
             case "report_agent_state":
                 guard registry.agentMonitoringEnabled else { throw TerminalAgentReportError.unavailable }
                 guard let report = request.agentReport else { throw TerminalAgentReportError.invalidState }

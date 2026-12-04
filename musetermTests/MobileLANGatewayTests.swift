@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import XCTest
 @testable import museterm
@@ -783,6 +784,58 @@ final class MobileLANGatewayTests: XCTestCase {
         }
         wait(for: [stopped], timeout: 5)
         XCTAssertFalse(gateway.isRunning)
+    }
+
+    func testTimedOutChildIgnoringSIGTERMIsReapedBeforeRetry() throws {
+        let executable = try makeExecutableFile()
+        defer { try? FileManager.default.removeItem(at: executable.deletingLastPathComponent()) }
+        let fixture = #"""
+        #!/usr/bin/ruby
+        marker = File.join(File.dirname(__FILE__), "first-launch")
+        if File.exist?(marker)
+          STDOUT.puts '{"type":"ready","base_url":"https://192.168.1.5:8443"}'
+          STDOUT.flush
+          STDIN.read
+        else
+          Signal.trap("TERM", "IGNORE")
+          File.write(marker, "started")
+          sleep 20
+        end
+        """#
+        try fixture.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let gateway = MobileLANGatewayProcess(configuration: .init(
+            executableURL: executable, bindAddress: "192.168.1.5", port: 0), readyTimeout: 1)
+        defer { gateway.shutdown() }
+
+        let timedOut = expectation(description: "startup times out")
+        let stopped = expectation(description: "timed out child is reaped")
+        let exited = expectation(description: "ignored SIGTERM and exited after SIGKILL")
+        gateway.onExit = { status in
+            XCTAssertEqual(status, SIGKILL)
+            exited.fulfill()
+        }
+        gateway.start { result in
+            switch result {
+            case .failure(.timedOut): break
+            default: XCTFail("Expected the silent child to time out")
+            }
+            timedOut.fulfill()
+            gateway.stop { stopped.fulfill() }
+        }
+        wait(for: [timedOut, stopped, exited], timeout: 8, enforceOrder: true)
+        XCTAssertFalse(gateway.isRunning)
+
+        let ready = expectation(description: "retry starts a new gateway child")
+        let retryStopped = expectation(description: "retry stops normally")
+        gateway.onExit = nil
+        gateway.start { result in
+            XCTAssertEqual(try? result.get(), "https://192.168.1.5:8443")
+            ready.fulfill()
+        }
+        wait(for: [ready], timeout: 5)
+        gateway.stop { retryStopped.fulfill() }
+        wait(for: [retryStopped], timeout: 5)
     }
 
     // MARK: - Manager gating

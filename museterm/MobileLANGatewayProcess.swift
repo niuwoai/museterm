@@ -181,6 +181,7 @@ nonisolated final class MobileLANGatewayProcess {
     }
 
     private let configuration: Configuration
+    private let readyTimeout: TimeInterval
     private let queue = DispatchQueue(label: "im.some.museterm.mobile-lan.gateway")
     private var process: Process?
     private var stdinHandle: FileHandle?
@@ -194,13 +195,14 @@ nonisolated final class MobileLANGatewayProcess {
     private var buffer = Data()
     private var isReady = false
     private var isExiting = false
-    private var reportedExit = false
 
     /// Called on the gateway queue after the child exits.
     var onExit: ((Int32) -> Void)?
 
-    init(configuration: Configuration) {
+    init(configuration: Configuration, readyTimeout: TimeInterval? = nil) {
         self.configuration = configuration
+        self.readyTimeout = readyTimeout ?? (configuration.mode == .internet
+            ? MobileLANProtocol.controlReadyTimeout : MobileLANProtocol.readyTimeout)
     }
 
     var isRunning: Bool {
@@ -220,6 +222,8 @@ nonisolated final class MobileLANGatewayProcess {
                 return
             }
 
+            isReady = false
+            isExiting = false
             startCompletion = completion
 
             let child = Process()
@@ -242,10 +246,13 @@ nonisolated final class MobileLANGatewayProcess {
             stdoutHandle = stdoutPipe.fileHandleForReading
             stderrHandle = stderrPipe.fileHandleForReading
 
-            stdoutPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            stdoutPipe.fileHandleForReading.readabilityHandler = { [weak self, weak child] handle in
                 let data = handle.availableData
-                guard let self else { return }
-                self.queue.async { self.consumeStdout(data) }
+                guard let self, let child else { return }
+                self.queue.async {
+                    guard self.process === child else { return }
+                    self.consumeStdout(data)
+                }
             }
             stderrPipe.fileHandleForReading.readabilityHandler = { handle in
                 // Drain but discard. Gateway stderr may contain pairing
@@ -254,22 +261,23 @@ nonisolated final class MobileLANGatewayProcess {
             }
             child.terminationHandler = { [weak self] proc in
                 guard let self else { return }
-                self.queue.async { self.handleExit(status: proc.terminationStatus) }
+                self.queue.async { self.handleExit(proc) }
             }
 
             do {
                 try child.run()
             } catch {
+                process = nil
                 self.failStart(.local(.launchFailed))
                 return
             }
 
-            let timeout = DispatchWorkItem { [weak self] in
-                self?.failStart(.timedOut)
+            let timeout = DispatchWorkItem { [weak self, weak child] in
+                guard let self, let child, self.process === child, !self.isExiting, !self.isReady else { return }
+                self.failStart(.timedOut)
             }
             readyTimeoutItem = timeout
-            let delay = configuration.mode == .internet ? MobileLANProtocol.controlReadyTimeout : MobileLANProtocol.readyTimeout
-            queue.asyncAfter(deadline: .now() + delay, execute: timeout)
+            queue.asyncAfter(deadline: .now() + readyTimeout, execute: timeout)
         }
     }
 
@@ -287,9 +295,8 @@ nonisolated final class MobileLANGatewayProcess {
         }
     }
 
-    /// Sends `action=stop`, then closes stdin (EOF) and escalates to SIGTERM
-    /// if the child does not exit within the grace period. Completion runs on
-    /// the gateway queue.
+    /// Sends `action=stop`, then closes stdin (EOF) and escalates if the
+    /// child does not exit. Completion runs on the gateway queue.
     func stop(completion: (() -> Void)? = nil) {
         queue.async { [self] in
             if let completion { stopCompletion = completion }
@@ -311,15 +318,11 @@ nonisolated final class MobileLANGatewayProcess {
             stdinHandle?.closeFile()
             stdinHandle = nil
 
-            guard let process, process.isRunning else {
+            guard let child = process else {
                 finishStop()
                 return
             }
-            let forced = DispatchWorkItem { [weak self] in
-                self?.terminateForcibly()
-            }
-            forcedStopItem = forced
-            queue.asyncAfter(deadline: .now() + MobileLANProtocol.stopGracePeriod, execute: forced)
+            scheduleStopSignal(SIGTERM, for: child)
         }
     }
 
@@ -333,12 +336,20 @@ nonisolated final class MobileLANGatewayProcess {
             connection?.close(.local(.gatewayStopped))
             connection = nil
             readyTimeoutItem?.cancel()
-            forcedStopItem?.cancel()
+            readyTimeoutItem = nil
             closeReadHandles()
-            if let process, process.isRunning {
-                process.terminate()
+            if let child = process, child.isRunning {
+                if forcedStopItem != nil {
+                    forceStop(child)
+                } else {
+                    child.terminate()
+                }
             }
             process = nil
+            let completion = startCompletion
+            startCompletion = nil
+            completion?(.failure(.local(.gatewayStopped)))
+            finishStop()
         }
     }
 
@@ -395,13 +406,15 @@ nonisolated final class MobileLANGatewayProcess {
         // A channel close caused by the child exiting is reported through
         // handleExit. A close while the child still lives means the protocol
         // endpoint is gone; tear the child down so it cannot linger.
-        guard !isExiting, reportedExit == false else { return }
+        guard !isExiting else { return }
         if !isReady {
             failStart(error)
+            return
         }
-        if let process, process.isRunning {
-            process.terminate()
-        }
+        isExiting = true
+        stdinHandle?.closeFile()
+        stdinHandle = nil
+        if let child = process { terminate(child) }
     }
 
     private func failStart(_ error: MobileLANGatewayError) {
@@ -413,17 +426,13 @@ nonisolated final class MobileLANGatewayProcess {
         stdinHandle?.closeFile()
         stdinHandle = nil
         isExiting = true
-        if let process, process.isRunning {
-            process.terminate()
-        } else {
-            process = nil
-        }
+        if let child = process { terminate(child) }
         completion?(.failure(error))
     }
 
-    private func handleExit(status: Int32) {
-        guard !reportedExit else { return }
-        reportedExit = true
+    private func handleExit(_ child: Process) {
+        guard process === child else { return }
+        isExiting = true
         readyTimeoutItem?.cancel()
         readyTimeoutItem = nil
         forcedStopItem?.cancel()
@@ -437,18 +446,40 @@ nonisolated final class MobileLANGatewayProcess {
 
         connection?.close(.local(.gatewayStopped))
         connection = nil
+        stdinHandle?.closeFile()
+        stdinHandle = nil
         closeReadHandles()
         process = nil
         finishStop()
-        onExit?(status)
+        onExit?(child.terminationStatus)
     }
 
-    private func terminateForcibly() {
-        guard let process, process.isRunning else {
-            finishStop()
-            return
+    private func terminate(_ child: Process) {
+        guard process === child, child.isRunning else { return }
+        child.terminate()
+        scheduleStopSignal(SIGKILL, for: child)
+    }
+
+    private func scheduleStopSignal(_ signal: Int32, for child: Process) {
+        forcedStopItem?.cancel()
+        let work = DispatchWorkItem { [weak self, weak child] in
+            guard let self, let child else { return }
+            if signal == SIGTERM {
+                self.terminate(child)
+            } else {
+                self.forceStop(child)
+            }
         }
-        process.terminate()
+        forcedStopItem = work
+        queue.asyncAfter(deadline: .now() + MobileLANProtocol.stopGracePeriod, execute: work)
+    }
+
+    private func forceStop(_ child: Process) {
+        let pid = child.processIdentifier
+        guard process === child, child.isRunning, pid > 0 else { return }
+        if kill(pid, SIGKILL) == -1, errno != ESRCH {
+            NSLog("MuseTerm could not terminate mobile gateway child %d (errno %d)", pid, errno)
+        }
     }
 
     private func finishStop() {

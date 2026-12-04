@@ -592,6 +592,7 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
                 switch action {
                 case .configureReminders: feature = TerminalRuntimeLimits.terminalAttentionFeature
                 case .bindAgent, .reportAgent, .getAgentState: feature = TerminalRuntimeLimits.agentToolsFeature
+                case .bindAgentIfUnbound: feature = TerminalRuntimeLimits.bindAgentIfUnboundFeature
                 case .redrawAfterReplayGap: feature = TerminalRuntimeLimits.replayRedrawFeature
                 default: feature = nil
                 }

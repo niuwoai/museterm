@@ -140,9 +140,11 @@ final class RuntimeSession {
         return value
     }
 
-    func bindAgent(kind: TerminalAgentKind, commandID: UUID? = nil) throws -> TerminalAgentGrant {
+    func bindAgent(kind: TerminalAgentKind, commandID: UUID? = nil, onlyIfUnbound: Bool = false) throws -> TerminalAgentGrant {
         let group = fd >= 0 && kind == .willdeep ? tcgetpgrp(fd) : 0
-        let grant = try updateAgent { try $0.bind(kind: kind, commandID: commandID, now: Date()) }
+        let grant = try updateAgent {
+            try $0.bind(kind: kind, commandID: commandID, onlyIfUnbound: onlyIfUnbound, now: Date())
+        }
         willDeepForeground = group > 0 ? (grant.runID, group) : nil
         return grant
     }

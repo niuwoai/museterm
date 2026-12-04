@@ -24,14 +24,22 @@ def mobile_control_call(name, args)
     kind = args["kind"]
     raise "Unsupported agent type." if bind && !%w[claude codex willdeep].include?(kind)
     begin
-      response = agent_request(name, {"tab" => tab, "kind" => kind}.compact)
-    rescue StandardError
-      raise "MuseTerm could not inspect or bind this terminal. Check it is running and available on the Mac."
+      action = bind ? "\#(TerminalAgentToolService.mobileBindAction)" : name
+      response = agent_request(action, {"tab" => tab, "kind" => kind}.compact)
+    rescue StandardError => error
+      case error.message
+      when "\#(TerminalAgentReportError.alreadyBound.rawValue)"
+        raise "This terminal already has Agent state. Use get_agent_state to inspect it."
+      when "unsupported_feature"
+        raise "The running terminal service does not support mobile Agent binding."
+      else
+        raise "MuseTerm could not inspect or bind this terminal. Check it is running and available on the Mac."
+      end
     end
     agent = response["agent"]
-    fields = response.slice("ok", "action", "tabID")
+    fields = response.slice("ok", "tabID").merge("action" => name)
     if agent.is_a?(Hash)
-      fields["agent"] = agent.slice("kind", "activity", "result", "blockReason")
+      fields["agent"] = agent.slice("kind", "activity", "lastResult", "blockReason")
       context = agent["context"]
       fields["agent"]["sessionID"] = context["sessionID"] if context.is_a?(Hash) && context.key?("sessionID")
     end
@@ -49,7 +57,7 @@ def mcp_result(method, params)
     if MOBILE_CONTROL_ONLY
       tools = tools.select { |tool| MOBILE_CONTROL_TOOLS.include?(tool.fetch("name")) }.map do |tool|
         if tool.fetch("name") == "bind_agent"
-          tool.merge("description" => "Bind a status-only agent reporter to an explicit MuseTerm tab UUID. Does not grant terminal input and does not disclose the reporter credential.")
+          tool.merge("description" => "Bind a status-only reporter to a MuseTerm tab UUID with no prior Agent state. Use get_agent_state to inspect an existing Agent. Terminal input and reporter credentials stay local.")
         else
           tool
         end

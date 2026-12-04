@@ -169,6 +169,7 @@ final class RuntimeServer {
     private func perform(_ request: TerminalRuntimeRequest) -> TerminalRuntimeResponse {
         var response = TerminalRuntimeResponse(serviceEpoch: epoch, id: request.id, action: request.action)
         response.features = [TerminalRuntimeLimits.restartExitedFeature, TerminalRuntimeLimits.agentToolsFeature,
+            TerminalRuntimeLimits.bindAgentIfUnboundFeature,
                              TerminalRuntimeLimits.eventWaitFeature, TerminalRuntimeLimits.commandLifecycleFeature,
                              TerminalRuntimeLimits.terminalAttentionFeature, TerminalRuntimeLimits.outputGridFeature,
                              TerminalRuntimeLimits.replayRedrawFeature]
@@ -218,9 +219,10 @@ final class RuntimeServer {
                 case .configureReminders:
                     guard let policy = request.reminderPolicy else { throw RuntimeFailure.invalidRequest }
                     try session.configureReminders(policy)
-                case .bindAgent:
+                case .bindAgent, .bindAgentIfUnbound:
                     guard session.running, let kind = request.agentKind else { throw TerminalAgentReportError.unavailable }
-                    response.agentGrant = try session.bindAgent(kind: kind, commandID: request.commandID)
+                    response.agentGrant = try session.bindAgent(kind: kind, commandID: request.commandID,
+                        onlyIfUnbound: request.action == .bindAgentIfUnbound)
                 case .reportAgent:
                     guard session.running else { throw TerminalAgentReportError.unavailable }
                     guard let report = request.agentReport else { throw TerminalAgentReportError.invalidState }
@@ -262,11 +264,11 @@ final class RuntimeServer {
                     response.session = session.info
                     if session.fd >= 0 { response.foregroundPID = tcgetpgrp(session.fd) }
                 }
-                if [.bindAgent, .reportAgent, .getAgentState].contains(request.action) {
+                if [.bindAgent, .bindAgentIfUnbound, .reportAgent, .getAgentState].contains(request.action) {
                     response.attention = attention.activeItems.filter { $0.tabID == id }
                 }
             }
-            if [.create, .restartExited, .bindAgent, .reportAgent, .input, .resize, .redrawAfterReplayGap, .close,
+            if [.create, .restartExited, .bindAgent, .bindAgentIfUnbound, .reportAgent, .input, .resize, .redrawAfterReplayGap, .close,
                 .acquireControl, .renewControl, .releaseControl, .acknowledgeAttention, .configureReminders].contains(request.action) {
                 replies[request.id] = response; replyOrder.append(request.id)
                 if replyOrder.count > Self.maximumRememberedRequests { replies[replyOrder.removeFirst()] = nil }

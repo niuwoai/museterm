@@ -851,6 +851,7 @@ final class TerminalToolBridge {
     /// an operation is merely queued would misrepresent ownership to CLI/MCP.
     private func handleRuntimeAgentRequest(_ request: TerminalToolRequest) -> Bool {
         let actions: [String: TerminalRuntimeAction] = ["bind_agent": .bindAgent,
+            TerminalAgentToolService.mobileBindAction: .bindAgentIfUnbound,
             "report_agent_state": .reportAgent, "get_agent_state": .getAgentState]
         guard actions[request.action] != nil || request.action == "bind_native_agent",
               let workspace, let selector = request.tab, let id = UUID(uuidString: selector),
@@ -885,7 +886,7 @@ final class TerminalToolBridge {
         if request.action != "get_agent_state", !workspace.sessionRegistry.agentMonitoringEnabled {
             respond(.failure(TerminalAgentReportError.unavailable)); return true
         }
-        if request.action == "bind_agent" {
+        if request.action == "bind_agent" || request.action == TerminalAgentToolService.mobileBindAction {
             let allowed = TerminalToolAccess.authorizes(clientID: request.clientID, token: request.authToken)
             TerminalToolAccess.recordAuthorization(clientID: request.clientID, action: request.action, allowed: allowed)
             guard allowed else { respond(.failure(TerminalAgentReportError.invalidCapability)); return true }

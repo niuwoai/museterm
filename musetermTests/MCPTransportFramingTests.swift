@@ -171,9 +171,60 @@ final class MCPTransportFramingTests: XCTestCase {
         input += newlineFramed(call(3, "list_tabs", ["metadata": true]))
         input += newlineFramed(call(4, "send_text", ["tab": "00000000-0000-0000-0000-000000000000", "text": "pwd\r"]))
         input += newlineFramed(call(5, "bind_agent", ["tab": "../../secret", "kind": "claude"]))
-        let raw = try runMCPRaw(scriptURL: control.helper, home: fixture.root, input: input, controlOnly: true)
+        let newTab = UUID().uuidString
+        let existingTab = UUID().uuidString
+        let legacyTab = UUID().uuidString
+        input += newlineFramed(call(6, "bind_agent", ["tab": newTab, "kind": "claude"]))
+        input += newlineFramed(call(7, "bind_agent", ["tab": existingTab, "kind": "claude"]))
+        input += newlineFramed(call(8, "bind_agent", ["tab": legacyTab, "kind": "claude"]))
+        input += newlineFramed(call(9, "get_agent_state", ["tab": existingTab]))
+        let privateValue = UUID().uuidString
+        let sessionID = UUID().uuidString
+        var actions: [String] = []
+        let raw = try runMCPRaw(scriptURL: control.helper, home: fixture.root, input: input, controlOnly: true) { request in
+            let action = try XCTUnwrap(request["action"] as? String)
+            let tab = try XCTUnwrap(request["tab"] as? String)
+            actions.append(action)
+            XCTAssertEqual(request["clientID"] as? String, TerminalToolAccess.mobileControlClientID)
+            switch (action, tab) {
+            case (TerminalAgentToolService.mobileBindAction, newTab):
+                return ["ok": true, "action": action, "tabID": tab,
+                    "agent": ["kind": "claude", "activity": "unknown"],
+                    "agentGrant": ["token": privateValue, "runID": UUID().uuidString], "agentReportRoot": "/private/report-fixture"]
+            case (TerminalAgentToolService.mobileBindAction, existingTab):
+                return ["ok": false, "error": TerminalAgentReportError.alreadyBound.rawValue]
+            case (TerminalAgentToolService.mobileBindAction, legacyTab):
+                return ["ok": false, "error": "unsupported_feature"]
+            case ("get_agent_state", existingTab):
+                return ["ok": true, "action": action, "tabID": tab,
+                    "agent": ["kind": "claude", "activity": "idle", "lastResult": "completed", "instanceID": privateValue,
+                        "context": ["sessionID": sessionID, "title": privateValue]]]
+            default:
+                XCTFail("Unexpected mobile tool action: \(action)")
+                return ["ok": false]
+            }
+        }
         let replies = try newlineFramedResponses(raw)
-        XCTAssertEqual(replies.count, 5)
+        guard replies.count == 9 else { return XCTFail("Expected 9 MCP replies, received \(replies.count)") }
+        let errors = replies.compactMap { ($0["error"] as? [String: Any])?["message"] as? String }
+        XCTAssertEqual(actions, Array(repeating: TerminalAgentToolService.mobileBindAction, count: 3) + ["get_agent_state"],
+            errors.joined(separator: " | "))
+        XCTAssertFalse(raw.contains(privateValue))
+        XCTAssertFalse(raw.contains("bindingFile"))
+        XCTAssertFalse(raw.contains("report-fixture"))
+        XCTAssertFalse(raw.contains(TerminalAgentToolService.mobileBindAction))
+        let bindings = root.appendingPathComponent("Tools/agent-bindings")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: bindings.path).count, 1)
+        let bound = try mobileToolPayload(replies[5])
+        XCTAssertEqual(bound["action"] as? String, "bind_agent")
+        XCTAssertEqual(bound["tabID"] as? String, newTab)
+        XCTAssertEqual((replies[6]["error"] as? [String: Any])?["message"] as? String,
+            "This terminal already has Agent state. Use get_agent_state to inspect it.")
+        XCTAssertEqual((replies[7]["error"] as? [String: Any])?["message"] as? String,
+            "The running terminal service does not support mobile Agent binding.")
+        let status = try mobileToolPayload(replies[8])
+        XCTAssertEqual(status["agent"] as? [String: String],
+            ["kind": "claude", "activity": "idle", "lastResult": "completed", "sessionID": sessionID])
 
         let listed = try XCTUnwrap(replies[1]["result"] as? [String: Any])
         let tools = try XCTUnwrap(listed["tools"] as? [[String: Any]])
@@ -249,7 +300,15 @@ final class MCPTransportFramingTests: XCTestCase {
         return Data("Content-Length: \(data.count)\r\n\r\n".utf8) + data
     }
 
-    private func runMCPRaw(scriptURL: URL, home: URL, input: Data, controlOnly: Bool = false) throws -> String {
+    private func mobileToolPayload(_ reply: [String: Any]) throws -> [String: Any] {
+        let result = try XCTUnwrap(reply["result"] as? [String: Any])
+        let content = try XCTUnwrap(result["content"] as? [[String: Any]])
+        let text = try XCTUnwrap(content.first?["text"] as? String)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    }
+
+    private func runMCPRaw(scriptURL: URL, home: URL, input: Data, controlOnly: Bool = false,
+                           answer: (([String: Any]) throws -> [String: Any])? = nil) throws -> String {
         let process = Process()
         let stdin = Pipe()
         let stdout = Pipe()
@@ -263,6 +322,25 @@ final class MCPTransportFramingTests: XCTestCase {
         try process.run()
         stdin.fileHandleForWriting.write(input)
         try stdin.fileHandleForWriting.close()
+        if let answer {
+            defer { if process.isRunning { process.terminate() } }
+            let tools = home.appendingPathComponent("Library/Application Support/MuseTerm/Tools")
+            let requests = tools.appendingPathComponent("requests")
+            let responses = tools.appendingPathComponent("responses")
+            let deadline = Date().addingTimeInterval(10)
+            while process.isRunning && Date() < deadline {
+                let files = (try? FileManager.default.contentsOfDirectory(at: requests, includingPropertiesForKeys: nil)) ?? []
+                for file in files where file.pathExtension == "json" {
+                    let request = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+                    let response = try answer(request)
+                    try FileManager.default.removeItem(at: file)
+                    try JSONSerialization.data(withJSONObject: response).write(to: responses.appendingPathComponent(file.lastPathComponent), options: .atomic)
+                }
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            XCTAssertFalse(process.isRunning, "Mobile helper finished the fixture requests")
+            if process.isRunning { return "" }
+        }
         let data = stdout.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         return String(decoding: data, as: UTF8.self)
