@@ -1216,7 +1216,9 @@ def command_help
   HELP
 end
 
-command = MOBILE_CONTROL_ONLY ? "mcp" : ARGV.shift
+# Keep the command boundary so CLI fixtures can source definitions without dispatch.
+command = ARGV.shift
+command = "mcp" if MOBILE_CONTROL_ONLY
 begin
   case command
   when "tabs" then command_tabs(ARGV)
