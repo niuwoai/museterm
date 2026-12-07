@@ -1355,6 +1355,22 @@ private struct SSHProfilePortForwardBadge: View {
     }
 }
 
+struct FileTransferActionButtonStyle: ButtonStyle {
+    let fill: Color
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        configuration.label
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(fill)
+            .clipShape(shape)
+            .contentShape(shape)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.45)
+    }
+}
+
 struct FileTransferSection: View {
     @ObservedObject var workspace: TerminalWorkspace
     let skin: TerminalVisualSkin
@@ -1395,11 +1411,7 @@ private struct FileTransferControls: View {
                         .font(.caption.weight(.medium))
                         .labelStyle(.titleAndIcon)
                 }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(skin.controlFill)
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .buttonStyle(FileTransferActionButtonStyle(fill: skin.controlFill))
                 .disabled(isTransferActive)
                 .help(L10n.string("file_transfer.upload.help"))
 
@@ -1410,36 +1422,31 @@ private struct FileTransferControls: View {
                         .font(.caption.weight(.medium))
                         .labelStyle(.titleAndIcon)
                 }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(skin.controlFill)
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .buttonStyle(FileTransferActionButtonStyle(fill: skin.controlFill))
                 .disabled(isTransferActive)
                 .help(L10n.string("file_transfer.download.help"))
 
-                if isTransferActive {
-                    Button {
-                        workspace.cancelFileTransfer()
-                    } label: {
-                        Label(L10n.string("file_transfer.cancel"), systemImage: "xmark.circle.fill")
-                            .font(.caption.weight(.medium))
-                            .labelStyle(.titleAndIcon)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(skin.controlFill)
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .help(L10n.string("file_transfer.cancel.help"))
-                }
+                Spacer(minLength: 0)
             }
 
             if let status = tab.fileTransferStatus {
-                Text(status.localizedSummary)
-                    .font(.caption2)
-                    .foregroundStyle(status.phase == .failed ? Color.red : Color.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(status.localizedSummary)
+                        .font(.caption2)
+                        .foregroundStyle(status.phase == .failed ? Color.red : Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if isTransferActive {
+                        Button { workspace.cancelFileTransfer() } label: {
+                            Label(L10n.string("file_transfer.cancel"), systemImage: "xmark.circle.fill")
+                                .font(.caption.weight(.medium))
+                                .labelStyle(.titleAndIcon)
+                                .fixedSize()
+                        }
+                        .buttonStyle(FileTransferActionButtonStyle(fill: skin.controlFill))
+                        .help(L10n.string("file_transfer.cancel.help"))
+                    }
+                }
             }
 
             if let status = tab.fileTransferStatus, status.isActive {
@@ -1451,12 +1458,9 @@ private struct FileTransferControls: View {
                         .controlSize(.small)
                 }
 
-                if let progressText = progressText(for: status) {
-                    Text(progressText)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
+            }
+            if let progress = tab.fileTransferStatus?.progress {
+                FileTransferProgressReadout(progress: progress)
             }
         }
     }
@@ -1477,36 +1481,83 @@ private struct FileTransferControls: View {
     }
 
     private func openDownloadPrompt() {
-        let savePanel = NSSavePanel()
-        savePanel.title = L10n.string("file_transfer.download.save_title")
-        savePanel.prompt = L10n.string("file_transfer.download")
-        savePanel.nameFieldStringValue = L10n.string("file_transfer.download.default_filename")
-        guard savePanel.runModal() == .OK, let destinationFile = savePanel.url else { return }
-
         let alert = NSAlert()
         alert.messageText = L10n.string("file_transfer.download.prompt_title")
         alert.informativeText = L10n.string("file_transfer.download.prompt_message")
-        alert.addButton(withTitle: L10n.string("action.save"))
+        alert.addButton(withTitle: L10n.string("file_transfer.download.choose_folder"))
         alert.addButton(withTitle: L10n.string("action.cancel"))
-
         let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
         input.placeholderString = L10n.string("file_transfer.download.placeholder")
         alert.accessoryView = input
-
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let remotePath = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !remotePath.isEmpty else { return }
-        workspace.startZModemDownload(remotePath: remotePath, destinationFile: destinationFile)
+        do {
+            let filename = try ZModemDownloadPlan.filename(from: remotePath)
+            let folderPanel = NSOpenPanel()
+            folderPanel.title = L10n.string("file_transfer.download.save_title")
+            folderPanel.prompt = L10n.string("file_transfer.download.save_here")
+            folderPanel.message = L10n.format("file_transfer.download.folder_message", filename)
+            folderPanel.canChooseFiles = false
+            folderPanel.canChooseDirectories = true
+            folderPanel.canCreateDirectories = true
+            folderPanel.allowsMultipleSelection = false
+            guard folderPanel.runModal() == .OK, let folder = folderPanel.url else { return }
+            workspace.startZModemDownload(remotePath: remotePath, destinationFile: folder.appendingPathComponent(filename))
+        } catch {
+            let errorAlert = NSAlert()
+            errorAlert.messageText = L10n.string("file_transfer.download.prompt_title")
+            errorAlert.informativeText = error.localizedDescription
+            errorAlert.runModal()
+        }
+    }
+}
+
+struct FileTransferProgressReadout: View {
+    let progress: TerminalFileTransferProgress
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                if let name = progress.fileName {
+                    Text(name).lineLimit(1).truncationMode(.middle).help(name)
+                }
+                Spacer(minLength: 0)
+                if let percent = progress.percent {
+                    Text(L10n.format("file_transfer.progress.percent", Int((percent * 100).rounded())))
+                        .monospacedDigit().fixedSize()
+                }
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { amount; rate }
+                VStack(alignment: .leading, spacing: 3) { amount; rate }
+            }
+            .monospacedDigit()
+        }
+        .font(.caption2)
+        .foregroundStyle(.secondary)
     }
 
-    private func progressText(for status: TerminalFileTransferStatus) -> String? {
-        if let fileName = status.progress?.fileName, let percent = status.progress?.percent {
-            return L10n.format("file_transfer.progress.with_percent", fileName, Int((percent * 100).rounded()))
+    @ViewBuilder private var amount: some View {
+        if let current = progress.bytesTransferred {
+            if let total = progress.totalBytes {
+                Text(L10n.format("file_transfer.progress.bytes_total", Self.byteCount(current), Self.byteCount(total))).fixedSize()
+            } else {
+                Text(L10n.format("file_transfer.progress.bytes", Self.byteCount(current))).fixedSize()
+            }
         }
-        if let fileName = status.progress?.fileName {
-            return fileName
+    }
+
+    @ViewBuilder private var rate: some View {
+        if let speed = progress.bytesPerSecond, speed > 0 {
+            Text(L10n.format("file_transfer.progress.average_speed", Self.byteCount(Int64(speed)))).fixedSize()
         }
-        return status.progress?.detail
+    }
+
+    private static func byteCount(_ bytes: Int64) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowsNonnumericFormatting = false
+        return formatter.string(fromByteCount: bytes)
     }
 }
 

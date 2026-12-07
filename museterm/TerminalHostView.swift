@@ -861,7 +861,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                 self?.startLocalZModemTransfer(
                     kind: .download,
                     executableURL: toolURL,
-                    arguments: ["-E"],
+                    arguments: ["-vv", "-E"],
                     currentDirectory: downloadPlan.temporaryDirectory,
                     initialRemoteBytes: initialRemoteBytes,
                     downloadPlan: downloadPlan
@@ -1614,8 +1614,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         case .none:
             if exitCode == 0 {
                 do {
-                    try downloadPlan?.moveDownloadedFileToDestination()
-                    session?.updateFileTransferStatus(.completed(kind: kind))
+                    let saved = try downloadPlan?.moveDownloadedFileToDestination()
+                    session?.updateFileTransferStatus(.completed(kind: kind, progress: session?.fileTransferStatus?.progress, fileName: saved?.lastPathComponent))
                     terminalView.feed(text: "\n\(L10n.string(kind == .upload ? "file_transfer.upload.completed" : "file_transfer.download.completed"))\n")
                 } catch {
                     reportFileTransferFailure(kind: kind, reason: error.localizedDescription)
