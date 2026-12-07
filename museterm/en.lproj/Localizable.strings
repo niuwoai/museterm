@@ -369,6 +369,9 @@
 "file_transfer.error.remote_tool_missing" = "Remote %@ was not found.";
 "file_transfer.error.local_exit" = "Local ZMODEM tool exited with code %d.";
 "file_transfer.error.remote_probe_timeout" = "Remote rz/sz check timed out. Confirm that the current shell can run commands.";
+"file_transfer.error.mosh_unsupported" = "ZMODEM cannot run over mosh. Reconnect with a plain SSH session, or transfer files with scp/rsync.";
+"file_transfer.error.recovery_timeout" = "The transfer stopped, but the remote shell did not confirm recovery. Press Control-C before retrying.";
+"file_transfer.error.remote_ended" = "The remote transfer tool exited before the transfer started. Check the remote file and directory permissions, then retry.";
 "file_transfer.error.remote_basename" = "Could not infer a file name from the remote path.";
 "file_transfer.error.download_missing" = "The received file was not found after the download finished.";
 "file_transfer.local_install" = "Install lrzsz locally first: brew install lrzsz";

@@ -85,6 +85,7 @@ final class PendingZModemProbe {
     enum Result {
         case ready(initialRemoteBytes: [UInt8])
         case missing
+        case unsupported
     }
 
     let id = UUID()
@@ -92,6 +93,7 @@ final class PendingZModemProbe {
     let startLocalTransfer: ([UInt8]) -> Void
     private let readyMarker: [UInt8]
     private let missingMarker: [UInt8]
+    private let unsupportedMarker: [UInt8]
     private var buffer: [UInt8] = []
     private let maxProbeBufferSize = 16_384
 
@@ -99,11 +101,13 @@ final class PendingZModemProbe {
         kind: TerminalFileTransferKind,
         readyMarker: String,
         missingMarker: String,
+        unsupportedMarker: String? = nil,
         startLocalTransfer: @escaping ([UInt8]) -> Void
     ) {
         self.kind = kind
         self.readyMarker = Array(readyMarker.utf8)
         self.missingMarker = Array(missingMarker.utf8)
+        self.unsupportedMarker = Array((unsupportedMarker ?? "").utf8)
         self.startLocalTransfer = startLocalTransfer
     }
 
@@ -113,11 +117,15 @@ final class PendingZModemProbe {
             buffer.removeFirst(buffer.count - maxProbeBufferSize)
         }
 
-        if buffer.firstRange(of: missingMarker) != nil {
+        if ZModemControlLine.range(of: unsupportedMarker, in: buffer) != nil {
+            return .unsupported
+        }
+
+        if ZModemControlLine.range(of: missingMarker, in: buffer) != nil {
             return .missing
         }
 
-        guard let readyRange = buffer.firstRange(of: readyMarker) else {
+        guard let readyRange = ZModemControlLine.range(of: readyMarker, in: buffer) else {
             return nil
         }
 
@@ -514,7 +522,10 @@ final class ZModemBridgeProcess {
         outputQueue.async { [weak self] in
             guard let self else { return }
             let trailing = handle.readDataToEndOfFile()
-            if !trailing.isEmpty {
+            // A non-zero exit means the handshake failed or the transfer was
+            // aborted. Those trailing ZMODEM bytes belong to no remote receiver;
+            // forwarding them would type binary garbage into the shell.
+            if exitCode == 0, !trailing.isEmpty {
                 self.onOutput(Array(trailing))
             }
             self.finishOnce(exitCode: exitCode)
