@@ -16,6 +16,37 @@ require_relative "../support/runtime_ssh_fixture"
 module ZModemSSHRegression
   TIMEOUT = 25
 
+  def self.stop_owned_ssh(pid)
+    return unless pid
+    # An unescaped SSH ~^Z sequence can suspend the negative-control client.
+    # Resume this owned process before termination and never wait indefinitely.
+    Process.kill("CONT", pid)
+    Process.kill("TERM", pid)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
+    until Process.waitpid(pid, Process::WNOHANG)
+      if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+        Process.kill("KILL", pid)
+        Process.waitpid(pid)
+        break
+      end
+      sleep 0.02
+    end
+  rescue Errno::ESRCH, Errno::ECHILD
+    # This exact owned child already exited or was reaped.
+  end
+
+  def self.write_bounded(io, bytes)
+    offset = 0
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + TIMEOUT
+    while offset < bytes.bytesize
+      raise "SSH write timed out" if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+      next unless IO.select(nil, [io], nil, 0.1)
+      count = io.write_nonblock(bytes.byteslice(offset..), exception: false)
+      next if count == :wait_writable
+      offset += count
+    end
+  end
+
   def self.read_until(io, marker)
     data = +"".b
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + TIMEOUT
@@ -39,12 +70,12 @@ module ZModemSSHRegression
     reader, writer, ssh_pid = PTY.spawn({"SSH_AUTH_SOCK" => nil}, "/usr/bin/ssh", *fixture.arguments)
     read_until(reader, "__SSH_READY\r\n")
     (depth - 1).times do
-      writer.write(Shellwords.join(["/usr/bin/ssh", *fixture.arguments]) + "\n")
+      write_bounded(writer,Shellwords.join(["/usr/bin/ssh", *fixture.arguments]) + "\n")
       read_until(reader, "__SSH_READY\r\n")
     end
     done_marker = spec ? spec.fetch("doneMarker") : "__ZMODEM_DONE_0"
     remote_command = spec ? spec.fetch("command") : "/opt/homebrew/bin/rz -E; printf '\\n__ZMODEM_DONE_%s\\n' $?\n"
-    writer.write("cd #{Shellwords.escape(destination)}; PATH=/opt/homebrew/bin:/usr/bin:/bin; " + remote_command)
+    write_bounded(writer,"cd #{Shellwords.escape(destination)}; PATH=/opt/homebrew/bin:/usr/bin:/bin; " + remote_command)
     received = read_until(reader, "**\x18B".b)
     marker = received.index("**\x18B".b)
     initial = received.byteslice(marker..)
@@ -57,7 +88,7 @@ module ZModemSSHRegression
     local_in.binmode
     local_out.binmode
     local_err.binmode
-    local_in.write(initial)
+    write_bounded(local_in,initial)
     ssh_output = +"".b
     diagnostics = +"".b
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + TIMEOUT
@@ -73,9 +104,9 @@ module ZModemSSHRegression
         end
         if io == reader
           ssh_output << chunk
-          local_in.write(chunk) if transfer_wait.alive?
+          write_bounded(local_in,chunk) if transfer_wait.alive?
         elsif io == local_out
-          writer.write(chunk)
+          write_bounded(writer,chunk)
         else
           diagnostics << chunk
         end
@@ -86,13 +117,13 @@ module ZModemSSHRegression
     # Flush any remaining sender trailer before asking the receiver for its exit.
     streams.delete(local_out)
     tail = local_out.read
-    writer.write(tail) unless tail.empty?
+    write_bounded(writer,tail) unless tail.empty?
     ssh_output << read_until(reader, "#{done_marker}\r\n") unless ssh_output.include?("#{done_marker}\r\n")
     target = File.join(destination, File.basename(source))
     hash_matches = File.file?(target) && Digest::SHA256.file(target).hexdigest == Digest::SHA256.file(source).hexdigest
     raise "Sender failed or bytes changed" unless status.success? && hash_matches
     marker = "__SHELL_RECOVERED_#{SecureRandom.hex(4)}__"
-    writer.write("printf '#{marker}\\n'\n")
+    write_bounded(writer,"printf '#{marker}\\n'\n")
     read_until(reader, "#{marker}\r\n")
     {name: "upload_#{depth}_ssh_hop", passed: true, sender_exit: status.exitstatus,
      sha256_matches: hash_matches, bytes: payload.bytesize, shell_recovered: true,
@@ -103,14 +134,7 @@ module ZModemSSHRegression
       Process.kill("TERM", transfer_wait.pid)
       transfer_wait.join(3)
     end
-    if ssh_pid
-      begin
-        Process.kill("TERM", ssh_pid)
-        Process.waitpid(ssh_pid)
-      rescue Errno::ESRCH, Errno::ECHILD
-        # This owned SSH process already exited after its PTY closed.
-      end
-    end
+    stop_owned_ssh(ssh_pid)
     fixture&.stop
   end
 
@@ -120,10 +144,10 @@ module ZModemSSHRegression
     reader, writer, ssh_pid = PTY.spawn({"SSH_AUTH_SOCK" => nil}, "/usr/bin/ssh", *fixture.arguments)
     read_until(reader, "__SSH_READY\r\n")
     path = cancel ? "/opt/homebrew/bin:/usr/bin:/bin" : "/usr/bin:/bin"
-    writer.write("PATH=#{path}; " + spec.fetch("command"))
+    write_bounded(writer,"PATH=#{path}; " + spec.fetch("command"))
     if cancel
       read_until(reader, "**\x18B".b)
-      writer.write(([24] * 8 + [8] * 8 + [3]).pack("C*"))
+      write_bounded(writer,([24] * 8 + [8] * 8 + [3]).pack("C*"))
     end
     transcript = read_until(reader, "#{spec.fetch('doneMarker')}\r\n")
     unless cancel
@@ -132,19 +156,12 @@ module ZModemSSHRegression
       raise "Receiver started despite missing tool" if transcript.include?("**\x18B".b)
     end
     marker = "__AFTER_CANCEL_#{SecureRandom.hex(4)}__"
-    writer.write("printf '#{marker}\\n'\n")
+    write_bounded(writer,"printf '#{marker}\\n'\n")
     read_until(reader, "#{marker}\r\n")
     {name: cancel ? "cancel_recovers_shell" : "missing_rz_recovers_shell", passed: true, shell_recovered: true}
   ensure
     [reader, writer].compact.each { |io| io.close unless io.closed? }
-    if ssh_pid
-      begin
-        Process.kill("TERM", ssh_pid)
-        Process.waitpid(ssh_pid)
-      rescue Errno::ESRCH, Errno::ECHILD
-        # Owned SSH already terminated when its PTY closed.
-      end
-    end
+    stop_owned_ssh(ssh_pid)
     fixture&.stop
   end
 
