@@ -802,7 +802,7 @@ final class TerminalSession: ObservableObject, Identifiable {
             return
         }
 
-        let output = historySuffix(from: activeCommandOutputStartIndex, in: historySnapshot)
+        let output = TerminalSecretBoundary.redact(historySuffix(from: activeCommandOutputStartIndex, in: historySnapshot))
         let characterCount = output.count
         var block = commandBlocks[index]
         block.outputCharacterCount = characterCount
