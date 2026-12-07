@@ -796,6 +796,93 @@ final class TerminalRuntimeViewTests: XCTestCase {
         XCTAssertTrue(after.contains("__FIRST_FRAME__"))
     }
 
+    func testZModemUploadThroughActualRuntimeAndInteractiveShell() async throws {
+        try await exerciseRuntimeZModemUpload(sshHops: 0)
+    }
+
+    func testZModemUploadThroughActualRuntimeAndTwoInteractiveSSHHops() async throws {
+        try await exerciseRuntimeZModemUpload(sshHops: 2)
+    }
+
+    func testZModemCancellationThroughActualRuntimeAndTwoInteractiveSSHHops() async throws {
+        try await exerciseRuntimeZModemUpload(sshHops: 2, cancel: true)
+    }
+
+    func testZModemLargeBinaryUploadThroughActualRuntimeAndTwoSSHHops() async throws {
+        try await exerciseRuntimeZModemUpload(sshHops: 2, byteCount: 2 * 1024 * 1024)
+    }
+
+    func testZModemDownloadThroughActualRuntimeAndTwoInteractiveSSHHops() async throws {
+        try await exerciseRuntimeZModemUpload(sshHops: 2, download: true)
+    }
+
+    private func exerciseRuntimeZModemUpload(sshHops: Int, cancel: Bool = false, byteCount: Int = 256 * 1024,
+                                           download: Bool = false) async throws {
+        guard ZModemLocalTool.executable(named: "sz") != nil,
+              ZModemLocalTool.executable(named: "rz") != nil else {
+            throw XCTSkip("Local lrzsz is required")
+        }
+        let (root, helper) = try await startService()
+        let source = root.appendingPathComponent(download ? "runtime input 'quoted' $data.bin" : "runtime-upload.bin")
+        let destination = root.appendingPathComponent("received", isDirectory: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        let payload = byteCount > 256 * 1024 ? Data(repeating: 0xFF, count: byteCount)
+            : Data((0..<byteCount).map { UInt8($0 % 256) })
+        try payload.write(to: source)
+        let session = TerminalSession(sequence: 1)
+        attach(session, launch: .init(executable: "/bin/bash", arguments: ["--noprofile", "--norc", "-i"],
+            environment: ["PATH": "/opt/homebrew/bin:/usr/bin:/bin", "HOME": root.path,
+                          "TERM": "xterm-256color", "PS1": "__UPLOAD_SHELL__ "], directory: destination.path),
+            root: root, helper: helper)
+        try await waitUntil("interactive upload shell ready") { session.controller.visibleScreenText().contains("__UPLOAD_SHELL__") }
+        let fixture = sshHops > 0 ? try TerminalRuntimeSSHTestFixture(interactiveShell: true) : nil
+        defer { if let fixture { do { try fixture.stop() } catch { XCTFail("SSH fixture cleanup failed: \(error)") } } }
+        if let fixture {
+            let metadata = fixture.metadata
+            let ssh = "/usr/bin/ssh -F /dev/null -tt -p \(metadata.port) -i '\(metadata.root)/client' "
+                + "-o IdentityAgent=none -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes "
+                + "-o UserKnownHostsFile='\(metadata.root)/known_hosts' -o GlobalKnownHostsFile=/dev/null \(metadata.user)@127.0.0.1\n"
+            for hop in 1...sshHops {
+                session.controller.sendProcessInput(bytes: Array(ssh.utf8))
+                try await waitUntil("interactive SSH hop \(hop)") {
+                    session.controller.visibleScreenText().components(separatedBy: "__SSH_INTERACTIVE__").count > hop
+                }
+            }
+            session.controller.sendProcessInput(bytes: Array("cd '\(destination.path)'; printf '%s%s\\n' '__UPLOAD_TARGET_' 'READY__'\n".utf8))
+            try await waitUntil("deep upload target") {
+                session.controller.visibleScreenText().components(separatedBy: "\n").contains("__UPLOAD_TARGET_READY__")
+            }
+        }
+        let received = destination.appendingPathComponent(download ? "downloaded.bin" : source.lastPathComponent)
+        if download { session.controller.startZModemDownload(remotePath: source.path, destinationFile: received) }
+        else { session.controller.startZModemUpload(fileURLs: [source]) }
+        if cancel {
+            try await waitUntil("transfer started before cancel") { session.fileTransferStatus?.phase == .transferring }
+            session.controller.requestUserCancelZModemTransfer()
+            try await Task.sleep(nanoseconds: 6_000_000_000)
+            XCTAssertEqual(session.fileTransferStatus?.phase, .failed)
+            XCTAssertFalse(session.fileTransferStatus?.reason?.contains(L10n.string("file_transfer.error.recovery_timeout")) == true)
+            session.controller.sendProcessInput(bytes: Array("printf '%s%s\\n' '__AFTER_' 'ZMODEM_CANCEL__'\n".utf8))
+            try await waitUntil("interactive shell usable after cancel") {
+                session.controller.visibleScreenText().components(separatedBy: "\n").contains("__AFTER_ZMODEM_CANCEL__")
+            }
+            return
+        }
+        for _ in 0..<4800 {
+            if let status = session.fileTransferStatus, !status.isActive { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        let attachment = XCTAttachment(string: session.controller.visibleScreenText())
+        attachment.name = "owned-runtime-zmodem-screen"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        XCTAssertEqual(session.fileTransferStatus?.phase, .completed,
+                       "Actual App/Runtime transfer failed: \(session.fileTransferStatus?.reason ?? "no status"); input=\(session.controller.runtimeInputErrorCode ?? "none")")
+        if FileManager.default.fileExists(atPath: received.path) {
+            XCTAssertEqual(try Data(contentsOf: received), payload)
+        } else { XCTFail("The receiver never created the uploaded file") }
+    }
+
     private func attach(_ session: TerminalSession, launch: TerminalRuntimeLaunch, root: URL, helper: URL,
                         size: NSSize = NSSize(width: 900, height: 600), ready: @escaping () -> Void = {}) {
         let controller = session.controller

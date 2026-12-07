@@ -123,8 +123,33 @@ final class ZModemTransferTests: XCTestCase {
         XCTAssertEqual(boundary.accept(Array("\n__DONE__\nready$ ".utf8)).shellBytes, Array("ready$ ".utf8))
     }
 
+    func testProbeCommandRunsUnderBashZshAndFishWithoutStartupFiles() throws {
+        let command = ZModemRemoteCommand(kind: .upload)
+        let shells: [(String, [String])] = [
+            ("/bin/bash", ["--noprofile", "--norc", "-c"]),
+            ("/bin/zsh", ["-f", "-c"]),
+            ("/opt/homebrew/bin/fish", ["--no-config", "-c"])
+        ]
+        for (executable, arguments) in shells where FileManager.default.isExecutableFile(atPath: executable) {
+            let process = Process()
+            let output = Pipe()
+            process.executableURL = URL(fileURLWithPath: executable)
+            process.arguments = arguments + [command.command]
+            process.environment = ["PATH": "/usr/bin:/bin", "HOME": FileManager.default.temporaryDirectory.path]
+            process.standardOutput = output
+            process.standardError = output
+            try process.run()
+            let bytes = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            let text = String(decoding: bytes, as: UTF8.self)
+            XCTAssertEqual(process.terminationStatus, 0, text)
+            XCTAssertTrue(text.components(separatedBy: "\n").contains(command.missingMarker), executable)
+            XCTAssertTrue(text.components(separatedBy: "\n").contains(command.doneMarker), executable)
+        }
+    }
+
     func testUploadEscapesControlsAndSeparatesFileArguments() {
-        XCTAssertEqual(ZModemRemoteCommand.uploadArguments, ["-b", "-e", "--"])
+        XCTAssertEqual(ZModemRemoteCommand.uploadArguments, ["-b", "-e", "-w", "32768", "--"])
     }
 
     func testProductionUploadCommandOverOwnedOneAndTwoHopSSHPTYs() throws {
@@ -206,6 +231,70 @@ final class ZModemTransferTests: XCTestCase {
     }
 
     // MARK: - ZModemBridgeProcess
+
+    func testBridgeWaitsForBackendACKAndBoundsEachChunk() throws {
+        let payload = Data(repeating: 0xFF, count: 512 * 1024)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("zmodem-backpressure-\(UUID()).bin")
+        try payload.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let first = expectation(description: "first output waits for ACK")
+        let premature = expectation(description: "no second chunk before ACK")
+        premature.isInverted = true
+        let exited = expectation(description: "sender and stdout finished")
+        let lock = NSLock()
+        var received = Data()
+        var chunks = 0
+        var heldACK: ((SessionTunnelInputResult) -> Void)?
+        var released = false
+        let bridge = try ZModemBridgeProcess(executableURL: URL(fileURLWithPath: "/bin/cat"),
+            arguments: [file.path], currentDirectory: nil,
+            onOutput: { _ in XCTFail("The acknowledged transport was bypassed") },
+            onAcknowledgedOutput: { bytes, acknowledge in
+                XCTAssertLessThanOrEqual(bytes.count, ZModemBridgeProcess.outputChunkByteCount)
+                lock.lock()
+                chunks += 1
+                received.append(contentsOf: bytes)
+                let isFirst = chunks == 1
+                let tooEarly = !isFirst && !released
+                if isFirst { heldACK = acknowledge }
+                lock.unlock()
+                if isFirst { first.fulfill() }
+                else { if tooEarly { premature.fulfill() }; acknowledge(.accepted) }
+            }, onProgress: { _ in }, onExit: { code, reason in
+                XCTAssertEqual(code, 0)
+                XCTAssertEqual(reason, .none)
+                exited.fulfill()
+            })
+        wait(for: [first], timeout: 5)
+        wait(for: [premature], timeout: 0.1)
+        lock.lock()
+        released = true
+        let acknowledge = heldACK
+        lock.unlock()
+        acknowledge?(.accepted)
+        wait(for: [exited], timeout: 10)
+        withExtendedLifetime(bridge) {}
+        lock.lock()
+        let actual = received
+        lock.unlock()
+        XCTAssertEqual(actual, payload)
+    }
+
+    func testBridgeStopsOnRejectedBackendChunkRatherThanDroppingIt() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("zmodem-rejected-\(UUID()).bin")
+        try Data(repeating: 0xFF, count: 256 * 1024).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let exited = expectation(description: "rejected sender stopped")
+        let bridge = try ZModemBridgeProcess(executableURL: URL(fileURLWithPath: "/bin/cat"),
+            arguments: [file.path], currentDirectory: nil, onOutput: { _ in },
+            onAcknowledgedOutput: { _, acknowledge in acknowledge(.rejected) },
+            onProgress: { _ in }, onExit: { _, reason in
+                XCTAssertEqual(reason, .inputRejected)
+                exited.fulfill()
+            })
+        wait(for: [exited], timeout: 5)
+        XCTAssertEqual(bridge.endReason, .inputRejected)
+    }
 
     func testBridgeForwardsAllOutputIncludingTrailingBytesBeforeExit() throws {
         let payload = Data((0..<(256 * 1024)).map { UInt8($0 % 251) })

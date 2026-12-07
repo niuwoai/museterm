@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 // ZMODEM (rz/sz) bridge support types, extracted from TerminalHostView so
@@ -339,6 +340,7 @@ enum ZModemBridgeEndReason: Equatable {
     case none
     case userCancelled
     case timedOut
+    case inputRejected
 }
 
 final class ZModemBridgeProcess {
@@ -361,8 +363,13 @@ final class ZModemBridgeProcess {
     private var didFinish = false
     private var acceptingRemoteBytes = true
     private var watchdog: DispatchSourceTimer?
+    private var stdoutEnded = false
+    private var processExitCode: Int32?
+    static let outputChunkByteCount = 16_384
 
     let idleTimeout: TimeInterval
+    private let acknowledgementTimeout: TimeInterval
+    private let onAcknowledgedOutput: (([UInt8], @escaping (SessionTunnelInputResult) -> Void) -> Void)?
     private let onOutput: ([UInt8]) -> Void
     private let onProgress: (TerminalFileTransferProgress) -> Void
     private let onExit: (Int32, ZModemBridgeEndReason) -> Void
@@ -372,11 +379,15 @@ final class ZModemBridgeProcess {
         arguments: [String],
         currentDirectory: URL?,
         idleTimeout: TimeInterval = 30,
+        acknowledgementTimeout: TimeInterval = 10,
         onOutput: @escaping ([UInt8]) -> Void,
+        onAcknowledgedOutput: (([UInt8], @escaping (SessionTunnelInputResult) -> Void) -> Void)? = nil,
         onProgress: @escaping (TerminalFileTransferProgress) -> Void,
         onExit: @escaping (Int32, ZModemBridgeEndReason) -> Void
     ) throws {
         self.idleTimeout = idleTimeout
+        self.acknowledgementTimeout = acknowledgementTimeout
+        self.onAcknowledgedOutput = onAcknowledgedOutput
         self.onOutput = onOutput
         self.onProgress = onProgress
         self.onExit = onExit
@@ -390,19 +401,6 @@ final class ZModemBridgeProcess {
             process.currentDirectoryURL = currentDirectory
         }
 
-        stdoutPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            guard let self else { return }
-            // Drain the pipe while handling the readability notification.
-            // Deferring `availableData` to another queue leaves the descriptor
-            // readable, so DispatchIO repeatedly invokes this handler and can
-            // enqueue thousands of empty jobs during a fast transfer.
-            let data = handle.availableData
-            guard !data.isEmpty else { return }
-            self.outputQueue.async {
-                self.touchActivity()
-                self.onOutput(Array(data))
-            }
-        }
         stderrPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             guard let self else { return }
             let data = handle.availableData
@@ -417,7 +415,56 @@ final class ZModemBridgeProcess {
         }
 
         try process.run()
+        startOutputPump()
         startWatchdog()
+    }
+
+    private func startOutputPump() {
+        outputQueue.async { [self] in
+            let handle = stdoutPipe.fileHandleForReading
+            var buffer = [UInt8](repeating: 0, count: Self.outputChunkByteCount)
+            while true {
+                let count = Darwin.read(handle.fileDescriptor, &buffer, buffer.count)
+                if count < 0 && errno == EINTR { continue }
+                if count <= 0 { break }
+                let bytes = Array(buffer.prefix(count))
+                if !sendAcknowledged(bytes) {
+                    stateLock.lock()
+                    if endReasonValue == .none { endReasonValue = .inputRejected }
+                    acceptingRemoteBytes = false
+                    stateLock.unlock()
+                    if process.isRunning { process.terminate() }
+                    break
+                }
+                touchActivity()
+            }
+            handle.closeFile()
+            stateLock.lock()
+            stdoutEnded = true
+            let exitCode = processExitCode
+            stateLock.unlock()
+            if let exitCode { finishOnce(exitCode: exitCode) }
+        }
+    }
+
+    private func sendAcknowledged(_ bytes: [UInt8]) -> Bool {
+        guard let onAcknowledgedOutput else { onOutput(bytes); return true }
+        let signal = DispatchSemaphore(value: 0)
+        let resultLock = NSLock()
+        var acknowledged = false
+        var accepted = false
+        onAcknowledgedOutput(bytes) { result in
+            resultLock.lock()
+            guard !acknowledged else { resultLock.unlock(); return }
+            acknowledged = true
+            if case .accepted = result { accepted = true }
+            resultLock.unlock()
+            signal.signal()
+        }
+        guard signal.wait(timeout: .now() + acknowledgementTimeout) == .success else { return false }
+        resultLock.lock()
+        defer { resultLock.unlock() }
+        return accepted
     }
 
     var endReason: ZModemBridgeEndReason {
@@ -474,7 +521,7 @@ final class ZModemBridgeProcess {
 
     private func startWatchdog() {
         guard idleTimeout > 0 else { return }
-        let timer = DispatchSource.makeTimerSource(queue: outputQueue)
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
         let interval = max(idleTimeout / 4, 0.25)
         timer.schedule(deadline: .now() + interval, repeating: interval)
         timer.setEventHandler { [weak self] in
@@ -506,30 +553,17 @@ final class ZModemBridgeProcess {
     private func handleTermination(exitCode: Int32) {
         stateLock.lock()
         acceptingRemoteBytes = false
+        processExitCode = exitCode
+        let drained = stdoutEnded
         stateLock.unlock()
         watchdog?.cancel()
         watchdog = nil
-        stdoutPipe.fileHandleForReading.readabilityHandler = nil
         stderrPipe.fileHandleForReading.readabilityHandler = nil
         stdinPipe.fileHandleForWriting.closeFile()
-
-        // Process.terminationHandler can run before FileHandle delivers the
-        // final stdout callback. Drain the leftover bytes on the same serial
-        // queue as ordinary reads BEFORE reporting exit: the ZFIN/OO tail of
-        // the ZMODEM session must reach the remote rz/sz, or the remote
-        // shell never gets its prompt back after the transfer.
-        let handle = stdoutPipe.fileHandleForReading
-        outputQueue.async { [weak self] in
-            guard let self else { return }
-            let trailing = handle.readDataToEndOfFile()
-            // A non-zero exit means the handshake failed or the transfer was
-            // aborted. Those trailing ZMODEM bytes belong to no remote receiver;
-            // forwarding them would type binary garbage into the shell.
-            if exitCode == 0, !trailing.isEmpty {
-                self.onOutput(Array(trailing))
-            }
-            self.finishOnce(exitCode: exitCode)
-        }
+        // stdout EOF and the last transport ACK must both precede onExit.
+        // A single bounded reader owns stdout; termination never races a second
+        // readDataToEndOfFile against a readability handler.
+        if drained { finishOnce(exitCode: exitCode) }
     }
 
     private func finishOnce(exitCode: Int32) {
