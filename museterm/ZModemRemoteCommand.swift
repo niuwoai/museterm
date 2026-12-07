@@ -9,7 +9,7 @@ struct ZModemRemoteCommand {
     let command: String
 
     static let transmitWindowBytes = 32_768
-    static let uploadArguments = ["-b", "-e", "-w", String(transmitWindowBytes), "--"]
+    static let uploadArguments = ["-b", "-e", "-vv", "-w", String(transmitWindowBytes), "--"]
 
     init(kind: TerminalFileTransferKind, remotePath: String? = nil) {
         let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")

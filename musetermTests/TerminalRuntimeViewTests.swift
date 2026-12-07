@@ -878,6 +878,10 @@ final class TerminalRuntimeViewTests: XCTestCase {
         add(attachment)
         XCTAssertEqual(session.fileTransferStatus?.phase, .completed,
                        "Actual App/Runtime transfer failed: \(session.fileTransferStatus?.reason ?? "no status"); input=\(session.controller.runtimeInputErrorCode ?? "none")")
+        XCTAssertEqual(session.fileTransferStatus?.progress?.bytesTransferred, Int64(payload.count))
+        XCTAssertEqual(session.fileTransferStatus?.progress?.totalBytes, Int64(payload.count))
+        XCTAssertNotNil(session.fileTransferStatus?.progress?.bytesPerSecond)
+        XCTAssertEqual(session.fileTransferStatus?.progress?.percent, 1)
         if FileManager.default.fileExists(atPath: received.path) {
             XCTAssertEqual(try Data(contentsOf: received), payload)
         } else { XCTFail("The receiver never created the uploaded file") }
