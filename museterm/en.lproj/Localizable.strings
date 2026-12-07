@@ -1477,6 +1477,12 @@
 "session_tunnel.error.file_transfer_active" = "Wait for the current file transfer to finish before starting a tunnel.";
 "session_tunnel.error.file_transfer_during_tunnel" = "Stop the session tunnel before starting a file transfer.";
 "session_tunnel.error.start_timeout" = "The remote tunnel helper did not become ready in time.";
+"session_tunnel.error.loader_timeout" = "The remote tunnel loader did not become ready in time.";
+"session_tunnel.error.input_rejected" = "The terminal rejected input while starting the session tunnel.";
+"session_tunnel.error.upload_incomplete" = "The remote tunnel helper upload was interrupted before all bytes arrived.";
+"session_tunnel.error.upload_timeout" = "The remote tunnel loader did not confirm receipt of an upload block in time.";
+"session_tunnel.error.local_listener_timeout" = "The local tunnel listener did not become ready in time.";
+"session_tunnel.error.restore_timeout" = "The remote shell did not confirm that the terminal was restored.";
 "session_tunnel.error.python_missing" = "Python 3 is not installed on the deepest remote server, so the temporary tunnel helper could not start.";
 "session_tunnel.error.helper_unavailable" = "No bundled tunnel helper matches the deepest remote server, and Python 3 is unavailable there.";
 "session_tunnel.error.remote_helper" = "The remote tunnel helper stopped unexpectedly.";

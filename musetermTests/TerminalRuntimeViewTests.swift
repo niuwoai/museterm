@@ -808,6 +808,34 @@ final class TerminalRuntimeViewTests: XCTestCase {
         controller.startRuntime(launch, root: root, executable: helper, ready: ready)
     }
 
+    func testSessionTunnelUploadsBundledHelperAndRestoresRuntimePTY() async throws {
+        let (root, helper) = try await startService()
+        let session = TerminalSession(sequence: 1)
+        let launch = TerminalRuntimeLaunch(executable: "/bin/zsh", arguments: ["-f"],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TMPDIR": root.path, "TERM": "xterm-256color"],
+            directory: root.path)
+        attach(session, launch: launch, root: root, helper: helper)
+        let controller = session.controller
+        try await waitUntil("tunnel runtime connected") { controller.runtimeHandle?.connected == true }
+        controller.sendProcessInput(bytes: Array("mst_tty=$(stty -g); printf '__%s__\\n' TUNNEL_SHELL_READY\r".utf8))
+        try await waitUntil("interactive shell ready") { controller.visibleScreenText().contains("__TUNNEL_SHELL_READY__") }
+
+        let port = try SessionTunnelTests.unusedLoopbackPort()
+        try controller.startSessionTunnel(configuration: .init(
+            name: "runtime-test", targetHost: "127.0.0.1", targetPort: 9, localPort: Int(port)
+        ))
+        try await waitUntil("bundled helper uploaded through runtime") {
+            session.sessionTunnelStatus?.phase == .running || session.sessionTunnelStatus?.phase == .failed
+        }
+        XCTAssertEqual(session.sessionTunnelStatus?.phase, .running, session.sessionTunnelStatus?.errorMessage ?? "")
+        controller.stopSessionTunnel()
+        try await waitUntil("remote shell restored") { session.sessionTunnelStatus == nil }
+        controller.sendProcessInput(bytes: Array("[ \"$(stty -g)\" = \"$mst_tty\" ] && printf '__%s__\\n' TUNNEL_TTY_RESTORED\r".utf8))
+        try await waitUntil("shell accepted input in original TTY mode") {
+            controller.visibleScreenText().contains("__TUNNEL_TTY_RESTORED__")
+        }
+    }
+
     func testActualSwiftTermViewerDetachesAndRestoresOriginalPTY() async throws {
         let (root, helper) = try await startService()
         let original = TerminalSession(sequence: 1)
