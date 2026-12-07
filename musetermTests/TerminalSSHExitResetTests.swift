@@ -144,7 +144,7 @@ final class TerminalSSHExitResetTests: XCTestCase {
             var writes: [[UInt8]] = []
             var titles: [String] = []
             view.externalSend = { bytes, _ in writes.append(bytes); return true }
-            view.externalBackendSend = { bytes in writes.append(bytes); return true }
+            view.externalBackendSend = { bytes, completion in writes.append(bytes); completion?(.accepted) }
             view.onTerminalTitle = { titles.append($0) }
             view.feed(text: "__NORMAL__\u{1b}[?1049h__TUI__" + partial)
             finish(view)

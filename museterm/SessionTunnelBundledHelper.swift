@@ -128,32 +128,27 @@ enum SessionTunnelBundledHelper {
         payloadByteCount: Int,
         isGzipCompressed: Bool
     ) -> String {
-        let temporaryTemplate = "${TMPDIR:-/tmp}/.mst-\(token).XXXXXX"
-        let readyFrame = "{\"v\":1,\"token\":\"\(token)\",\"type\":\"loader_ready\"}"
-        let restoredFrameFormat = "{\"v\":1,\"token\":\"\(token)\",\"type\":\"shell_ready\",\"data\":\"%s\"}"
-        let decodePipeline = isGzipCompressed
-            ? "head -c \(payloadByteCount)|base64 \"$d\"|gzip -dc>\"$f\""
-            : "head -c \(payloadByteCount)|base64 \"$d\">\"$f\""
+        let decode = isGzipCompressed
+            ? #"base64 "$d" <"$p/i" >"$p/b"&&gzip -dc "$p/b">"$p/f""#
+            : #"base64 "$d" <"$p/i">"$p/f""#
+        // Only one block is in flight. Check the cumulative file size because
+        // head can return success at EOF after reading fewer bytes than requested.
         let script = [
-            "umask 077",
-            "o=$(stty -g)||exit 71",
-            "f=$(mktemp \"\(temporaryTemplate)\")||exit 72",
-            "r(){ stty \"$o\" >/dev/null 2>&1;rm -f \"$f\"; }",
-            "trap r EXIT HUP INT TERM",
-            "stty raw -echo||exit 73",
-            "printf '\\n%s\\n' \(SessionTunnelRemoteHelper.shellQuoted(readyFrame))",
-            "base64 -d </dev/null >/dev/null 2>&1&&d=-d||d=-D",
-            "\(decodePipeline)||exit 74",
-            "chmod 700 \"$f\"||exit 75",
-            "\"$f\" \(SessionTunnelRemoteHelper.shellQuoted(configuration.targetHost)) \(SessionTunnelRemoteHelper.shellQuoted(String(configuration.targetPort))) \(SessionTunnelRemoteHelper.shellQuoted(token))",
-            "c=$?",
-            "r",
-            "trap - EXIT HUP INT TERM",
-            "printf '\\n\(restoredFrameFormat)\\n' \"$c\"",
-            "exit \"$c\""
-        ]
-        let shellScript = script.joined(separator: ";")
-        return "/bin/sh -c \(SessionTunnelRemoteHelper.shellQuoted(shellScript))\n"
+            #"m(){ printf '\n{"v":1,"token":"%s","type":"%s","data":"%s"}\n' "$t" "$1" "$2"; }"#,
+            #"t=$3;o=$(stty -g)||exit 1;p=$(mktemp -d)||exit 1"#,
+            #"trap 'c=$?;rm -f "$p/"[bfi];rmdir "$p";stty "$o"&&m shell_ready "$c"' 0"#,
+            #"trap 'exit 1' 1 2 15"#,
+            "stty raw -echo isig -noflsh intr '^C' min 0 time \(SessionTunnelUpload.idleDeciseconds)||exit 1",
+            "m loader_ready ''",
+            "n=\(payloadByteCount);i=0;k=\(SessionTunnelUpload.chunkBytes)",
+            #"while [ "$i" -lt "$n" ];do r=$((n-i));[ "$r" -gt "$k" ]&&r=$k;head -c "$r">>"$p/i"||exit 74;i=$((i+r));[ "$(wc -c <"$p/i")" -eq "$i" ]||exit 74;m loader_ack "$i";done"#,
+            #"base64 -d </dev/null >/dev/null 2>&1&&d=-d||d=-D"#,
+            "\(decode)||exit 1",
+            #"stty min 1 time 0&&chmod 700 "$p/f"&&"$p/f" "$@""#
+        ].joined(separator: ";")
+        let arguments = [configuration.targetHost, String(configuration.targetPort), token]
+            .map(SessionTunnelRemoteHelper.shellQuoted).joined(separator: " ")
+        return "/bin/sh -c \(SessionTunnelRemoteHelper.shellQuoted(script)) sh \(arguments)\n"
     }
 
     static func loaderInputBytes(

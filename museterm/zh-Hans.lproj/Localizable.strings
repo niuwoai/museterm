@@ -1437,6 +1437,12 @@
 "session_tunnel.error.file_transfer_active" = "请等待当前文件传输结束后再启动隧道。";
 "session_tunnel.error.file_transfer_during_tunnel" = "请先停止会话隧道，再开始文件传输。";
 "session_tunnel.error.start_timeout" = "远端隧道助手未能及时就绪。";
+"session_tunnel.error.loader_timeout" = "远端隧道加载器未能及时就绪。";
+"session_tunnel.error.input_rejected" = "会话隧道启动失败，终端拒绝接收隧道输入。";
+"session_tunnel.error.upload_incomplete" = "远端隧道助手上传中断，未收到全部字节。";
+"session_tunnel.error.upload_timeout" = "远端隧道加载器未及时确认收到上传分块。";
+"session_tunnel.error.local_listener_timeout" = "会话隧道的本机监听端口未能及时就绪。";
+"session_tunnel.error.restore_timeout" = "远端 Shell 未确认终端已恢复。";
 "session_tunnel.error.python_missing" = "最深层远端服务器没有安装 Python 3，无法启动临时隧道助手。";
 "session_tunnel.error.helper_unavailable" = "没有匹配最深层服务器的静态隧道助手，且远端未安装 Python 3。";
 "session_tunnel.error.remote_helper" = "远端隧道助手意外停止。";
