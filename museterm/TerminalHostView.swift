@@ -938,15 +938,16 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             configuration: configuration,
             token: bridgeToken,
             shouldSendBootstrapCommand: !usesUITestFixture,
-            sendToRemote: { [weak self] bytes in
-                guard !usesUITestFixture else { return }
+            sendToRemote: { [weak self] bytes, completion in
+                guard !usesUITestFixture else { completion?(.accepted); return }
                 DispatchQueue.main.async {
                     guard let self,
                           self.activeSessionTunnelID == bridgeID,
                           self.terminalView.backendIsRunning else {
+                        completion?(.rejected)
                         return
                     }
-                    self.terminalView.sendBackend(bytes[...])
+                    self.terminalView.sendBackend(bytes[...], completion: completion)
                 }
             },
             onStatus: { [weak self] status in
@@ -2002,12 +2003,19 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         // Trusted transport bytes (tunnel/ZMODEM/redraw) retain the old direct
         // backend path. They are never command text or recording input. The
         // service still enforces generation, human ownership and bounded input.
-        terminalView.externalBackendSend = { [weak self, weak handle] bytes in
-            guard let self, let handle, self.runtimeHandle === handle else { return false }
-            return handle.send(Data(bytes), source: .human) { [weak self, weak handle] result in
-                guard let self, let handle, self.runtimeHandle === handle else { return }
-                if case .failure(let error) = result { self.runtimeInputFailed(error) }
+        terminalView.externalBackendSend = { [weak self, weak handle] bytes, completion in
+            guard let self, let handle, self.runtimeHandle === handle else { completion?(.rejected); return }
+            let accepted = handle.send(Data(bytes), source: .human) { [weak self, weak handle] result in
+                switch result {
+                case .success:
+                    completion?(.accepted)
+                case .failure(let error):
+                    completion?(.rejected)
+                    guard let self, let handle, self.runtimeHandle === handle else { return }
+                    self.runtimeInputFailed(error)
+                }
             }
+            if !accepted { completion?(.rejected) }
         }
         runtimeInputQueue = TerminalRuntimeInputQueue(handle: handle, approve: { [weak self, weak handle] bytes, echo, source, owner, builtInTrackingHook in
             guard let self, let handle, self.runtimeHandle === handle else { return false }

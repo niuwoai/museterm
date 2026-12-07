@@ -214,25 +214,19 @@ final class SessionTunnelTests: XCTestCase {
         XCTAssertTrue(messages.allSatisfy { $0.token == token })
     }
 
-    func testBootstrapCommandShellQuotesTargetAndUsesEphemeralPythonHelper() {
-        let command = SessionTunnelRemoteHelper.bootstrapCommand(
-            configuration: SessionTunnelConfiguration(
-                name: "db",
-                targetHost: "db'host",
-                targetPort: 3306,
-                localPort: 13306
-            ),
-            token: "abc123"
-        )
+    private static let configuration = SessionTunnelConfiguration(
+        name: "test", targetHost: "127.0.0.1", targetPort: 9, localPort: 13306
+    )
+
+    func testPythonBootstrapCommandFitsCanonicalPTYInputLimit() {
+        let token = String(repeating: "f", count: 32)
+        let command = SessionTunnelRemoteHelper.bootstrapCommand(token: token, payloadByteCount: 9_999_999)
 
         XCTAssertTrue(command.contains("command -v python3"))
         XCTAssertTrue(command.hasPrefix("/bin/sh -c "))
         XCTAssertTrue(command.contains("python3 -c"))
-        XCTAssertTrue(command.contains("db"))
-        XCTAssertTrue(command.contains("host"))
-        XCTAssertTrue(command.contains("abc123"))
-        XCTAssertFalse(command.contains("__MUSETERM_TUNNEL_PYTHON_MISSING__abc123"))
-        XCTAssertLessThan(command.utf8.count, 1_000)
+        XCTAssertTrue(command.contains(token))
+        XCTAssertLessThan(command.utf8.count, Self.canonicalPTYInputByteLimit, "bytes=\(command.utf8.count)")
         XCTAssertTrue(command.hasSuffix("\n"))
     }
 
@@ -243,28 +237,21 @@ final class SessionTunnelTests: XCTestCase {
         }
 
         let token = "fishbootstrap"
+        let payload = SessionTunnelRemoteHelper.helperPayload(configuration: Self.configuration)
         let process = Process()
         let input = Pipe()
         let output = Pipe()
         process.executableURL = fishURL
         process.arguments = [
             "-c",
-            SessionTunnelRemoteHelper.bootstrapCommand(
-                configuration: SessionTunnelConfiguration(
-                    name: "db",
-                    targetHost: "127.0.0.1",
-                    targetPort: 9,
-                    localPort: 13306
-                ),
-                token: token
-            )
+            SessionTunnelRemoteHelper.bootstrapCommand(token: token, payloadByteCount: payload.count)
         ]
         process.standardInput = input
         process.standardOutput = output
         process.standardError = output
 
         try process.run()
-        input.fileHandleForWriting.write(Data(SessionTunnelRemoteHelper.helperPayload()))
+        input.fileHandleForWriting.write(Data(payload))
         let shutdown = SessionTunnelProtocolMessage(token: token, type: "shutdown")
         input.fileHandleForWriting.write(
             Data(try XCTUnwrap(SessionTunnelFrameCodec.encode(shutdown)))
@@ -277,13 +264,14 @@ final class SessionTunnelTests: XCTestCase {
         let messages = decoder.append(Array(outputData))
         XCTAssertEqual(
             messages.map(\.type),
-            ["loader_ready", "ready", "stopped"],
+            ["loader_ready", "loader_ack", "ready", "stopped", "shell_ready"],
             String(decoding: outputData, as: UTF8.self)
         )
     }
 
     func testBootstrapCommandRunsThroughInteractivePTY() throws {
         let token = "ptybootstrap"
+        let payload = SessionTunnelRemoteHelper.helperPayload(configuration: Self.configuration)
         let process = Process()
         let input = Pipe()
         let output = Pipe()
@@ -293,14 +281,16 @@ final class SessionTunnelTests: XCTestCase {
         process.standardOutput = output
         process.standardError = output
         let loaderReady = expectation(description: "PTY loader is ready")
+        let shellReady = expectation(description: "Python loader restored the shell")
         let outputBuffer = SessionTunnelTestOutputBuffer()
-        let loaderReadyMarker = "{\"v\":1,\"token\":\"\(token)\",\"type\":\"loader_ready\"}"
+        let loaderReadyMarker = "{\"v\":1,\"token\":\"\(token)\",\"type\":\"loader_ready\",\"data\":\"\"}"
+        let shellReadyMarker = "{\"v\":1,\"token\":\"\(token)\",\"type\":\"shell_ready\",\"data\":\"0\"}"
         output.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
             guard !data.isEmpty else { return }
-            if outputBuffer.append(data, detecting: loaderReadyMarker) {
-                loaderReady.fulfill()
-            }
+            let matches = outputBuffer.append(data, detecting: [loaderReadyMarker, shellReadyMarker])
+            if matches.contains(loaderReadyMarker) { loaderReady.fulfill() }
+            if matches.contains(shellReadyMarker) { shellReady.fulfill() }
         }
         let terminated = expectation(description: "interactive PTY exited")
         process.terminationHandler = { _ in
@@ -310,15 +300,7 @@ final class SessionTunnelTests: XCTestCase {
         try process.run()
         input.fileHandleForWriting.write(
             Data(
-                SessionTunnelRemoteHelper.bootstrapInputBytes(
-                    configuration: SessionTunnelConfiguration(
-                        name: "db",
-                        targetHost: "127.0.0.1",
-                        targetPort: 9,
-                        localPort: 13306
-                    ),
-                    token: token
-                )
+                SessionTunnelRemoteHelper.bootstrapInputBytes(token: token, payloadByteCount: payload.count)
             )
         )
         let loaderResult = XCTWaiter.wait(for: [loaderReady], timeout: Self.subprocessTimeout)
@@ -329,14 +311,16 @@ final class SessionTunnelTests: XCTestCase {
             XCTFail("PTY loader did not become ready: \(String(decoding: outputBuffer.snapshot, as: UTF8.self))")
             return
         }
-        input.fileHandleForWriting.write(Data(SessionTunnelRemoteHelper.helperPayload()))
+        input.fileHandleForWriting.write(Data(payload))
         let shutdown = SessionTunnelProtocolMessage(token: token, type: "shutdown")
         input.fileHandleForWriting.write(
             Data(try XCTUnwrap(SessionTunnelFrameCodec.encode(shutdown)))
         )
+        XCTAssertEqual(XCTWaiter.wait(for: [shellReady], timeout: Self.subprocessTimeout), .completed)
         input.fileHandleForWriting.write(Data("exit\r".utf8))
         input.fileHandleForWriting.closeFile()
         let waitResult = XCTWaiter.wait(for: [terminated], timeout: Self.subprocessTimeout)
+        XCTAssertEqual(waitResult, .completed)
         if waitResult == .timedOut {
             process.terminate()
             process.waitUntilExit()
@@ -349,7 +333,7 @@ final class SessionTunnelTests: XCTestCase {
         let messages = decoder.append(Array(outputData))
         XCTAssertEqual(
             messages.map(\.type),
-            ["loader_ready", "ready", "stopped"],
+            ["loader_ready", "loader_ack", "ready", "stopped", "shell_ready"],
             String(decoding: outputData, as: UTF8.self)
         )
     }
@@ -384,7 +368,7 @@ final class SessionTunnelTests: XCTestCase {
         let shellReady = expectation(description: "shell was restored")
         let terminated = expectation(description: "interactive PTY exited")
         let outputBuffer = SessionTunnelTestOutputBuffer()
-        let loaderMarker = "{\"v\":1,\"token\":\"\(token)\",\"type\":\"loader_ready\"}"
+        let loaderMarker = "{\"v\":1,\"token\":\"\(token)\",\"type\":\"loader_ready\",\"data\":\"\"}"
         let helperMarker = "{\"v\":1,\"token\":\"\(token)\",\"type\":\"ready\"}"
         let shellMarker = "{\"v\":1,\"token\":\"\(token)\",\"type\":\"shell_ready\",\"data\":\"0\"}"
         output.fileHandleForReading.readabilityHandler = { handle in
@@ -406,8 +390,20 @@ final class SessionTunnelTests: XCTestCase {
         }
         process.terminationHandler = { _ in terminated.fulfill() }
 
+        let compressor = Process()
+        let compressorInput = Pipe(), compressorOutput = Pipe()
+        compressor.executableURL = URL(fileURLWithPath: "/usr/bin/gzip")
+        compressor.arguments = ["-c"]
+        compressor.standardInput = compressorInput; compressor.standardOutput = compressorOutput
+        try compressor.run()
+        try compressorInput.fileHandleForWriting.write(contentsOf: payload)
+        try compressorInput.fileHandleForWriting.close()
+        let gzipPayload = compressorOutput.fileHandleForReading.readDataToEndOfFile()
+        compressor.waitUntilExit()
+        XCTAssertEqual(compressor.terminationStatus, 0)
+
         try process.run()
-        let encodedPayload = SessionTunnelBundledHelper.helperPayload(payload)
+        let encodedPayload = SessionTunnelBundledHelper.helperPayload(gzipPayload)
         let loaderInput = SessionTunnelBundledHelper.loaderInputBytes(
             configuration: SessionTunnelConfiguration(
                 name: "db",
@@ -416,7 +412,8 @@ final class SessionTunnelTests: XCTestCase {
                 localPort: 13306
             ),
             token: token,
-            payloadByteCount: encodedPayload.count
+            payloadByteCount: encodedPayload.count,
+            isGzipCompressed: true
         )
         XCTAssertLessThan(loaderInput.count, Self.canonicalPTYInputByteLimit)
         input.fileHandleForWriting.write(Data(loaderInput))
@@ -458,8 +455,60 @@ final class SessionTunnelTests: XCTestCase {
         let messages = decoder.append(Array(outputBuffer.snapshot))
         XCTAssertEqual(
             messages.map(\.type),
-            ["loader_ready", "ready", "stopped", "shell_ready"]
+            ["loader_ready", "loader_ack", "ready", "stopped", "shell_ready"]
         )
+    }
+
+    func testStaticLoaderRestoresPTYWhenUploadIsInterruptedOrShort() throws {
+        for (interrupt, exitCode) in [(true, 1), (false, 74)] {
+            let token = "short-static-upload"
+            let process = Process()
+            let input = Pipe(), output = Pipe()
+            let ready = expectation(description: "loader entered upload mode")
+            let restored = expectation(description: "loader restored the shell")
+            let verified = expectation(description: "shell has its original TTY settings")
+            let terminated = expectation(description: "shell exited")
+            let buffer = SessionTunnelTestOutputBuffer()
+            let readyMarker = "\"token\":\"\(token)\",\"type\":\"loader_ready\""
+            let restoreMarker = "\"token\":\"\(token)\",\"type\":\"shell_ready\",\"data\":\"\(exitCode)\""
+            let ttyMarker = "__TTY_RESTORED__"
+            output.fileHandleForReading.readabilityHandler = { handle in
+                let bytes = handle.availableData
+                guard !bytes.isEmpty else { return }
+                let matches = buffer.append(bytes, detecting: [readyMarker, restoreMarker, ttyMarker])
+                if matches.contains(readyMarker) { ready.fulfill() }
+                if matches.contains(restoreMarker) { restored.fulfill() }
+                if matches.contains(ttyMarker) { verified.fulfill() }
+            }
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/script")
+            process.arguments = ["-q", "/dev/null", "/bin/zsh", "-f"]
+            process.standardInput = input; process.standardOutput = output; process.standardError = output
+            process.terminationHandler = { _ in terminated.fulfill() }
+            try process.run()
+            defer {
+                output.fileHandleForReading.readabilityHandler = nil
+                if process.isRunning { process.terminate() }
+            }
+
+            let writer = input.fileHandleForWriting
+            try writer.write(contentsOf: Data("mst_tty=$(stty -g)\r".utf8))
+            try writer.write(contentsOf: Data(SessionTunnelBundledHelper.loaderInputBytes(
+                configuration: Self.configuration, token: token, payloadByteCount: SessionTunnelUpload.chunkBytes
+            )))
+            guard XCTWaiter.wait(for: [ready], timeout: Self.subprocessTimeout) == .completed else {
+                return XCTFail("Loader never entered upload mode")
+            }
+            try writer.write(contentsOf: Data("QUJD".utf8))
+            if interrupt { try writer.write(contentsOf: Data([0x03])) }
+            guard XCTWaiter.wait(for: [restored], timeout: Self.subprocessTimeout) == .completed else {
+                return XCTFail("Loader did not report shell restoration after incomplete upload")
+            }
+            try writer.write(contentsOf: Data("[ \"$(stty -g)\" = \"$mst_tty\" ] && printf '__%s__\\n' TTY_RESTORED\r".utf8))
+            XCTAssertEqual(XCTWaiter.wait(for: [verified], timeout: Self.subprocessTimeout), .completed)
+            try writer.write(contentsOf: Data("exit\r".utf8))
+            try writer.close()
+            XCTAssertEqual(XCTWaiter.wait(for: [terminated], timeout: Self.subprocessTimeout), .completed)
+        }
     }
 
     func testStaticLoaderCommandsFitCanonicalPTYInputLimit() {
@@ -535,66 +584,114 @@ final class SessionTunnelTests: XCTestCase {
         XCTAssertTrue(messages.allSatisfy { $0.token == token })
     }
 
-    func testBridgeSelectsStaticPayloadAfterPlatformProbe() throws {
+    func testBridgeUploadsLinuxAMD64ArtifactWithinRuntimeFrameLimits() throws {
         let token = "bridgeplatform"
-        let payload = Data([0x01, 0x02, 0x03, 0x04])
-        let selectedLoader = expectation(description: "selected static loader")
-        let uploadedPayload = expectation(description: "uploaded static payload")
+        let artifact = try XCTUnwrap(SessionTunnelBundledHelper.artifact(for: .linuxAMD64))
+        XCTAssertTrue(artifact.isGzipCompressed)
+        let payload = SessionTunnelBundledHelper.helperPayload(artifact.data)
+        XCTAssertGreaterThan(payload.count, 1_500_000)
+        let running = expectation(description: "listener started after both final acknowledgments")
         let finished = expectation(description: "bridge finished")
-        let bridge = SessionTunnelBridge(
-            configuration: SessionTunnelConfiguration(
-                name: "db",
-                targetHost: "db.internal",
-                targetPort: 3306,
-                localPort: 13306
-            ),
-            token: token,
+        var configuration = Self.configuration
+        configuration.localPort = Int(try Self.unusedLoopbackPort())
+        var offset = 0
+        var bridge: SessionTunnelBridge!
+        bridge = SessionTunnelBridge(
+            configuration: configuration, token: token, shouldSendBootstrapCommand: false,
             bundledHelperArtifact: { platform in
-                XCTAssertEqual(platform, .linuxARM64)
-                return SessionTunnelBundledHelper.Artifact(
-                    data: payload,
-                    isGzipCompressed: false
-                )
+                XCTAssertEqual(platform, .linuxAMD64)
+                return artifact
             },
-            sendToRemote: { bytes in
-                let text = String(decoding: bytes, as: UTF8.self)
-                if text.contains("loader_ready"), text.contains("mktemp") {
-                    selectedLoader.fulfill()
+            sendToRemote: { bytes, completion in
+                if bytes.last == 0x0D {
+                    bridge.acceptRemoteData(Self.frame(token, "loader_ready"))
+                    completion?(.accepted)
+                    return
                 }
-                if bytes == SessionTunnelBundledHelper.helperPayload(payload) {
-                    uploadedPayload.fulfill()
+                let end = offset + bytes.count
+                guard end <= payload.count else { return XCTFail("Upload exceeded the declared length") }
+                XCTAssertLessThanOrEqual(bytes.count, TerminalRuntimeLimits.maximumOutputBytes)
+                var request = TerminalRuntimeRequest(action: .input)
+                request.data = Data(bytes)
+                request.sessionID = UUID()
+                request.generation = UUID()
+                request.controlEpoch = UUID()
+                request.inputSequence = 1
+                request.source = .human
+                if let encoded = try? JSONEncoder().encode(request) {
+                    XCTAssertLessThan(encoded.count, TerminalRuntimeLimits.maximumFrameBytes)
+                } else {
+                    XCTFail("Could not encode runtime input")
                 }
+                XCTAssertEqual(bytes, Array(payload[offset..<end]))
+                bridge.acceptRemoteData(Self.frame(token, "loader_ack", String(offset)))
+                offset = end
+                bridge.acceptRemoteData(Self.frame(token, "loader_ack", String(end)))
+                if end == payload.count { bridge.acceptRemoteData(Self.frame(token, "ready")) }
+                completion?(.accepted)
             },
-            onStatus: { _ in },
-            onFinished: { error in
+            onStatus: { if $0.phase == .running { running.fulfill() } }, onFinished: { error in
                 XCTAssertNil(error)
                 finished.fulfill()
             }
         )
-
         bridge.start()
-        bridge.acceptRemoteData(
-            try XCTUnwrap(
-                SessionTunnelFrameCodec.encode(
-                    SessionTunnelProtocolMessage(
-                        token: token,
-                        type: "platform",
-                        data: "Linux|aarch64"
-                    )
-                )
-            )
-        )
-        wait(for: [selectedLoader], timeout: 2)
-        bridge.acceptRemoteData(
-            try XCTUnwrap(
-                SessionTunnelFrameCodec.encode(
-                    SessionTunnelProtocolMessage(token: token, type: "loader_ready")
-                )
-            )
-        )
-        wait(for: [uploadedPayload], timeout: 2)
+        bridge.acceptRemoteData(Self.frame(token, "platform", "Linux|x86_64"))
+        wait(for: [running], timeout: Self.subprocessTimeout)
         bridge.forceCancel(error: nil)
         wait(for: [finished], timeout: 2)
+    }
+
+    func testStartupRejectionShortWriteAndCancellationInterruptLoaderWithoutSendingMorePayload() {
+        for (failure, errorKey) in [
+            (SessionTunnelInputResult.rejected, "session_tunnel.error.input_rejected"),
+            (.shortWrite, "session_tunnel.error.upload_incomplete"),
+            (nil, nil)
+        ] {
+            let token = "failed-upload"
+            let finished = expectation(description: "failure or cancellation finished")
+            let artifact = SessionTunnelBundledHelper.Artifact(
+                data: Data(repeating: 0x51, count: SessionTunnelUpload.chunkBytes), isGzipCompressed: false
+            )
+            var bridge: SessionTunnelBridge!
+            var sawBlock = false
+            bridge = SessionTunnelBridge(
+                configuration: Self.configuration, token: token, shouldSendBootstrapCommand: false,
+                bundledHelperArtifact: { _ in artifact },
+                sendToRemote: { bytes, completion in
+                    if bytes.last == 0x0D {
+                        completion?(.accepted)
+                        bridge.acceptRemoteData(Self.frame(token, "loader_ready"))
+                    } else if bytes == [0x03] {
+                        XCTAssertTrue(sawBlock)
+                        // A delayed ACK from an in-flight upload must not trigger another block.
+                        bridge.acceptRemoteData(Self.frame(token, "loader_ack", String(SessionTunnelUpload.chunkBytes)))
+                        bridge.acceptRemoteData(Self.frame(token, "shell_ready", "1"))
+                    } else {
+                        XCTAssertFalse(sawBlock)
+                        sawBlock = true
+                        if let failure {
+                            completion?(failure)
+                        } else {
+                            bridge.stop()
+                            completion?(.accepted)
+                        }
+                    }
+                },
+                onStatus: { XCTAssertNotEqual($0.phase, .running) },
+                onFinished: { error in
+                    XCTAssertEqual(error, errorKey.map(L10n.string))
+                    finished.fulfill()
+                }
+            )
+            bridge.start()
+            bridge.acceptRemoteData(Self.frame(token, "platform", "Linux|x86_64"))
+            wait(for: [finished], timeout: 2)
+        }
+    }
+
+    private static func frame(_ token: String, _ type: String, _ data: String? = nil) -> [UInt8] {
+        SessionTunnelFrameCodec.encode(.init(token: token, type: type, data: data)) ?? []
     }
 
     func testBridgeForwardsTCPThroughRemoteHelper() throws {
@@ -644,8 +741,9 @@ final class SessionTunnelTests: XCTestCase {
             ),
             token: token,
             shouldSendBootstrapCommand: false,
-            sendToRemote: { bytes in
+            sendToRemote: { bytes, completion in
                 helperInput.fileHandleForWriting.write(Data(bytes))
+                completion?(.accepted)
             },
             onStatus: { status in
                 if status.phase == .running, !didFulfillRunning {
@@ -729,7 +827,7 @@ final class SessionTunnelTests: XCTestCase {
         }
     }
 
-    private static func unusedLoopbackPort() throws -> UInt16 {
+    static func unusedLoopbackPort() throws -> UInt16 {
         let socketDescriptor = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard socketDescriptor >= 0 else {
             throw POSIXError(.EIO)

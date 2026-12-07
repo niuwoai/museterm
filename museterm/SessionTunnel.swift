@@ -223,62 +223,74 @@ enum SessionTunnelFrameCodec {
     }
 }
 
+enum SessionTunnelUpload {
+    // A runtime JSON request wraps these bytes in another layer of Base64.
+    static let chunkBytes = 32 * 1024
+    // VTIME must fit in an unsigned terminal control byte (0...255).
+    static let idleDeciseconds = 200
+    static let responseTimeout: TimeInterval = 15
+    static let startupTimeout: TimeInterval = 180
+}
+
+enum SessionTunnelInputResult {
+    case accepted, rejected, shortWrite
+}
+
 enum SessionTunnelRemoteHelper {
-    static let missingPythonMarker = "__MUSETERM_TUNNEL_PYTHON_MISSING__"
-    private static let payloadChunkCharacterCount = 2_048
+    static let missingPythonMarker = "__MST_NO_PY__"
 
-    static func bootstrapCommand(
-        configuration: SessionTunnelConfiguration,
-        token: String
-    ) -> String {
-        let launcher = loaderSource
+    static func bootstrapCommand(token: String, payloadByteCount: Int) -> String {
+        // Fish treats backslashes in single quotes differently from sh.
+        // Send printable source with a line separator that needs no escaping.
+        let source = loaderSource.replacingOccurrences(of: "\n", with: "#")
+        let launcher = "exec('\(source)'.replace(chr(35),chr(10)))"
         let arguments = [
-            shellQuoted(configuration.targetHost),
-            shellQuoted(String(configuration.targetPort)),
-            shellQuoted(token)
-        ].joined(separator: " ")
-        let missingMarker = shellQuoted(missingPythonMarker)
-        let missingToken = shellQuoted(token)
-        let script = "if command -v python3 >/dev/null 2>&1; then exec python3 -c \(shellQuoted(launcher)) \(arguments); else printf '\\n%s%s\\n' \(missingMarker) \(missingToken); fi"
-        return "/bin/sh -c \(shellQuoted(script))\n"
+            launcher, token, String(payloadByteCount), String(SessionTunnelUpload.chunkBytes),
+            String(SessionTunnelUpload.idleDeciseconds)
+        ].map(shellQuoted).joined(separator: " ")
+        let script = #"command -v python3 >/dev/null&&exec python3 -c "$@";echo \#(missingPythonMarker)"$2""#
+        return "/bin/sh -c \(shellQuoted(script)) sh \(arguments)\n"
     }
 
-    static func bootstrapInputBytes(
-        configuration: SessionTunnelConfiguration,
-        token: String
-    ) -> [UInt8] {
-        var bytes = Array(bootstrapCommand(configuration: configuration, token: token).utf8)
-        if bytes.last == 0x0A {
-            bytes[bytes.count - 1] = 0x0D
-        }
-        return bytes
+    static func bootstrapInputBytes(token: String, payloadByteCount: Int) -> [UInt8] {
+        SessionTunnelBundledHelper.terminalInputBytes(bootstrapCommand(token: token, payloadByteCount: payloadByteCount))
     }
 
-    static func helperPayloadFrames() -> [[UInt8]] {
-        let encodedSource = Data(pythonSource.utf8).base64EncodedString()
-        let chunks = stride(from: 0, to: encodedSource.count, by: payloadChunkCharacterCount).map {
-            offset -> String in
-            let start = encodedSource.index(encodedSource.startIndex, offsetBy: offset)
-            let end = encodedSource.index(
-                start,
-                offsetBy: min(payloadChunkCharacterCount, encodedSource.count - offset)
-            )
-            return String(encodedSource[start..<end])
-        }
-        return [Array("\(chunks.count)\n".utf8)] + chunks.map { Array("\($0)\n".utf8) }
-    }
-
-    static func helperPayload() -> [UInt8] {
-        helperPayloadFrames().flatMap { $0 }
+    static func helperPayload(configuration: SessionTunnelConfiguration) -> [UInt8] {
+        // Carry the host in the upload so even a long hostname cannot truncate
+        // the bootstrap command in the remote shell's canonical PTY mode.
+        let host = Data(configuration.targetHost.utf8).base64EncodedString()
+        let arguments = "import base64,sys\nsys.argv[1:1]=[base64.b64decode('\(host)').decode(),'\(configuration.targetPort)']\n"
+        return SessionTunnelBundledHelper.helperPayload(Data((arguments + pythonSource).utf8))
     }
 
     static func shellQuoted(_ value: String) -> String {
         "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
     }
 
-    // 交互式 PTY 的 canonical input 通常会限制单行长度。先用一条短命令启动
-    // loader 并切到 raw 模式，再分块传入完整助手，避免多跳终端截断超长命令。
-    private static let loaderSource = #"import atexit,base64,json,os,sys,termios,tty;t=sys.argv[3];f=sys.stdin.fileno();s=termios.tcgetattr(f) if os.isatty(f) else None;s and (tty.setraw(f,termios.TCSANOW),atexit.register(termios.tcsetattr,f,termios.TCSANOW,s));print(json.dumps({"v":1,"token":t,"type":"loader_ready"},separators=(",",":")),flush=True);n=int(sys.stdin.buffer.readline());d=b"".join(sys.stdin.buffer.readline().strip() for _ in range(n));exec(base64.b64decode(d),{"MUSETERM_ORIGINAL_TTY":s})"#
+    // Keep the command on one canonical PTY line. The loader enables VINTR
+    // during the transfer and leaves it enabled for the ASCII-only helper.
+    private static let loaderSource = #"""
+import atexit,base64,json as j,os,signal as g,sys,termios as t,tty
+s=t.tcgetattr(0) if os.isatty(0) else None;c=1
+u=sys.argv[1];n,k,w=map(int,sys.argv[2:]);d=b""
+def m(y,x):print(chr(10)+j.dumps(dict(v=1,token=u,type=y,data=str(x)),separators=(",",":")),flush=True)
+@atexit.register
+def end():
+ if s:t.tcsetattr(0,t.TCSAFLUSH,s)
+ m("shell_ready",c)
+g.signal(g.SIGTERM,lambda *_:sys.exit(1))
+try:
+ if s:
+  tty.setraw(0);a=t.tcgetattr(0);a[3]=(a[3]|t.ISIG)&~t.NOFLSH;a[6][t.VINTR]=bytes([3]);a[6][t.VMIN]=0;a[6][t.VTIME]=w;t.tcsetattr(0,0,a)
+ m("loader_ready","")
+ while len(d)<n:
+  r=min(k,n-len(d));b=sys.stdin.buffer.read(r)
+  if len(b)!=r:c=74;sys.exit(1)
+  d+=b;m("loader_ack",len(d))
+ exec(base64.b64decode(d,validate=True),{"MUSETERM_ORIGINAL_TTY":s});c=0
+except (OSError,ValueError,KeyboardInterrupt):sys.exit(1)
+"""#
 
     // 远端助手通过当前 PTY 运行，不落盘。raw 模式关闭 tty echo，JSONL + Base64
     // 让控制字符和任意 TCP 字节都能安全穿过多层交互式 SSH。
@@ -364,10 +376,14 @@ def open_channel(channel):
 
 fd = sys.stdin.fileno()
 saved_tty = globals().get("MUSETERM_ORIGINAL_TTY")
-if saved_tty is None:
-    saved_tty = termios.tcgetattr(fd) if os.isatty(fd) else None
-    if saved_tty is not None:
-        tty.setraw(fd, termios.TCSANOW)
+if saved_tty:
+    active_tty = termios.tcgetattr(fd)
+    active_tty[6][termios.VMIN] = 1
+    active_tty[6][termios.VTIME] = 0
+    termios.tcsetattr(fd, termios.TCSANOW, active_tty)
+elif os.isatty(fd):
+    saved_tty = termios.tcgetattr(fd)
+    tty.setraw(fd, termios.TCSANOW)
 try:
     emit("ready")
     while True:
@@ -408,11 +424,6 @@ finally:
 }
 
 final class SessionTunnelBridge {
-    private enum RemoteHelperMode {
-        case python
-        case staticBinary(SessionTunnelHelperPlatform)
-    }
-
     private final class Client {
         let channel: UInt32
         let connection: NWConnection
@@ -436,7 +447,15 @@ final class SessionTunnelBridge {
     private let configuration: SessionTunnelConfiguration
     private let token: String
     private let queue = DispatchQueue(label: "im.some.museterm.session-tunnel")
-    private let sendToRemote: ([UInt8]) -> Void
+    typealias Send = ([UInt8], ((SessionTunnelInputResult) -> Void)?) -> Void
+
+    private struct UploadBlock {
+        let end: Int
+        var accepted = false
+        var acknowledged = false
+    }
+
+    private let sendToRemote: Send
     private let onStatus: (SessionTunnelStatus) -> Void
     private let onFinished: (String?) -> Void
     private let shouldSendBootstrapCommand: Bool
@@ -448,10 +467,12 @@ final class SessionTunnelBridge {
     private var nextChannel: UInt32 = 1
     private var status: SessionTunnelStatus
     private var didFinish = false
-    private var didSendHelperPayload = false
-    private var didSelectRemoteHelper = false
-    private var remoteHelperMode: RemoteHelperMode?
+    private var didLaunchLoader = false
     private var pendingHelperPayload: [UInt8]?
+    private var uploadedOffset = 0
+    private var uploadBlock: UploadBlock?
+    private var helperReady = false
+    private var responseTimeout: DispatchWorkItem?
 
     init(
         configuration: SessionTunnelConfiguration,
@@ -460,7 +481,7 @@ final class SessionTunnelBridge {
         bundledHelperArtifact: @escaping (SessionTunnelHelperPlatform) -> SessionTunnelBundledHelper.Artifact? = {
             SessionTunnelBundledHelper.artifact(for: $0)
         },
-        sendToRemote: @escaping ([UInt8]) -> Void,
+        sendToRemote: @escaping Send,
         onStatus: @escaping (SessionTunnelStatus) -> Void,
         onFinished: @escaping (String?) -> Void
     ) {
@@ -475,21 +496,95 @@ final class SessionTunnelBridge {
     }
 
     func start() {
-        publish(status)
-        if shouldSendBootstrapCommand {
-            // 隧道会独占当前 PTY。先清掉尚未提交的输入，再探测最深层服务器平台；
-            // 平台响应回来后才选择对应静态助手，无法匹配时退回 Python 兼容路径。
-            sendToRemote([0x03, 0x0D])
-            queue.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-                guard let self, self.status.phase == .starting, !self.didFinish else { return }
-                self.sendToRemote(
-                    SessionTunnelBundledHelper.platformProbeInputBytes(token: self.token)
-                )
+        queue.async { [weak self] in
+            guard let self, !self.didFinish else { return }
+            self.publish(self.status)
+            self.awaitResponse(errorKey: "session_tunnel.error.start_timeout")
+            self.queue.asyncAfter(deadline: .now() + SessionTunnelUpload.startupTimeout) { [weak self] in
+                guard let self, self.isStarting else { return }
+                self.interruptLoader(error: L10n.string("session_tunnel.error.start_timeout"))
+            }
+            if self.shouldSendBootstrapCommand {
+                // Clear unsubmitted shell input before probing the deepest SSH hop.
+                self.sendStartupInput([0x03, 0x0D])
+                self.queue.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                    guard let self, self.isStarting, !self.didLaunchLoader else { return }
+                    self.sendStartupInput(SessionTunnelBundledHelper.platformProbeInputBytes(token: self.token))
+                }
             }
         }
-        queue.asyncAfter(deadline: .now() + 180) { [weak self] in
-            guard let self, self.status.phase == .starting else { return }
-            self.finish(error: L10n.string("session_tunnel.error.start_timeout"))
+    }
+
+    private var isStarting: Bool { !didFinish && status.phase == .starting }
+
+    private func awaitResponse(errorKey: String) {
+        responseTimeout?.cancel()
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self, self.isStarting else { return }
+            self.interruptLoader(error: L10n.string(errorKey))
+        }
+        responseTimeout = timeout
+        queue.asyncAfter(deadline: .now() + SessionTunnelUpload.responseTimeout, execute: timeout)
+    }
+
+    private func sendStartupInput(_ bytes: [UInt8], blockEnd: Int? = nil) {
+        sendToRemote(bytes) { [weak self] result in
+            guard let self else { return }
+            self.queue.async {
+                guard self.isStarting else { return }
+                switch result {
+                case .rejected:
+                    self.interruptLoader(error: L10n.string("session_tunnel.error.input_rejected"))
+                case .shortWrite:
+                    self.interruptLoader(error: L10n.string("session_tunnel.error.upload_incomplete"))
+                case .accepted:
+                    if let blockEnd, self.uploadBlock?.end == blockEnd {
+                        self.uploadBlock?.accepted = true
+                        self.advanceUpload()
+                    }
+                }
+            }
+        }
+    }
+
+    private func sendNextBlock() {
+        guard let payload = pendingHelperPayload, uploadBlock == nil, uploadedOffset < payload.count else { return }
+        let end = min(uploadedOffset + SessionTunnelUpload.chunkBytes, payload.count)
+        uploadBlock = UploadBlock(end: end)
+        awaitResponse(errorKey: "session_tunnel.error.upload_timeout")
+        sendStartupInput(Array(payload[uploadedOffset..<end]), blockEnd: end)
+    }
+
+    private func advanceUpload() {
+        guard let block = uploadBlock, block.accepted, block.acknowledged else { return }
+        uploadedOffset = block.end
+        uploadBlock = nil
+        if uploadedOffset == pendingHelperPayload?.count {
+            pendingHelperPayload = nil
+            awaitResponse(errorKey: "session_tunnel.error.start_timeout")
+            if helperReady { startListener() }
+        } else {
+            sendNextBlock()
+        }
+    }
+
+    private func interruptLoader(error: String?) {
+        guard didLaunchLoader else { finish(error: error); return }
+        pendingHelperPayload = nil
+        uploadBlock = nil
+        responseTimeout?.cancel()
+        listener?.cancel()
+        listener = nil
+        status.phase = .stopping
+        status.errorMessage = error
+        publish(status)
+        // The upload TTY has VINTR enabled. A shutdown frame here would be
+        // mistaken for payload. If the write is rejected, the loader's idle
+        // timeout still restores the TTY before we release it to the user.
+        sendToRemote([0x03], nil)
+        queue.asyncAfter(deadline: .now() + SessionTunnelUpload.responseTimeout) { [weak self] in
+            guard let self, !self.didFinish else { return }
+            self.finish(error: error ?? L10n.string("session_tunnel.error.restore_timeout"))
         }
     }
 
@@ -515,7 +610,11 @@ final class SessionTunnelBridge {
 
     func stop() {
         queue.async { [weak self] in
-            guard let self, !self.didFinish else { return }
+            guard let self, !self.didFinish, self.status.phase != .stopping else { return }
+            if self.isStarting, self.listener == nil {
+                self.interruptLoader(error: nil)
+                return
+            }
             self.status.phase = .stopping
             self.publish(self.status)
             self.listener?.cancel()
@@ -524,7 +623,7 @@ final class SessionTunnelBridge {
             self.send(type: "shutdown")
             self.queue.asyncAfter(deadline: .now() + 3) { [weak self] in
                 guard let self, !self.didFinish else { return }
-                self.finish(error: nil)
+                self.interruptLoader(error: nil)
             }
         }
     }
@@ -540,13 +639,18 @@ final class SessionTunnelBridge {
         case "platform":
             handlePlatformProbe(message)
         case "loader_ready":
-            guard status.phase == .starting, !didSendHelperPayload else { return }
-            guard let pendingHelperPayload else { return }
-            didSendHelperPayload = true
-            sendToRemote(pendingHelperPayload)
+            guard isStarting, uploadedOffset == 0 else { return }
+            sendNextBlock()
+        case "loader_ack":
+            guard isStarting, let data = message.data, let end = Int(data),
+                  uploadBlock?.end == end else { return }
+            uploadBlock?.acknowledged = true
+            advanceUpload()
         case "ready":
-            guard status.phase == .starting else { return }
-            startListener()
+            guard isStarting else { return }
+            if let payload = pendingHelperPayload, uploadBlock?.end != payload.count { return }
+            helperReady = true
+            if pendingHelperPayload == nil { startListener() }
         case "opened":
             publishCurrentStatus()
         case "data":
@@ -558,19 +662,24 @@ final class SessionTunnelBridge {
             guard let channel = message.channel else { return }
             closeClient(channel: channel, notifyRemote: false)
         case "stopped":
-            if case .staticBinary = remoteHelperMode {
-                break
-            }
-            finish(error: nil)
+            // Bootstrapped helpers confirm restoration separately.
+            if !didLaunchLoader { finish(error: nil) }
         case "shell_ready":
-            guard case .staticBinary = remoteHelperMode else { return }
-            if message.data == "0" {
-                finish(error: nil)
+            guard didLaunchLoader else { return }
+            if status.phase == .stopping {
+                finish(error: status.errorMessage)
+            } else if message.data == "74" {
+                finish(error: L10n.string("session_tunnel.error.upload_incomplete"))
             } else {
-                finish(error: L10n.string("session_tunnel.error.remote_helper"))
+                let cleanExit = !isStarting && message.data == "0"
+                finish(error: cleanExit ? nil : L10n.string("session_tunnel.error.remote_helper"))
             }
         case "error":
-            finish(error: message.message ?? L10n.string("session_tunnel.error.remote_helper"))
+            if isStarting {
+                interruptLoader(error: L10n.string("session_tunnel.error.remote_helper"))
+            } else if status.phase == .running {
+                finish(error: message.message ?? L10n.string("session_tunnel.error.remote_helper"))
+            }
         case "pong":
             break
         default:
@@ -579,20 +688,16 @@ final class SessionTunnelBridge {
     }
 
     private func handlePlatformProbe(_ message: SessionTunnelProtocolMessage) {
-        guard status.phase == .starting,
-              !didSelectRemoteHelper,
-              let probeData = message.data else {
-            return
-        }
-        didSelectRemoteHelper = true
+        guard isStarting, !didLaunchLoader, let probeData = message.data else { return }
+        awaitResponse(errorKey: "session_tunnel.error.loader_timeout")
+        didLaunchLoader = true
 
         if let platform = SessionTunnelHelperPlatform.detect(probeData: probeData),
            let artifact = bundledHelperArtifact(platform),
            !artifact.data.isEmpty {
-            remoteHelperMode = .staticBinary(platform)
             let encodedPayload = SessionTunnelBundledHelper.helperPayload(artifact.data)
             pendingHelperPayload = encodedPayload
-            sendToRemote(
+            sendStartupInput(
                 SessionTunnelBundledHelper.loaderInputBytes(
                     configuration: configuration,
                     token: token,
@@ -603,20 +708,17 @@ final class SessionTunnelBridge {
             return
         }
 
-        remoteHelperMode = .python
-        pendingHelperPayload = SessionTunnelRemoteHelper.helperPayload()
-        sendToRemote(
-            SessionTunnelRemoteHelper.bootstrapInputBytes(
-                configuration: configuration,
-                token: token
-            )
-        )
+        let payload = SessionTunnelRemoteHelper.helperPayload(configuration: configuration)
+        pendingHelperPayload = payload
+        sendStartupInput(SessionTunnelRemoteHelper.bootstrapInputBytes(token: token, payloadByteCount: payload.count))
     }
 
     private func startListener() {
+        guard listener == nil else { return }
+        awaitResponse(errorKey: "session_tunnel.error.local_listener_timeout")
         do {
             guard let port = NWEndpoint.Port(rawValue: UInt16(configuration.localPort)) else {
-                finish(error: L10n.string("session_tunnel.error.invalid_local_port"))
+                interruptLoader(error: L10n.string("session_tunnel.error.invalid_local_port"))
                 return
             }
             let parameters = NWParameters.tcp
@@ -636,18 +738,21 @@ final class SessionTunnelBridge {
             self.listener = listener
             listener.start(queue: queue)
         } catch {
-            finish(error: L10n.format("session_tunnel.error.local_listener", error.localizedDescription))
+            interruptLoader(error: L10n.format("session_tunnel.error.local_listener", error.localizedDescription))
         }
     }
 
     private func handleListenerState(_ listenerState: NWListener.State) {
         switch listenerState {
         case .ready:
+            guard isStarting else { return }
+            responseTimeout?.cancel()
             status.phase = .running
             status.startedAt = Date()
             publish(status)
         case .failed(let error):
-            finish(error: L10n.format("session_tunnel.error.local_listener", error.localizedDescription))
+            guard status.phase != .stopping, !didFinish else { return }
+            interruptLoader(error: L10n.format("session_tunnel.error.local_listener", error.localizedDescription))
         case .cancelled:
             break
         default:
@@ -782,7 +887,7 @@ final class SessionTunnelBridge {
             message: message
         )
         guard let bytes = SessionTunnelFrameCodec.encode(frame) else { return }
-        sendToRemote(bytes)
+        sendToRemote(bytes, nil)
     }
 
     private func publishCurrentStatus() {
@@ -801,6 +906,9 @@ final class SessionTunnelBridge {
     private func finish(error: String?) {
         guard !didFinish else { return }
         didFinish = true
+        responseTimeout?.cancel()
+        pendingHelperPayload = nil
+        uploadBlock = nil
         listener?.cancel()
         listener = nil
         cancelAllClients(notifyRemote: false)
