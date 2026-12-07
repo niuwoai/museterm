@@ -12,64 +12,8 @@ private struct LocalShellLaunchDescriptor {
     let shellName: String
 }
 
-struct TerminalHostView: NSViewRepresentable {
-    @ObservedObject var session: TerminalSession
-    @ObservedObject var preferences: TerminalPreferences
-    @Environment(\.terminalKeyboardOverlayActive) private var keyboardOverlayActive
-    let isActive: Bool
-    var focusesInput = true
-
-    /// 自动聚焦条件：窗格可见、持有输入焦点，且没有键盘浮层。浮层（命令面板、
-    /// AI 指令输入条）开着时，终端必须让出第一响应者，否则用户敲进浮层的字符
-    /// 会被 shell 收走。
-    private var shouldAutoFocus: Bool {
-        TerminalInputFocusPolicy.shouldAutoFocus(
-            isActive: isActive,
-            focusesInput: focusesInput,
-            keyboardOverlayActive: keyboardOverlayActive
-        )
-    }
-
-    func makeNSView(context: Context) -> NSView {
-        let controller = session.controller
-        controller.setKeyboardOverlayActive(keyboardOverlayActive)
-        controller.setActive(isActive)
-        DispatchQueue.main.async {
-            controller.ensureProcessStarted()
-            if shouldAutoFocus {
-                controller.focusTerminalAutomatically()
-            }
-        }
-        return controller.container
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        session.controller.setKeyboardOverlayActive(keyboardOverlayActive)
-        session.controller.layoutTerminalViews()
-        session.controller.apply(preferences: preferences)
-        let didBecomeActive = session.controller.setActive(isActive)
-        DispatchQueue.main.async {
-            session.controller.ensureProcessStarted()
-            if shouldAutoFocus {
-                // 控制器在执行时还会再检查一次浮层状态：SwiftUI 的延迟聚焦和命令面板
-                // 的延迟聚焦是两条独立的异步任务，先排队的终端聚焦可能后执行。
-                session.controller.focusTerminalAutomatically()
-            }
-            // 只在切到前台时整屏重绘；打字时 session 频繁发布变更也会走到这里，
-            // 每次都全量重绘会白白吃 CPU。浮层开着时也要照常重绘，不只是聚焦时。
-            if didBecomeActive {
-                session.controller.invalidateDisplay()
-            }
-        }
-    }
-}
-
 final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     private static let minimumStartSize = CGSize(width: 120, height: 80)
-    private static let uploadReadyMarker = "__MUSETERM_ZMODEM_UPLOAD_READY__"
-    private static let uploadMissingMarker = "__MUSETERM_ZMODEM_UPLOAD_MISSING__"
-    private static let downloadReadyMarker = "__MUSETERM_ZMODEM_DOWNLOAD_READY__"
-    private static let downloadMissingMarker = "__MUSETERM_ZMODEM_DOWNLOAD_MISSING__"
     let container = NSView(frame: .zero)
     private let visualEffectView = NSVisualEffectView(frame: .zero)
     private let tintView = NSView(frame: .zero)
@@ -114,6 +58,9 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     /// or torn-down bridge exits later on a background queue; the stale
     /// callback must not clobber the status of a newer transfer.
     private var activeZModemTransferToken: UUID?
+    private var zModemRemoteBoundary: ZModemRemoteBoundary?
+    private var zModemRecovering = false
+    private static let zModemRecoveryTimeout: TimeInterval = 5
     private var activeSessionTunnel: SessionTunnelBridge?
     private var activeSessionTunnelID: UUID?
     private let shellIntegrationParser = TerminalShellIntegrationParser()
@@ -842,16 +789,20 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             return
         }
 
+        guard !zModemRecovering, activeZModemTransfer == nil, pendingZModemProbe == nil else { return }
         cancelActiveZModemTransfer()
+        let command = ZModemRemoteCommand(kind: .upload)
+        zModemRemoteBoundary = ZModemRemoteBoundary(marker: command.doneMarker)
         let probe = PendingZModemProbe(
             kind: .upload,
-            readyMarker: Self.uploadReadyMarker,
-            missingMarker: Self.uploadMissingMarker,
+            readyMarker: command.readyMarker,
+            missingMarker: command.missingMarker,
+            unsupportedMarker: command.unsupportedMarker,
             startLocalTransfer: { [weak self] initialRemoteBytes in
                 self?.startLocalZModemTransfer(
                     kind: .upload,
                     executableURL: toolURL,
-                    arguments: ["-b"] + fileURLs.map(\.path),
+                    arguments: ZModemRemoteCommand.uploadArguments + fileURLs.map(\.path),
                     currentDirectory: nil,
                     initialRemoteBytes: initialRemoteBytes
                 )
@@ -859,7 +810,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         )
         pendingZModemProbe = probe
         session?.updateFileTransferStatus(.checkingRemote(kind: .upload))
-        sendProcessInput(bytes: Array(remoteUploadProbeCommand.utf8))
+        sendProcessInput(bytes: Array(command.command.utf8))
         scheduleZModemProbeTimeout(probeID: probe.id)
     }
 
@@ -894,11 +845,18 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             return
         }
 
+        guard !zModemRecovering, activeZModemTransfer == nil, pendingZModemProbe == nil else {
+            downloadPlan.cleanup()
+            return
+        }
         cancelActiveZModemTransfer()
+        let command = ZModemRemoteCommand(kind: .download, remotePath: cleanedRemotePath)
+        zModemRemoteBoundary = ZModemRemoteBoundary(marker: command.doneMarker)
         let probe = PendingZModemProbe(
             kind: .download,
-            readyMarker: Self.downloadReadyMarker,
-            missingMarker: Self.downloadMissingMarker,
+            readyMarker: command.readyMarker,
+            missingMarker: command.missingMarker,
+            unsupportedMarker: command.unsupportedMarker,
             startLocalTransfer: { [weak self] initialRemoteBytes in
                 self?.startLocalZModemTransfer(
                     kind: .download,
@@ -912,7 +870,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         )
         pendingZModemProbe = probe
         session?.updateFileTransferStatus(.checkingRemote(kind: .download))
-        sendProcessInput(bytes: Array(remoteDownloadProbeCommand(remotePath: cleanedRemotePath).utf8))
+        sendProcessInput(bytes: Array(command.command.utf8))
         scheduleZModemProbeTimeout(probeID: probe.id)
     }
 
@@ -1183,14 +1141,16 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                 }
                 return false
             }
+            if self.zModemRecovering { return false }
             if self.pendingZModemProbe != nil {
-                // 探测阶段远端仍是 shell：按键放行（不记录）；Ctrl+C 在
-                // 打断远端命令的同时结束本地的探测等待。
+                // Ctrl+C aborts the probe and waits for its completion boundary.
                 if data.contains(0x03), let probe = self.pendingZModemProbe {
                     self.pendingZModemProbe = nil
+                    self.recoverRemoteZModem(kind: probe.kind)
                     self.session?.updateFileTransferStatus(
                         .failed(kind: probe.kind, reason: L10n.string("file_transfer.error.cancelled"))
                     )
+                    return false
                 }
                 return true
             }
@@ -1211,7 +1171,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             guard let self else { return nil }
             if self.handleProcessOutputForSessionTunnel(data) { return [] }
             self.observeSSHProcessOutput(data)
-            if self.handleProcessOutputForZModem(data) { return [] }
+            if let replacement = self.filterProcessOutputForZModem(data) { return replacement }
             // The frames stay in the bytes the screen parses. The parser swallows this OSC number
             // and reports it through the observation, which is what fills the column. The shell
             // integration parser keeps at most its own retained limit, so a frame whose marker
@@ -1301,6 +1261,28 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         terminalView.feed(text: "\n\(text)\n")
     }
 
+    private func filterProcessOutputForZModem(_ data: ArraySlice<UInt8>) -> [UInt8]? {
+        if let boundary = zModemRemoteBoundary {
+            // After the remote command completed, all later bytes belong to the
+            // shell even if the local process has not delivered onExit yet.
+            if boundary.finished {
+                guard activeZModemTransfer == nil else { return nil }
+                zModemRemoteBoundary = nil
+                return handleProcessOutputForZModem(data) ? [] : nil
+            }
+            let output = boundary.accept(Array(data))
+            if !zModemRecovering, !output.protocolBytes.isEmpty {
+                _ = handleProcessOutputForZModem(output.protocolBytes[...])
+            }
+            if boundary.finished {
+                zModemRecovering = false
+                return output.shellBytes
+            }
+            return []
+        }
+        return handleProcessOutputForZModem(data) ? [] : nil
+    }
+
     private func handleProcessOutputForZModem(_ data: ArraySlice<UInt8>) -> Bool {
         noteStartupOutputActivity()
         if let activeZModemTransfer {
@@ -1329,6 +1311,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                 pendingZModemProbe.startLocalTransfer(initialRemoteBytes)
             case .missing:
                 reportRemoteToolMissing(kind: pendingZModemProbe.kind)
+            case .unsupported:
+                reportMoshUnsupported(kind: pendingZModemProbe.kind)
             }
         }
         return true
@@ -1369,7 +1353,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             self.startLocalZModemTransfer(
                 kind: .upload,
                 executableURL: toolURL,
-                arguments: ["-b"] + panel.urls.map(\.path),
+                arguments: ZModemRemoteCommand.uploadArguments + panel.urls.map(\.path),
                 currentDirectory: nil,
                 initialRemoteBytes: remoteBytes
             )
@@ -1546,6 +1530,11 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         initialRemoteBytes: [UInt8],
         downloadPlan: ZModemDownloadPlan? = nil
     ) {
+        guard zModemRemoteBoundary?.finished != true else {
+            downloadPlan?.cleanup()
+            reportFileTransferFailure(kind: kind, reason: L10n.string("file_transfer.error.remote_ended"))
+            return
+        }
         do {
             let token = UUID()
             let transfer = try ZModemBridgeProcess(
@@ -1554,8 +1543,11 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                 currentDirectory: currentDirectory,
                 onOutput: { [weak self] output in
                     DispatchQueue.main.async {
-                        guard let self, self.terminalView.backendIsRunning else { return }
-                    self.terminalView.sendBackend(output[...])
+                        guard let self, self.terminalView.backendIsRunning,
+                              self.activeZModemTransferToken == token,
+                              !self.zModemRecovering,
+                              self.zModemRemoteBoundary?.finished != true else { return }
+                        self.terminalView.sendBackend(output[...])
                     }
                 },
                 onProgress: { [weak self] progress in
@@ -1583,6 +1575,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                 transfer.acceptRemoteData(initialRemoteBytes)
             }
         } catch {
+            recoverRemoteZModem(kind: kind)
             reportFileTransferFailure(kind: kind, reason: error.localizedDescription)
         }
     }
@@ -1596,6 +1589,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         activeZModemTransfer = nil
         activeZModemTransferToken = nil
         defer { downloadPlan?.cleanup() }
+        if exitCode != 0 || endReason != .none { recoverRemoteZModem(kind: kind) }
 
         switch endReason {
         case .userCancelled:
@@ -1628,9 +1622,28 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     /// Silently tear down any probe/transfer so a new one can take the PTY
     /// (or the PTY itself died). The stale bridge's late `onExit` is dropped
     /// by the token guard.
+    private func recoverRemoteZModem(kind: TerminalFileTransferKind) {
+        guard zModemRemoteBoundary?.finished != true else { return }
+        pendingZModemProbe = nil
+        automaticZModemUploadDetector.reset()
+        let cancel = ZModemBridgeProcess.remoteCancelSequence + [UInt8(0x03)]
+        terminalView.sendBackend(cancel[...])
+        guard let boundary = zModemRemoteBoundary else { return }
+        zModemRecovering = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.zModemRecoveryTimeout) { [weak self, weak boundary] in
+            guard let self, let boundary, self.zModemRemoteBoundary === boundary,
+                  self.zModemRecovering, !boundary.finished else { return }
+            self.zModemRemoteBoundary = nil
+            self.zModemRecovering = false
+            self.reportFileTransferFailure(kind: kind, reason: L10n.string("file_transfer.error.recovery_timeout"))
+        }
+    }
+
     private func cancelActiveZModemTransfer() {
         pendingZModemProbe = nil
         isAwaitingAutomaticUploadSelection = false
+        zModemRemoteBoundary = nil
+        zModemRecovering = false
         automaticUploadRemoteBytes.removeAll(keepingCapacity: true)
         automaticZModemUploadDetector.reset()
         activeZModemTransferToken = nil
@@ -1647,6 +1660,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         }
         if let probe = pendingZModemProbe {
             pendingZModemProbe = nil
+            recoverRemoteZModem(kind: probe.kind)
             session?.updateFileTransferStatus(
                 .failed(kind: probe.kind, reason: L10n.string("file_transfer.error.cancelled"))
             )
@@ -1667,6 +1681,12 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         terminalView.feed(text: "\n\(reason)\n\(L10n.string("file_transfer.remote_install"))\n")
     }
 
+    private func reportMoshUnsupported(kind: TerminalFileTransferKind) {
+        let reason = L10n.string("file_transfer.error.mosh_unsupported")
+        reportFileTransferFailure(kind: kind, reason: reason)
+        terminalView.feed(text: "\n\(reason)\n")
+    }
+
     private func reportFileTransferFailure(kind: TerminalFileTransferKind, reason: String) {
         session?.updateFileTransferStatus(.failed(kind: kind, reason: reason))
     }
@@ -1676,22 +1696,9 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             guard let self, self.pendingZModemProbe?.id == probeID else { return }
             let kind = self.pendingZModemProbe?.kind ?? .upload
             self.pendingZModemProbe = nil
+            self.recoverRemoteZModem(kind: kind)
             self.reportFileTransferFailure(kind: kind, reason: L10n.string("file_transfer.error.remote_probe_timeout"))
         }
-    }
-
-    private var remoteUploadProbeCommand: String {
-        """
-        if command -v rz >/dev/null 2>&1; then printf '\\n\(Self.uploadReadyMarker)\\n'; rz -E; else printf '\\n\(Self.uploadMissingMarker)\\n'; fi
-        """
-        + "\n"
-    }
-
-    private func remoteDownloadProbeCommand(remotePath: String) -> String {
-        """
-        if command -v sz >/dev/null 2>&1; then printf '\\n\(Self.downloadReadyMarker)\\n'; sz -e -- \(Self.shellQuoted(remotePath)); else printf '\\n\(Self.downloadMissingMarker)\\n'; fi
-        """
-        + "\n"
     }
 
     private static func shellQuoted(_ value: String) -> String {

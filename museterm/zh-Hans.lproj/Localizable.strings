@@ -371,6 +371,9 @@
 "file_transfer.error.remote_tool_missing" = "远端没有找到 %@。";
 "file_transfer.error.local_exit" = "本机 ZMODEM 工具退出码：%d。";
 "file_transfer.error.remote_probe_timeout" = "远端 rz/sz 检查超时，请确认当前 shell 可执行命令。";
+"file_transfer.error.mosh_unsupported" = "mosh 会话不支持 ZMODEM。请改用普通 SSH 连接，或使用 scp/rsync 传输文件。";
+"file_transfer.error.recovery_timeout" = "传输已停止，但尚未收到远端 shell 的恢复确认。请先按 Control-C，再重试。";
+"file_transfer.error.remote_ended" = "远端传输工具在开始传输前已退出。请检查远端文件和目录权限后重试。";
 "file_transfer.error.remote_basename" = "无法从远端路径推断文件名。";
 "file_transfer.error.download_missing" = "下载完成后没有找到接收到的文件。";
 "file_transfer.local_install" = "请先在本机安装 lrzsz：brew install lrzsz";

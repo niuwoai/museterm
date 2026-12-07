@@ -14,8 +14,8 @@ final class ZModemTransferTests: XCTestCase {
             startLocalTransfer: { _ in }
         )
 
-        XCTAssertNil(probe.acceptRemoteProbeData(Array("noise __MARKER_RE".utf8)))
-        let result = probe.acceptRemoteProbeData(Array("ADY__**tail".utf8))
+        XCTAssertNil(probe.acceptRemoteProbeData(Array("noise\r\n__MARKER_RE".utf8)))
+        let result = probe.acceptRemoteProbeData(Array("ADY__\r\n**tail".utf8))
 
         guard case .ready(let initialRemoteBytes) = result else {
             XCTFail("expected .ready, got \(String(describing: result))")
@@ -39,6 +39,24 @@ final class ZModemTransferTests: XCTestCase {
         }
     }
 
+    func testProbeDetectsUnsupportedTransportBeforeStartingTransfer() {
+        var didStartTransfer = false
+        let probe = PendingZModemProbe(
+            kind: .upload,
+            readyMarker: "__MARKER_READY__",
+            missingMarker: "__MARKER_MISSING__",
+            unsupportedMarker: "__MARKER_MOSH__",
+            startLocalTransfer: { _ in didStartTransfer = true }
+        )
+
+        let result = probe.acceptRemoteProbeData(Array("\n__MARKER_MOSH__\n".utf8))
+        guard case .unsupported = result else {
+            XCTFail("expected .unsupported, got \(String(describing: result))")
+            return
+        }
+        XCTAssertFalse(didStartTransfer)
+    }
+
     func testAutomaticUploadDetectorRecognizesBinaryRzHandshakeAcrossChunks() {
         let detector = AutomaticZModemUploadDetector()
 
@@ -52,6 +70,89 @@ final class ZModemTransferTests: XCTestCase {
         let detector = AutomaticZModemUploadDetector()
 
         XCTAssertNil(detector.accept(Array("build **B02000000 completed\n".utf8)))
+    }
+
+    func testCommandEchoNeverCompletesProbeEvenWhenDeliveredOneByteAtATime() {
+        for kind: TerminalFileTransferKind in [.upload, .download] {
+            let command = ZModemRemoteCommand(kind: kind, remotePath: "a'b.bin")
+            XCTAssertFalse(command.command.contains(command.readyMarker))
+            XCTAssertFalse(command.command.contains(command.missingMarker))
+            XCTAssertFalse(command.command.contains(command.doneMarker))
+            let probe = PendingZModemProbe(kind: kind, readyMarker: command.readyMarker,
+                                          missingMarker: command.missingMarker,
+                                          unsupportedMarker: command.unsupportedMarker, startLocalTransfer: { _ in })
+            for byte in command.command.utf8 { XCTAssertNil(probe.acceptRemoteProbeData([byte])) }
+            let handshake: [UInt8] = [0x2A, 0x2A, 0x18, 0x42, 0x30, 0x31]
+            let result = probe.acceptRemoteProbeData(Array("\r\n\(command.readyMarker)\r\n".utf8) + handshake)
+            guard case .ready(let bytes) = result else { return XCTFail("Real result line was not recognized") }
+            XCTAssertEqual(bytes, handshake)
+        }
+    }
+
+    func testProbeRequiresCompleteResultLineAndIgnoresEchoedMissingMarker() {
+        let probe = PendingZModemProbe(kind: .upload, readyMarker: "READY", missingMarker: "MISSING", startLocalTransfer: { _ in })
+        XCTAssertNil(probe.acceptRemoteProbeData(Array("if command; then printf 'READY'; else printf 'MISSING'; fi\r\n".utf8)))
+        XCTAssertNil(probe.acceptRemoteProbeData(Array("READY\r".utf8)))
+        guard case .ready(let bytes) = probe.acceptRemoteProbeData([10, 24, 42]) else {
+            return XCTFail("Missing CRLF completion")
+        }
+        XCTAssertEqual(bytes, [24, 42])
+    }
+
+    func testCompletionBoundaryPreservesPromptInSameChunkAndSplitAtEveryByte() {
+        let marker = "__TEST_DONE_123__"
+        let protocolBytes: [UInt8] = [42, 24, 66, 13]
+        let prompt = Array("user@host$ printf ok\r\nok\r\n".utf8)
+        let transcript = protocolBytes + Array("\n\(marker)\r\n".utf8) + prompt
+        for split in 0...transcript.count {
+            let boundary = ZModemRemoteBoundary(marker: marker)
+            let first = boundary.accept(Array(transcript.prefix(split)))
+            let last = boundary.accept(Array(transcript.dropFirst(split)))
+            XCTAssertEqual(first.protocolBytes + last.protocolBytes, protocolBytes)
+            XCTAssertEqual(first.shellBytes + last.shellBytes, prompt)
+            XCTAssertTrue(boundary.finished)
+        }
+    }
+
+    func testBoundaryDoesNotHideOrdinaryTextOrTreatEchoAsCompletion() {
+        let boundary = ZModemRemoteBoundary(marker: "__DONE__")
+        let echo = Array("printf '__DONE__'; echo next\r".utf8)
+        XCTAssertEqual(boundary.accept(echo).protocolBytes, echo)
+        XCTAssertFalse(boundary.finished)
+        XCTAssertEqual(boundary.accept([]).protocolBytes, [])
+        XCTAssertEqual(boundary.accept(Array("\n__DONE__\nready$ ".utf8)).shellBytes, Array("ready$ ".utf8))
+    }
+
+    func testUploadEscapesControlsAndSeparatesFileArguments() {
+        XCTAssertEqual(ZModemRemoteCommand.uploadArguments, ["-b", "-e", "--"])
+    }
+
+    func testProductionUploadCommandOverOwnedOneAndTwoHopSSHPTYs() throws {
+        guard FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/sz"),
+              FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/rz") else {
+            throw XCTSkip("Local lrzsz is required for the owned SSH transfer integration test")
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("zmodem-ssh-test-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let command = ZModemRemoteCommand(kind: .upload)
+        let spec = directory.appendingPathComponent("command.json")
+        try JSONSerialization.data(withJSONObject: ["command": command.command, "doneMarker": command.doneMarker,
+                                                    "uploadArguments": ZModemRemoteCommand.uploadArguments]).write(to: spec)
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/ruby")
+        process.arguments = [repo.appendingPathComponent("scripts/test/zmodem_ssh_regression.rb").path, directory.path, spec.path]
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        let diagnostics = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, String(decoding: diagnostics, as: UTF8.self))
+        let reportData = try Data(contentsOf: directory.appendingPathComponent("report.json"))
+        let report = try XCTUnwrap(JSONSerialization.jsonObject(with: reportData) as? [String: Any])
+        XCTAssertEqual(report["passed"] as? Bool, true)
     }
 
     // MARK: - ZModemProgressParser
