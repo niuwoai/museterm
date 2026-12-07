@@ -314,6 +314,7 @@ struct TerminalShortcutSection: View {
     @State private var externalDraft: TerminalShortcutExternalDraft?
     @State private var externalDraftEditor: TerminalShortcutExternalEditor?
     @State private var isEditingJSON = false
+    @State private var jsonInitialText = ""
     @State private var deletionCandidate: TerminalShortcut?
     @State private var shortcutMessage = ""
 
@@ -348,7 +349,7 @@ struct TerminalShortcutSection: View {
                 .help(workspace.isRecording ? L10n.string("shortcut.stop_recording") : L10n.string("shortcut.start_recording"))
 
                 Button {
-                    isEditingJSON = true
+                    openJSONEditor()
                 } label: {
                     Image(systemName: "square.and.pencil")
                         .frame(width: 28, height: 26)
@@ -366,6 +367,12 @@ struct TerminalShortcutSection: View {
                 Text(shortcutMessage)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let playbackError = workspace.shortcutPlaybackError {
+                Text(playbackError)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -417,10 +424,10 @@ struct TerminalShortcutSection: View {
         }
         .sheet(isPresented: $isEditingJSON) {
             TerminalShortcutJSONEditorSheet(
-                initialText: workspace.editableShortcutsText(),
+                initialText: jsonInitialText,
                 onCancel: { isEditingJSON = false },
-                onSave: { text in
-                    try workspace.saveEditableShortcutsText(text)
+                onSave: { text, passwordChanges in
+                    try workspace.saveEditableShortcutsText(text, passwordChanges: passwordChanges)
                     isEditingJSON = false
                 }
             )
@@ -463,6 +470,17 @@ struct TerminalShortcutSection: View {
                     Label(L10n.format("shortcut.open_external.with", editor.name), systemImage: editor.systemImage)
                 }
             }
+        }
+    }
+
+    private func openJSONEditor() {
+        do {
+            jsonInitialText = try workspace.editableShortcutsText()
+            shortcutMessage = ""
+            isEditingJSON = true
+        } catch {
+            NSSound.beep()
+            shortcutMessage = error.localizedDescription
         }
     }
 

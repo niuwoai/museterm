@@ -864,35 +864,39 @@ final class TerminalSession: ObservableObject, Identifiable {
         attemptPendingContextAction()
     }
 
-    func playShortcut(_ shortcut: TerminalShortcut) {
+    func playShortcut(_ shortcut: TerminalShortcut, onError: ((Error) -> Void)? = nil) {
         guard aiLease == nil else { return }
         guard case .running = state else { return }
         guard shortcut.isPlayable, !isRecording, !isPlayingShortcut else { return }
         isPlayingShortcut = true
         Task { [weak self] in
             var protectedBytesCache: [String: [UInt8]] = [:]
-            for event in shortcut.events {
-                if event.delayMilliseconds > 0 {
-                    try? await Task.sleep(nanoseconds: UInt64(event.delayMilliseconds) * 1_000_000)
-                }
-
-                let shouldContinue = await MainActor.run {
-                    guard let self else { return false }
-                    if event.requiresEchoOff, self.controller.terminalEchoEnabled {
-                        self.isPlayingShortcut = false
-                        return false
+            do {
+                for event in shortcut.events {
+                    if event.delayMilliseconds > 0 {
+                        try await Task.sleep(for: .milliseconds(event.delayMilliseconds))
                     }
-                    return true
-                }
-                if !shouldContinue { break }
 
-                let bytes = TerminalShortcutEvent.terminalPlaybackBytes(
-                    from: event.resolvedBytes(cache: &protectedBytesCache)
-                )
-                guard !bytes.isEmpty else { continue }
-                await MainActor.run {
-                    self?.controller.sendProcessInput(bytes: bytes)
+                    let shouldContinue = await MainActor.run {
+                        guard let self else { return false }
+                        if event.requiresEchoOff, self.controller.terminalEchoEnabled { return false }
+                        return true
+                    }
+                    if !shouldContinue { throw MuseTermSecretError.storage(.protectedInput) }
+
+                    let resolved = try event.resolvedBytesOrThrow(cache: &protectedBytesCache)
+                    let bytes = event.requiresEchoOff
+                        ? resolved
+                        : TerminalShortcutEvent.terminalPlaybackBytes(from: resolved)
+                    guard !bytes.isEmpty else { throw MuseTermSecretError.storage(.notFound) }
+                    await MainActor.run {
+                        self?.controller.sendProcessInput(bytes: bytes)
+                    }
                 }
+            } catch is CancellationError {
+                // A cancelled playback is an intentional stop.
+            } catch {
+                await MainActor.run { onError?(error) }
             }
             await MainActor.run {
                 self?.isPlayingShortcut = false
@@ -1452,6 +1456,7 @@ final class TerminalWorkspace: ObservableObject {
         }
     }
     @Published private(set) var shortcuts: [TerminalShortcut] = TerminalShortcutStore.load()
+    @Published private(set) var shortcutPlaybackError: String?
     @Published private(set) var quickPathRecords: [TerminalQuickPathRecord] = TerminalQuickPathStore.load()
     @Published private(set) var learnedCommands: [LearnedCommandRecord] = []
     @Published private(set) var sessionTunnelPresets: [SessionTunnelPreset] = SessionTunnelPresetStore.load()
@@ -2030,7 +2035,10 @@ final class TerminalWorkspace: ObservableObject {
 
     func playShortcut(_ shortcut: TerminalShortcut) {
         guard !isRecording else { return }
-        selectedTab?.playShortcut(shortcut)
+        shortcutPlaybackError = nil
+        selectedTab?.playShortcut(shortcut) { [weak self] error in
+            self?.shortcutPlaybackError = error.localizedDescription
+        }
         objectWillChange.send()
     }
 
@@ -2043,13 +2051,14 @@ final class TerminalWorkspace: ObservableObject {
     }
 
     private func updateShortcut(id: UUID, mutate: (inout TerminalShortcut) -> Void) {
-        reloadShortcutsFromDisk()
-        guard let index = shortcuts.firstIndex(where: { $0.id == id }) else { return }
-        var shortcut = shortcuts[index]
-        mutate(&shortcut)
-        shortcut.updatedAt = Date()
-        shortcuts[index] = shortcut.normalized
-        persistShortcuts()
+        do {
+            shortcuts = try TerminalShortcutStore.updateStoredShortcut(id: id) { shortcut in
+                mutate(&shortcut)
+            }
+            notifySecretLibraryChanged()
+        } catch {
+            NSLog("MuseTerm shortcut update failed: %@", error.localizedDescription)
+        }
     }
 
     var discoverableLearnedCommands: [LearnedCommandRecord] {
@@ -2142,22 +2151,25 @@ final class TerminalWorkspace: ObservableObject {
     }
 
     func renameShortcut(id: UUID, title: String) {
-        reloadShortcutsFromDisk()
-        guard let index = shortcuts.firstIndex(where: { $0.id == id }) else { return }
-        var shortcut = shortcuts[index]
-        shortcut.title = title
-        shortcut.updatedAt = Date()
-        shortcuts[index] = shortcut.normalized
-        persistShortcuts()
+        do {
+            shortcuts = try TerminalShortcutStore.updateStoredShortcut(id: id) { shortcut in
+                shortcut.title = title
+            }
+            notifySecretLibraryChanged()
+        } catch {
+            NSLog("MuseTerm shortcut rename failed: %@", error.localizedDescription)
+        }
     }
 
     func deleteShortcut(id: UUID) {
-        reloadShortcutsFromDisk()
-        for shortcut in shortcuts where shortcut.id == id {
-            TerminalShortcutStore.deleteProtectedInputs(for: shortcut)
+        do {
+            shortcuts = try TerminalShortcutStore.mutateStoredShortcuts { recordings in
+                recordings.removeAll { $0.id == id }
+            }
+            notifySecretLibraryChanged()
+        } catch {
+            NSLog("MuseTerm shortcut delete failed: %@", error.localizedDescription)
         }
-        shortcuts.removeAll { $0.id == id }
-        persistShortcuts()
     }
 
     private func reloadShortcutsFromDisk() {
@@ -2177,6 +2189,7 @@ final class TerminalWorkspace: ObservableObject {
             guard shortcut.tags == originalTags else { throw TerminalShortcutExternalDraftError.changedRecording }
             shortcut.tags = TerminalShortcutTag.normalized(tags)
         }
+        notifySecretLibraryChanged()
     }
 
     func applyExternalShortcutEdit(_ draft: TerminalShortcutExternalDraft) throws {
@@ -2186,6 +2199,7 @@ final class TerminalWorkspace: ObservableObject {
         shortcuts = try TerminalShortcutStore.updateStoredShortcut(id: shortcutID) { shortcut in
             try draft.apply(to: &shortcut)
         }
+        notifySecretLibraryChanged()
     }
 
     func shortcutsForExternalEditing() throws -> [TerminalShortcut] {
@@ -2195,20 +2209,42 @@ final class TerminalWorkspace: ObservableObject {
     func applyShortcutLibraryDraft(_ draft: TerminalShortcutExternalDraft) throws {
         let current = try TerminalShortcutStore.storedShortcutsForEditing()
         let edited = try draft.editedLibrary(replacing: current)
-        try TerminalShortcutStore.saveOrThrow(edited)
-        TerminalShortcutStore.deleteProtectedInputs(removedFrom: current, keeping: edited)
-        shortcuts = TerminalShortcutStore.libraryNormalized(edited)
+        shortcuts = try TerminalShortcutStore.replaceStoredShortcuts(edited, expected: current)
+        notifySecretLibraryChanged()
     }
 
-    func editableShortcutsText() -> String {
-        TerminalShortcutStore.editableText(for: shortcuts)
+    func editableShortcutsText() throws -> String {
+        TerminalShortcutStore.editableText(for: try TerminalShortcutStore.storedShortcutsForEditing())
     }
 
-    func saveEditableShortcutsText(_ text: String) throws {
-        let edited = try TerminalShortcutStore.decodeEditableText(text)
-        TerminalShortcutStore.deleteProtectedInputs(removedFrom: shortcuts, keeping: edited)
-        shortcuts = edited
-        TerminalShortcutStore.save(shortcuts)
+    func saveEditableShortcutsText(_ text: String, passwordChanges: [TerminalShortcutJSONStepID: TerminalShortcutJSONPasswordChange] = [:]) throws {
+        let current = try TerminalShortcutStore.storedShortcutsForEditing()
+        var edited = try TerminalShortcutStore.decodeEditableText(text)
+        for (stepID, change) in passwordChanges {
+            guard current.first(where: { $0.id == stepID.recordingID })?.events.contains(where: {
+                $0.id == stepID.eventID && $0.requiresEchoOff
+            }) == true else { throw TerminalShortcutExternalDraftError.changedRecording }
+            guard let recordingIndex = edited.firstIndex(where: { $0.id == stepID.recordingID }),
+                  let eventIndex = edited[recordingIndex].events.firstIndex(where: { $0.id == stepID.eventID && $0.requiresEchoOff }) else {
+                throw TerminalShortcutExternalDraftError.changedRecording
+            }
+            switch change {
+            case .set(let bytes, let appendingReturn):
+                guard !bytes.isEmpty else { throw MuseTermSecretError.invalidValue }
+                edited[recordingIndex].events[eventIndex].protectedBytesReference = nil
+                edited[recordingIndex].events[eventIndex].transientProtectedBytes = Array(bytes) + (appendingReturn ? [0x0D] : [])
+                edited[recordingIndex].events[eventIndex].appendedReturn = false
+            case .bind(let entry, let appendingReturn):
+                edited[recordingIndex].events[eventIndex].protectedBytesReference = entry.reference
+                edited[recordingIndex].events[eventIndex].transientProtectedBytes = []
+                edited[recordingIndex].events[eventIndex].appendedReturn = appendingReturn
+            case .unlink:
+                edited[recordingIndex].events.remove(at: eventIndex)
+                edited[recordingIndex].hasProtectedInput = edited[recordingIndex].events.contains(where: \.requiresEchoOff)
+            }
+        }
+        shortcuts = try TerminalShortcutStore.replaceStoredShortcuts(edited, expected: current)
+        notifySecretLibraryChanged()
     }
 
     private func selectRelativeTab(offset: Int) {
@@ -2493,19 +2529,28 @@ final class TerminalWorkspace: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: workItem)
     }
 
-    func upsertShortcut(_ shortcut: TerminalShortcut) {
-        reloadShortcutsFromDisk()
-        for existingShortcut in shortcuts where existingShortcut.id == shortcut.id {
-            TerminalShortcutStore.deleteProtectedInputs(removedFrom: [existingShortcut], keeping: [shortcut])
-        }
-        shortcuts.removeAll { $0.id == shortcut.id }
-        shortcuts.insert(shortcut.normalized, at: 0)
-        persistShortcuts()
+    private func notifySecretLibraryChanged() {
+        NotificationCenter.default.post(name: .museTermSecretVaultDidChange, object: nil)
     }
 
-    private func persistShortcuts() {
-        shortcuts = Array(shortcuts.map(\.normalized).filter(\.isPlayable).prefix(24))
-        TerminalShortcutStore.save(shortcuts)
+    func upsertShortcut(_ shortcut: TerminalShortcut) {
+        do {
+            let stored = try TerminalShortcutStore.storedShortcutsForEditing()
+            let normalized = shortcut.normalized
+            if stored.contains(where: { $0.id == normalized.id }) {
+                shortcuts = try TerminalShortcutStore.updateStoredShortcut(id: normalized.id) { current in
+                    current = normalized
+                }.prefix(24).map { $0 }
+            } else {
+                try TerminalShortcutStore.saveOrThrow([normalized])
+                shortcuts = try TerminalShortcutStore.storedShortcutsForEditing().prefix(24).map { $0 }
+            }
+            shortcutPlaybackError = nil
+            notifySecretLibraryChanged()
+        } catch {
+            shortcutPlaybackError = error.localizedDescription
+            NSLog("MuseTerm shortcut save failed: %@", error.localizedDescription)
+        }
     }
 
     private func trackQuickPaths(for tab: TerminalSession) {

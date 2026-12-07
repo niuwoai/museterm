@@ -124,6 +124,8 @@ struct TerminalShortcutEvent: Codable, Equatable, Identifiable {
     var requiresEchoOff: Bool
     var protectedBytesReference: String?
     var transientProtectedBytes: [UInt8]
+    /// A step action, separate from the shared secret value.
+    var appendedReturn: Bool
 
     init(
         id: UUID = UUID(),
@@ -131,7 +133,8 @@ struct TerminalShortcutEvent: Codable, Equatable, Identifiable {
         bytes: [UInt8],
         requiresEchoOff: Bool = false,
         protectedBytesReference: String? = nil,
-        transientProtectedBytes: [UInt8] = []
+        transientProtectedBytes: [UInt8] = [],
+        appendedReturn: Bool = false
     ) {
         self.id = id
         self.delayMilliseconds = max(0, delayMilliseconds)
@@ -139,6 +142,7 @@ struct TerminalShortcutEvent: Codable, Equatable, Identifiable {
         self.bytes = requiresEchoOff ? [] : bytes
         self.protectedBytesReference = protectedBytesReference
         self.transientProtectedBytes = requiresEchoOff ? transientProtectedBytes : []
+        self.appendedReturn = appendedReturn
     }
 
     enum CodingKeys: String, CodingKey {
@@ -148,6 +152,7 @@ struct TerminalShortcutEvent: Codable, Equatable, Identifiable {
         case bytes
         case requiresEchoOff
         case protectedBytesReference
+        case appendedReturn
     }
 
     private enum FlexibleBytes: Decodable {
@@ -175,6 +180,21 @@ struct TerminalShortcutEvent: Codable, Equatable, Identifiable {
         }
         requiresEchoOff = try container.decodeIfPresent(Bool.self, forKey: .requiresEchoOff) ?? false
         if requiresEchoOff {
+            // Reject plaintext hidden in a protected event instead of silently
+            // dropping malformed payload data during strict reload/import.
+            if let text = try container.decodeIfPresent(String.self, forKey: .text), !text.isEmpty {
+                throw DecodingError.dataCorruptedError(forKey: .text, in: container, debugDescription: "Protected event contains plaintext")
+            }
+            if let raw = try container.decodeIfPresent(FlexibleBytes.self, forKey: .bytes) {
+                let empty: Bool
+                switch raw {
+                case .string(let text): empty = text.isEmpty
+                case .array(let bytes): empty = bytes.isEmpty
+                }
+                guard empty else {
+                    throw DecodingError.dataCorruptedError(forKey: .bytes, in: container, debugDescription: "Protected event contains plaintext")
+                }
+            }
             bytes = []
         } else if let text = try container.decodeIfPresent(String.self, forKey: .text) {
             bytes = TerminalShortcutTextCodec.bytes(fromEscapedText: text)
@@ -190,6 +210,7 @@ struct TerminalShortcutEvent: Codable, Equatable, Identifiable {
         }
         protectedBytesReference = try container.decodeIfPresent(String.self, forKey: .protectedBytesReference)
         transientProtectedBytes = []
+        appendedReturn = try container.decodeIfPresent(Bool.self, forKey: .appendedReturn) ?? false
     }
 
     func encode(to encoder: Encoder) throws {
@@ -213,6 +234,7 @@ struct TerminalShortcutEvent: Codable, Equatable, Identifiable {
             }
         }
         try container.encodeIfPresent(protectedBytesReference, forKey: .protectedBytesReference)
+        if appendedReturn { try container.encode(true, forKey: .appendedReturn) }
     }
 
     var isPlayable: Bool {
@@ -222,21 +244,26 @@ struct TerminalShortcutEvent: Codable, Equatable, Identifiable {
         return !bytes.isEmpty
     }
 
+    /// Compatibility for existing callers. Native playback must use the throwing
+    /// variant and stop on failure rather than skipping the protected step.
     func resolvedBytes(cache: inout [String: [UInt8]]) -> [UInt8] {
+        (try? resolvedBytesOrThrow(cache: &cache)) ?? []
+    }
+
+    func resolvedBytesOrThrow(cache: inout [String: [UInt8]]) throws -> [UInt8] {
         guard requiresEchoOff else { return bytes }
         if !transientProtectedBytes.isEmpty { return transientProtectedBytes }
-        guard let protectedBytesReference, !protectedBytesReference.isEmpty else { return [] }
-        if let cached = cache[protectedBytesReference] { return cached }
-        if let bytes = TerminalShortcutProtectedVault.load(account: protectedBytesReference) {
-            cache[protectedBytesReference] = bytes
-            return bytes
+        guard let reference = protectedBytesReference, !reference.isEmpty else {
+            throw MuseTermSecretError.storage(.notFound)
         }
-        let encoded = MuseTermKeychain.load(account: protectedBytesReference)
-        guard let data = Data(base64Encoded: encoded) else { return [] }
-        let bytes = Array(data)
-        TerminalShortcutProtectedVault.save(bytes, account: protectedBytesReference)
-        cache[protectedBytesReference] = bytes
-        return bytes
+        let value: [UInt8]
+        if let cached = cache[reference] { value = cached }
+        else {
+            value = try TerminalShortcutStore.recordingBytes(reference: reference)
+            cache[reference] = value
+        }
+        guard !value.isEmpty else { throw MuseTermSecretError.storage(.notFound) }
+        return appendedReturn ? value + [0x0D] : value
     }
 
     static func terminalPlaybackBytes(from bytes: [UInt8]) -> [UInt8] {
@@ -613,45 +640,23 @@ final class TerminalShortcutRecorder {
     }
 }
 
+@MainActor
 enum TerminalShortcutStore {
-    private static let maxShortcuts = 24
-    private static let fileName = "shortcuts.json"
     private static var directoryOverride: URL?
+    private static var legacyDirectoriesOverride: [URL]?
 
-    static var directory: URL {
-        if let directoryOverride { return directoryOverride }
-        return sharedDirectory
+    static var directory: URL { directoryOverride ?? MuseTermLocalSecretStore.defaultDirectory }
+    /// This is now the unified snapshot, not the old array-only shortcuts file.
+    static var fileURL: URL { directory.appendingPathComponent("vault.json") }
+    private static var library: MuseTermUnifiedSecretLibrary {
+        MuseTermUnifiedSecretLibrary(directory: directory, legacyDirectories: legacyDirectoriesOverride ?? (directoryOverride == nil ? nil : []))
     }
-
-    private static var legacyDirectory: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-        return base.appendingPathComponent("MuseTerm", isDirectory: true)
-            .appendingPathComponent("TerminalShortcuts", isDirectory: true)
-    }
-
-    private static var sharedDirectory: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-        return base.appendingPathComponent("WillDeep", isDirectory: true)
-            .appendingPathComponent("terminal-shortcuts", isDirectory: true)
-    }
-
-    static var fileURL: URL {
-        directory.appendingPathComponent(fileName)
-    }
-
-    private static var legacyFileURL: URL {
-        legacyDirectory.appendingPathComponent(fileName)
-    }
-
     private static let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return encoder
     }()
-
     private static let decoder: JSONDecoder = {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -659,319 +664,149 @@ enum TerminalShortcutStore {
     }()
 
     static func load() -> [TerminalShortcut] {
-        if let shortcuts = load(from: fileURL) {
-            return normalized(shortcuts)
-        }
-        guard directoryOverride == nil,
-              let legacyShortcuts = load(from: legacyFileURL),
-              !legacyShortcuts.isEmpty else { return [] }
-        save(legacyShortcuts)
-        return normalized(legacyShortcuts)
+        do { return try storedShortcutsForEditing() }
+        catch { NSLog("MuseTerm shortcut load failed: \(error.localizedDescription)"); return [] }
     }
 
     static func save(_ shortcuts: [TerminalShortcut]) {
-        do {
-            try saveOrThrow(shortcuts)
-        } catch {
-            NSLog("MuseTerm shortcut save failed: \(error.localizedDescription)")
-        }
+        do { try saveOrThrow(shortcuts) }
+        catch { NSLog("MuseTerm shortcut save failed: \(error.localizedDescription)") }
     }
 
+    /// Adds new rows and accepts unchanged rows; edited existing rows without a
+    /// baseline are refused. Updates/removals use mutation or compare-and-swap.
     static func saveOrThrow(_ shortcuts: [TerminalShortcut]) throws {
-        let prepared = normalized(shortcuts).map { prepareForPersistence($0) }
-        try ensureDirectory()
-        let data = try encoder.encode(prepared)
-        try data.write(to: fileURL, options: .atomic)
+        _ = try library.upsertRecordings(shortcuts)
     }
 
     static func storedShortcutsForEditing() throws -> [TerminalShortcut] {
-        do {
-            let data = try Data(contentsOf: fileURL)
-            return normalized(try decoder.decode([TerminalShortcut].self, from: data))
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return []
+        try library.recordings().sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    @discardableResult
+    static func replaceStoredShortcuts(_ shortcuts: [TerminalShortcut], expected: [TerminalShortcut]) throws -> [TerminalShortcut] {
+        try library.replaceRecordings(shortcuts, expected: expected).sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    @discardableResult
+    static func mutateStoredShortcuts(_ mutation: (inout [TerminalShortcut]) throws -> Void) throws -> [TerminalShortcut] {
+        try library.mutateRecordings(mutation).sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    static func updateStoredShortcut(id: UUID, touchUpdatedAt: Bool = true,
+                                     update: (inout TerminalShortcut) throws -> Void) throws -> [TerminalShortcut] {
+        try mutateStoredShortcuts { shortcuts in
+            guard let index = shortcuts.firstIndex(where: { $0.id == id }) else {
+                throw TerminalShortcutExternalDraftError.missingRecording
+            }
+            let original = shortcuts[index]
+            try update(&shortcuts[index])
+            if touchUpdatedAt, shortcuts[index] != original { shortcuts[index].updatedAt = Date() }
         }
     }
 
-    static func updateStoredShortcut(
-        id: UUID,
-        touchUpdatedAt: Bool = true,
-        update: (inout TerminalShortcut) throws -> Void
-    ) throws -> [TerminalShortcut] {
-        let original = try storedShortcutsForEditing()
-        guard let index = original.firstIndex(where: { $0.id == id }) else {
-            throw TerminalShortcutExternalDraftError.missingRecording
-        }
-        var edited = original
-        try update(&edited[index])
-        guard edited[index] != original[index] else { return original }
-        if touchUpdatedAt {
-            edited[index].updatedAt = Date()
-        }
-        try saveOrThrow(edited)
-        deleteProtectedInputs(removedFrom: original, keeping: edited)
-        return normalized(edited)
-    }
+    static func recordingBytes(reference: String) throws -> [UInt8] { try library.recordingBytes(reference: reference) }
+    static func secretMetadata(reference: String) throws -> MuseTermSecretEntry { try library.metadata(reference: reference) }
 
+    /// Pure serialization: transient values are omitted by Event.encode, with
+    /// no vault entry creation, migration, overwrite, or cleanup as a side effect.
     static func editableText(for shortcuts: [TerminalShortcut]) -> String {
-        let prepared = normalized(shortcuts).map { prepareForPersistence($0) }
-        guard let data = try? encoder.encode(prepared) else { return "[]" }
+        guard let data = try? encoder.encode(shortcuts) else { return "[]" }
         return String(data: data, encoding: .utf8) ?? "[]"
     }
 
     static func decodeEditableText(_ text: String) throws -> [TerminalShortcut] {
-        let data = Data(text.utf8)
-        return normalized(try decoder.decode([TerminalShortcut].self, from: data))
+        try decoder.decode([TerminalShortcut].self, from: Data(text.utf8))
     }
 
     static func protectedInputs(fromEditableText text: String) throws -> [TerminalShortcutProtectedInput] {
-        try protectedInputs(in: decodeEditableText(text))
+        protectedInputs(in: try decodeEditableText(text))
     }
 
     static func protectedInputs(in shortcuts: [TerminalShortcut]) -> [TerminalShortcutProtectedInput] {
-        normalized(shortcuts).flatMap { shortcut in
+        shortcuts.flatMap { shortcut in
             shortcut.events.enumerated().compactMap { offset, event in
                 guard event.requiresEchoOff else { return nil }
-                let account = protectedInputAccount(for: event, shortcutID: shortcut.id)
+                let account = event.protectedBytesReference ?? "terminal-shortcut/\(shortcut.id.uuidString)/\(event.id.uuidString)"
                 guard !account.isEmpty else { return nil }
-                return TerminalShortcutProtectedInput(
-                    shortcutID: shortcut.id,
-                    shortcutTitle: shortcut.title,
-                    eventID: event.id,
-                    eventIndex: offset,
-                    account: account
-                )
+                return TerminalShortcutProtectedInput(shortcutID: shortcut.id, shortcutTitle: shortcut.title,
+                                                      eventID: event.id, eventIndex: offset, account: account)
             }
         }
     }
 
     @discardableResult
     static func saveProtectedInput(_ secret: String, account: String, appendingReturn: Bool) -> Bool {
-        guard !account.isEmpty else { return false }
-        guard !secret.isEmpty else {
-            deleteProtectedInput(account: account)
+        do {
+            try library.saveProtectedInput(Data(secret.utf8), account: account, appendingReturn: appendingReturn)
             return true
-        }
-        var bytes = Array(secret.utf8)
-        if appendingReturn {
-            bytes.append(0x0D)
-        }
-        TerminalShortcutProtectedVault.save(bytes, account: account)
-        return true
+        } catch { NSLog("MuseTerm protected input save failed: \(error.localizedDescription)"); return false }
     }
 
     static func protectedInputHasValue(account: String) -> Bool {
-        if TerminalShortcutProtectedVault.load(account: account)?.isEmpty == false {
-            return true
-        }
-        return MuseTermKeychain.load(account: account).isEmpty == false
+        // This is a metadata question and must not decrypt a value for UI use.
+        do { _ = try library.metadata(reference: account); return true }
+        catch { return false }
     }
 
-    static func deleteProtectedInput(account: String) {
-        TerminalShortcutProtectedVault.delete(account: account)
-        MuseTermKeychain.delete(account: account)
+    @discardableResult
+    static func deleteProtectedInput(account: String) -> Bool {
+        do { try library.delete(reference: account); return true }
+        catch { NSLog("MuseTerm protected input deletion refused: \(error.localizedDescription)"); return false }
     }
 
     static func deleteProtectedInputs(removedFrom oldShortcuts: [TerminalShortcut], keeping newShortcuts: [TerminalShortcut]) {
-        let keptAccounts = Set(protectedInputAccounts(in: newShortcuts))
-        for account in protectedInputAccounts(in: oldShortcuts) where !keptAccounts.contains(account) {
-            deleteProtectedInput(account: account)
-        }
+        // Compatibility no-op: removing recordings only unbinds references.
+        // Entries survive the last unbind and require a separate explicit delete.
     }
 
     static func deleteProtectedInputs(for shortcut: TerminalShortcut) {
-        for account in protectedInputAccounts(in: [shortcut]) {
-            deleteProtectedInput(account: account)
-        }
+        // Compatibility no-op; never delete shared values when deleting a recording.
     }
 
     static func libraryNormalized(_ shortcuts: [TerminalShortcut]) -> [TerminalShortcut] {
-        normalized(shortcuts)
-    }
-
-    private static func normalized(_ shortcuts: [TerminalShortcut]) -> [TerminalShortcut] {
-        Array(
-            shortcuts
-                .map(\.normalized)
-                .filter(\.isPlayable)
-                .sorted { $0.updatedAt > $1.updatedAt }
-                .prefix(maxShortcuts)
-        )
-    }
-
-    private static func prepareForPersistence(_ shortcut: TerminalShortcut) -> TerminalShortcut {
-        var copy = shortcut.normalized
-        copy.events = copy.events.map { event in
-            guard event.requiresEchoOff else { return event }
-            var prepared = event
-            let account = event.protectedBytesReference ?? protectedInputAccount(shortcutID: shortcut.id, eventID: event.id)
-            if !event.transientProtectedBytes.isEmpty {
-                TerminalShortcutProtectedVault.save(event.transientProtectedBytes, account: account)
-            }
-            prepared.protectedBytesReference = account
-            prepared.transientProtectedBytes = []
-            prepared.bytes = []
-            return prepared
-        }
-        return copy
-    }
-
-    private static func protectedInputAccounts(in shortcuts: [TerminalShortcut]) -> [String] {
-        shortcuts.flatMap { shortcut in
-            shortcut.events.compactMap { event in
-                guard event.requiresEchoOff else { return nil }
-                return protectedInputAccount(for: event, shortcutID: shortcut.id)
-            }
-        }
-    }
-
-    private static func protectedInputAccount(for event: TerminalShortcutEvent, shortcutID: UUID) -> String {
-        if let account = event.protectedBytesReference?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !account.isEmpty {
-            return account
-        }
-        return protectedInputAccount(shortcutID: shortcutID, eventID: event.id)
-    }
-
-    nonisolated private static func protectedInputAccount(shortcutID: UUID, eventID: UUID) -> String {
-        "terminal-shortcut/\(shortcutID.uuidString)/\(eventID.uuidString)"
-    }
-
-    private static func ensureDirectory() throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    }
-
-    private static func load(from url: URL) -> [TerminalShortcut]? {
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        do {
-            let data = try Data(contentsOf: url)
-            return try decoder.decode([TerminalShortcut].self, from: data)
-        } catch {
-            NSLog("MuseTerm shortcut load failed at \(url.path): \(error.localizedDescription)")
-            return nil
-        }
+        // Presentation normalization does not truncate the persisted library.
+        shortcuts.map(\.normalized).filter(\.isPlayable).sorted { $0.updatedAt > $1.updatedAt }
     }
 
     @discardableResult
     static func _setTestDirectoryOverride(_ directory: URL?) -> URL? {
         let previous = directoryOverride
         directoryOverride = directory
-        TerminalShortcutProtectedVault.resetInMemoryKeyForTests()
+        legacyDirectoriesOverride = nil
+        return previous
+    }
+
+    @discardableResult
+    static func _setTestLegacyDirectoriesOverride(_ directories: [URL]?) -> [URL]? {
+        let previous = legacyDirectoriesOverride
+        legacyDirectoriesOverride = directories
         return previous
     }
 }
 
+@MainActor
 enum TerminalShortcutProtectedVault {
-    private static let keyFileName = "protected-vault.key"
-    private static let dataFileName = "protected-vault.json"
-    private static var cachedKeyData: Data?
-
-    private struct Payload: Codable {
-        var version: Int
-        var entries: [String: String]
-    }
-
-    private static var keyURL: URL {
-        TerminalShortcutStore.directory.appendingPathComponent(keyFileName)
-    }
-
-    private static var dataURL: URL {
-        TerminalShortcutStore.directory.appendingPathComponent(dataFileName)
-    }
-
-    static func save(_ bytes: [UInt8], account: String) {
-        guard !bytes.isEmpty, !account.isEmpty else {
-            delete(account: account)
-            return
-        }
+    // Legacy format is confined to the read-only importer. This compatibility
+    // adapter has no separate key cache, old file writer, or Keychain fallback.
+    @discardableResult
+    static func save(_ bytes: [UInt8], account: String) -> Bool {
         do {
-            var payload = try loadPayload()
-            let sealed = try AES.GCM.seal(Data(bytes), using: key())
-            guard let combined = sealed.combined else { return }
-            payload.entries[account] = combined.base64EncodedString()
-            try savePayload(payload)
-        } catch {
-            NSLog("MuseTerm protected shortcut save failed: \(error.localizedDescription)")
-        }
+            try MuseTermUnifiedSecretLibrary(directory: TerminalShortcutStore.directory)
+                .saveProtectedInput(Data(bytes), account: account, appendingReturn: false)
+            return true
+        } catch { NSLog("MuseTerm protected input save failed: \(error.localizedDescription)"); return false }
     }
 
     static func load(account: String) -> [UInt8]? {
-        guard !account.isEmpty else { return nil }
-        do {
-            let payload = try loadPayload()
-            guard let encoded = payload.entries[account],
-                  let combined = Data(base64Encoded: encoded) else { return nil }
-            let sealed = try AES.GCM.SealedBox(combined: combined)
-            return Array(try AES.GCM.open(sealed, using: key()))
-        } catch {
-            NSLog("MuseTerm protected shortcut load failed: \(error.localizedDescription)")
-            return nil
-        }
+        do { return try TerminalShortcutStore.recordingBytes(reference: account) }
+        catch { NSLog("MuseTerm protected input load failed: \(error.localizedDescription)"); return nil }
     }
 
-    static func delete(account: String) {
-        guard !account.isEmpty else { return }
-        do {
-            var payload = try loadPayload()
-            payload.entries.removeValue(forKey: account)
-            try savePayload(payload)
-        } catch {
-            NSLog("MuseTerm protected shortcut delete failed: \(error.localizedDescription)")
-        }
-    }
+    @discardableResult
+    static func delete(account: String) -> Bool { TerminalShortcutStore.deleteProtectedInput(account: account) }
 
-    private static func key() throws -> SymmetricKey {
-        if let cachedKeyData, cachedKeyData.count == 32 {
-            return SymmetricKey(data: cachedKeyData)
-        }
-        if let existing = try? Data(contentsOf: keyURL), existing.count == 32 {
-            cachedKeyData = existing
-            return SymmetricKey(data: existing)
-        }
-        try ensureDirectory()
-        var generated = Data(count: 32)
-        let status = generated.withUnsafeMutableBytes { buffer in
-            SecRandomCopyBytes(kSecRandomDefault, 32, buffer.baseAddress!)
-        }
-        guard status == errSecSuccess else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        try generated.write(to: keyURL, options: .atomic)
-        try setOwnerOnlyPermissions(at: keyURL, mode: 0o600)
-        cachedKeyData = generated
-        return SymmetricKey(data: generated)
-    }
-
-    private static func loadPayload() throws -> Payload {
-        guard FileManager.default.fileExists(atPath: dataURL.path) else {
-            return Payload(version: 1, entries: [:])
-        }
-        let data = try Data(contentsOf: dataURL)
-        return try JSONDecoder().decode(Payload.self, from: data)
-    }
-
-    private static func savePayload(_ payload: Payload) throws {
-        try ensureDirectory()
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(payload)
-        try data.write(to: dataURL, options: .atomic)
-        try setOwnerOnlyPermissions(at: dataURL, mode: 0o600)
-    }
-
-    private static func ensureDirectory() throws {
-        let directory = TerminalShortcutStore.directory
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try setOwnerOnlyPermissions(at: directory, mode: 0o700)
-    }
-
-    private static func setOwnerOnlyPermissions(at url: URL, mode: Int) throws {
-        try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
-    }
-
-    static func resetInMemoryKeyForTests() {
-        cachedKeyData = nil
-    }
+    static func resetInMemoryKeyForTests() {} // No cached key exists in the unified store.
 }
 
 struct MuseTermKeychainError: LocalizedError, Equatable {

@@ -14,6 +14,8 @@ struct MuseTermSecretsSettings: View {
 
     @State private var entries: [MuseTermSecretEntry] = []
     @State private var didLoad = false
+    @State private var listError: String?
+    @State private var listRevision = 0
     @State private var status: String?
     @State private var statusIsError = false
     @State private var editor: Editor?
@@ -32,13 +34,20 @@ struct MuseTermSecretsSettings: View {
                 Label(L10n.string("settings.tab.secrets"), systemImage: "key.fill")
                     .font(.headline)
                 Spacer()
+                Button { Task { await reload() } } label: {
+                    Label(L10n.string("secrets.retry"), systemImage: "arrow.clockwise")
+                }
+                .disabled(requesting || !didLoad)
                 Button { editor = .create } label: {
                     Label(L10n.string("secrets.add"), systemImage: "plus")
                 }
-                .disabled(requesting)
+                .disabled(requesting || !didLoad || listError != nil)
             }
             Text(L10n.string("secrets.description"))
                 .font(.callout)
+                .foregroundStyle(.secondary)
+            Text(L10n.string("secrets.storage_notice"))
+                .font(.caption)
                 .foregroundStyle(.secondary)
             if requesting || !didLoad {
                 HStack(spacing: spacing) {
@@ -52,7 +61,12 @@ struct MuseTermSecretsSettings: View {
                     .font(.callout)
                     .foregroundStyle(statusIsError ? Color.red : Color.secondary)
             }
-            if didLoad && entries.isEmpty && !statusIsError {
+            if let listError {
+                Text(listError)
+                    .font(.callout)
+                    .foregroundStyle(Color.red)
+            }
+            if didLoad && entries.isEmpty && listError == nil {
                 Text(L10n.string("secrets.empty"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -76,13 +90,14 @@ struct MuseTermSecretsSettings: View {
         .sheet(item: $editor) { choice in
             MuseTermSecretEditor(entry: choice.entry) { name, value, rotate in
                 run {
+                    let saved: MuseTermSecretEntry
                     if let entry = choice.entry {
-                        try await vault.update(entry, name: name, replacement: value, rotate: rotate)
+                        saved = try await vault.update(entry, name: name, replacement: value, rotate: rotate)
                     } else {
-                        _ = try await vault.create(name: name, importedValue: value,
-                                                   reason: L10n.string("secrets.auth.create"))
+                        saved = try await vault.create(name: name, importedValue: value,
+                                                       reason: L10n.string("secrets.auth.create"))
                     }
-                    try await refresh()
+                    record(saved)
                     showStatus("secrets.saved")
                 }
             }
@@ -93,7 +108,8 @@ struct MuseTermSecretsSettings: View {
             Button(L10n.string("action.delete"), role: .destructive) {
                 run {
                     try await vault.delete(entry)
-                    try await refresh()
+                    listRevision += 1
+                    entries.removeAll { $0.id == entry.id }
                     showStatus("secrets.deleted")
                 }
             }
@@ -146,18 +162,40 @@ struct MuseTermSecretsSettings: View {
                     }
                     Button(L10n.string("secrets.edit")) { editor = .edit(entry) }
                     Button(L10n.string("action.delete"), role: .destructive) { deleting = entry }
+                        .disabled(!entry.references.isEmpty)
                 } label: {
                     Image(systemName: "ellipsis.circle")
                         .accessibilityLabel(L10n.string("secrets.actions"))
                 }
                 .fixedSize()
             }
-            .disabled(requesting)
+            .disabled(requesting || listError != nil)
             if let revealed, revealed.id == entry.id {
                 Text(revealed.value)
                     .font(.system(.callout, design: .monospaced))
                     .textSelection(.disabled)
                     .accessibilityLabel(L10n.string("secrets.revealed"))
+            }
+            HStack(spacing: 8) {
+                Text(L10n.string("secrets.source.\(entry.source.rawValue)"))
+                if entry.valueType == .protectedInput {
+                    Text(L10n.string("secrets.type.protected_input"))
+                }
+                if !entry.references.isEmpty {
+                    Text(L10n.format("secrets.references.count", entry.references.count))
+                }
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            if !entry.references.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(entry.references, id: \.recordingID) { reference in
+                        Text(L10n.format("secrets.references.item", reference.title, reference.eventCount))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.leading, 8)
             }
             Text(entry.reference)
                 .font(.system(.caption, design: .monospaced))
@@ -184,14 +222,27 @@ struct MuseTermSecretsSettings: View {
         revealed = nil
     }
 
-    private func refresh() async throws {
-        entries = try await vault.list()
-        didLoad = true
+    private func reload() async {
+        listRevision += 1
+        let revision = listRevision
+        do {
+            let loaded = try await vault.list()
+            guard !Task.isCancelled, revision == listRevision else { return }
+            entries = loaded
+            listError = nil
+            didLoad = true
+        } catch {
+            guard !Task.isCancelled, revision == listRevision else { return }
+            listError = error.localizedDescription
+            didLoad = true
+        }
     }
 
-    private func reload() async {
-        do { try await refresh() }
-        catch { didLoad = true; showError(error) }
+    private func record(_ entry: MuseTermSecretEntry) {
+        listRevision += 1
+        entries.removeAll { $0.id == entry.id }
+        entries.append(entry)
+        entries.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     private func showStatus(_ key: String) {
@@ -224,6 +275,12 @@ private struct MuseTermSecretEditor: View {
             Text(L10n.string(entry == nil ? "secrets.add" : "secrets.edit"))
                 .font(.headline)
             TextField(L10n.string("secrets.name"), text: $name)
+            if let entry, !entry.references.isEmpty, mode != .keep {
+                Text(L10n.format("secrets.edit.references_warning", entry.references.count))
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Picker(L10n.string("secrets.value"), selection: $mode) {
                 ForEach(ValueMode.allCases.filter { entry != nil || $0 != .keep }) { choice in
                     Text(choice.title).tag(choice)
@@ -288,8 +345,4 @@ private enum MuseTermSecretClipboard {
         ownedChangeCount = nil
         clearTask = nil
     }
-}
-
-extension Notification.Name {
-    static let museTermSecretVaultDidChange = Notification.Name("museTermSecretVaultDidChange")
 }
