@@ -1550,6 +1550,15 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                         self.terminalView.sendBackend(output[...])
                     }
                 },
+                onAcknowledgedOutput: { [weak self] output, acknowledge in
+                    DispatchQueue.main.async {
+                        guard let self, self.terminalView.backendIsRunning,
+                              self.activeZModemTransferToken == token,
+                              !self.zModemRecovering else { acknowledge(.rejected); return }
+                        if self.zModemRemoteBoundary?.finished == true { acknowledge(.accepted); return }
+                        self.terminalView.sendBackend(output[...], completion: acknowledge)
+                    }
+                },
                 onProgress: { [weak self] progress in
                     DispatchQueue.main.async {
                         guard let self, self.activeZModemTransferToken == token else { return }
@@ -1596,6 +1605,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             let reason = L10n.string("file_transfer.error.cancelled")
             reportFileTransferFailure(kind: kind, reason: reason)
             terminalView.feed(text: "\n\(reason)\n")
+        case .inputRejected:
+            reportFileTransferFailure(kind: kind, reason: L10n.string("file_transfer.error.input_rejected"))
         case .timedOut:
             let reason = L10n.format("file_transfer.error.stalled", Int(activeTransferIdleTimeout))
             reportFileTransferFailure(kind: kind, reason: reason)
@@ -1627,16 +1638,31 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         pendingZModemProbe = nil
         automaticZModemUploadDetector.reset()
         let cancel = ZModemBridgeProcess.remoteCancelSequence + [UInt8(0x03)]
-        terminalView.sendBackend(cancel[...])
-        guard let boundary = zModemRemoteBoundary else { return }
-        zModemRecovering = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.zModemRecoveryTimeout) { [weak self, weak boundary] in
-            guard let self, let boundary, self.zModemRemoteBoundary === boundary,
-                  self.zModemRecovering, !boundary.finished else { return }
-            self.zModemRemoteBoundary = nil
-            self.zModemRecovering = false
-            self.reportFileTransferFailure(kind: kind, reason: L10n.string("file_transfer.error.recovery_timeout"))
+        let boundary = zModemRemoteBoundary
+        zModemRecovering = boundary != nil
+        terminalView.sendBackend(cancel[...]) { [weak self, weak boundary] result in
+            DispatchQueue.main.async {
+                guard let self, let boundary, self.zModemRemoteBoundary === boundary,
+                      !boundary.finished else { return }
+                guard case .accepted = result else {
+                    self.failZModemRecovery(kind: kind)
+                    return
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.zModemRecoveryTimeout) { [weak self, weak boundary] in
+                    guard let self, let boundary, self.zModemRemoteBoundary === boundary,
+                          self.zModemRecovering, !boundary.finished else { return }
+                    self.failZModemRecovery(kind: kind)
+                }
+            }
         }
+    }
+
+    private func failZModemRecovery(kind: TerminalFileTransferKind) {
+        zModemRemoteBoundary = nil
+        zModemRecovering = false
+        let hint = L10n.string("file_transfer.error.recovery_timeout")
+        let original = session?.fileTransferStatus?.reason
+        reportFileTransferFailure(kind: kind, reason: original.map { $0 + "\n" + hint } ?? hint)
     }
 
     private func cancelActiveZModemTransfer() {

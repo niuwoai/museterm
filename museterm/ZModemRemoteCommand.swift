@@ -8,7 +8,8 @@ struct ZModemRemoteCommand {
     let doneMarker: String
     let command: String
 
-    static let uploadArguments = ["-b", "-e", "--"]
+    static let transmitWindowBytes = 32_768
+    static let uploadArguments = ["-b", "-e", "-w", String(transmitWindowBytes), "--"]
 
     init(kind: TerminalFileTransferKind, remotePath: String? = nil) {
         let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
@@ -22,9 +23,27 @@ struct ZModemRemoteCommand {
         }
         let tool = kind == .upload ? "rz" : "sz"
         let transfer = kind == .upload ? "rz -E" : "sz -e -- \(Self.quote(remotePath ?? ""))"
-        // The subshell gives cancellation a completion boundary without changing
-        // the parent shell's traps. Shells that catch INT still reach the trailer.
-        command = "(if [ -n \"$MOSH_CONNECTION\" ] || [ -n \"$MOSH_SERVER_NETWORKID\" ]; then \(emit("MOSH")); elif command -v \(tool) >/dev/null 2>&1; then \(emit("READY")); \(transfer); else \(emit("MISSING")); fi); \(emit("DONE"))\n"
+        // A dedicated POSIX shell also works when the current prompt is fish.
+        // Its EXIT trap owns DONE; cancellation cannot skip a parent-shell tail.
+        let body = "trap \(Self.quote(emit("DONE"))) EXIT; trap 'exit 130' INT TERM; "
+            + "if [ -n \"$MOSH_CONNECTION\" ] || [ -n \"$MOSH_SERVER_NETWORKID\" ]; then \(emit("MOSH")); "
+            + "elif command -v \(tool) >/dev/null 2>&1; then \(emit("READY")); \(transfer); "
+            + "else \(emit("MISSING")); fi"
+        command = "sh -c \(Self.interactiveArgument(body))\n"
+    }
+
+    // POSIX single-quote splicing preserves backslashes in bash/zsh but fish
+    // interprets some of those sequences. Escape metacharacters as an unquoted
+    // word instead, so all three shells pass the identical program to sh.
+    private static func interactiveArgument(_ value: String) -> String {
+        value.unicodeScalars.map { scalar in
+            let character = String(scalar)
+            if CharacterSet.alphanumerics.contains(scalar) || "_./-".unicodeScalars.contains(scalar) {
+                return character
+            }
+            if scalar.value == 10 || scalar.value == 13 || scalar.value == 9 { return "'" + character + "'" }
+            return "\\" + character
+        }.joined()
     }
 
     private static func quote(_ value: String) -> String {

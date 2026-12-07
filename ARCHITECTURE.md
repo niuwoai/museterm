@@ -1,12 +1,12 @@
 # MuseTerm 架构
 
-> 当前版本：v1.270.0-rc5
+> 当前版本：v1.270.0-rc6
 
 MuseTerm 是 macOS SwiftUI/AppKit 应用。SwiftTerm 负责终端渲染；独立 Runtime 可以持有 PTY、会话和回放，让关闭界面不必终止终端进程。Runtime 的升级与兼容边界见 [运行时升级](docs/UPGRADING_QTERM_RUNTIME.md) 和 [事件与等待契约](docs/RUNTIME_EVENTS_WAIT.md)。产品功能及 CLI 分发见 [产品概览](PRODUCT_OVERVIEW.md)。
 
 ## 文件传输
 
-主 App 在当前终端连接上桥接本机和远端的 rz/sz。上传使用 `sz -b -e --` 转义控制字节，避免交互式 SSH 转义解释载荷。每次手动传输生成独立 READY/MISSING/MOSH/DONE 标记；命令以分段 printf 输出它们，探针只匹配完整结果行。失败恢复发送取消序列并等候 DONE，随后立即释放同批到达的 shell 输出；恢复等待有上限且会明确报告未获确认。旧传输令牌不能继续写入新传输。原生表示层与控制器分文件存放，以保持单文件不超过 3000 行。
+主 App 在当前终端连接上桥接本机和远端的 rz/sz。上传使用 `sz -b -e -w 32768 --`，转义控制字节并限制未被接收端确认的字节窗口。单个后台 stdout 读取器按最多 16 KiB 分块读取；每块等待 `sendBackend` 回调确认后才继续读取，让本机管道产生背压。拒绝或确认超时立即停止本机发送器，不静默跳过分块。该分块上限也给 JSON Base64 编码最坏膨胀保留空间。每次手动传输生成独立 READY/MISSING/MOSH/DONE 标记；独立 `sh -c` 子进程以分段 printf 输出它们并在 EXIT 时输出 DONE，避免当前 shell 语法差异。失败恢复等待取消发送确认后再计时，DONE 后立即释放同批 shell 输出；恢复未获确认时保留原始错误并追加提示。旧传输令牌不能继续写入新传输。原生表示层与控制器分文件存放，以保持单文件不超过 3000 行。
 
 ## 模型工具与密钥管理
 

@@ -370,6 +370,7 @@
 "file_transfer.error.local_tool_missing" = "Local %@ was not found.";
 "file_transfer.error.remote_tool_missing" = "Remote %@ was not found.";
 "file_transfer.error.local_exit" = "Local ZMODEM tool exited with code %d.";
+"file_transfer.error.input_rejected" = "The terminal could not accept the transfer data. The transfer was stopped to prevent an incomplete upload. Reconnect the terminal and try again.";
 "file_transfer.error.remote_probe_timeout" = "Remote rz/sz check timed out. Confirm that the current shell can run commands.";
 "file_transfer.error.mosh_unsupported" = "ZMODEM cannot run over mosh. Reconnect with a plain SSH session, or transfer files with scp/rsync.";
 "file_transfer.error.recovery_timeout" = "The transfer stopped, but the remote shell did not confirm recovery. Press Control-C before retrying.";
