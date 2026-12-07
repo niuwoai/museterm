@@ -154,15 +154,14 @@ final class MuseTermSecretVault {
                 requestProof: MuseTermSecretRequestProof? = nil,
                 stillAllowed: () -> Bool = { true }) async throws -> MuseTermSecretEntry {
         let entry = MuseTermSecretEntry(id: UUID(), name: try MuseTermSecretFormat.name(name))
-        try await authorize(reason: reason) { authorization in
+        let saved = try await authorize(reason: reason) { authorization in
             guard stillAllowed() else { throw MuseTermSecretError.denied }
-            try await store.add(entry, value: MuseTermSecretFormat.value(importedValue),
-                                authorization: authorization, requestProof: requestProof)
+            return try await store.add(entry, value: MuseTermSecretFormat.value(importedValue),
+                                       authorization: authorization, requestProof: requestProof)
         }
         publishChange()
-        // The committed entry is already known; a later lock or read failure
-        // must not turn a successful create into a reported failure.
-        return entry
+        // Return metadata from the write transaction, without a second read.
+        return saved
     }
 
     func read(_ entry: MuseTermSecretEntry, reason: String) async throws -> String {
@@ -172,16 +171,12 @@ final class MuseTermSecretVault {
     func update(_ entry: MuseTermSecretEntry, name: String, replacement: String? = nil,
                 rotate: Bool = false) async throws -> MuseTermSecretEntry {
         let updated = MuseTermSecretEntry(id: entry.id, name: try MuseTermSecretFormat.name(name))
-        try await authorize(reason: L10n.format("secrets.auth.update", entry.name)) { authorization in
+        let saved = try await authorize(reason: L10n.format("secrets.auth.update", entry.name)) { authorization in
             let value = try rotate || replacement != nil ? MuseTermSecretFormat.value(replacement) : nil
-            try await store.update(updated, replacement: value, authorization: authorization)
+            return try await store.update(updated, replacement: value, authorization: authorization)
         }
         publishChange()
-        // Preserve the metadata the caller already has instead of re-reading
-        // the library after the commit.
-        return MuseTermSecretEntry(id: updated.id, name: updated.name,
-                                   source: entry.source, valueType: entry.valueType,
-                                   references: entry.references)
+        return saved
     }
 
     func delete(_ entry: MuseTermSecretEntry) async throws {

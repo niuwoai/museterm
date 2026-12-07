@@ -1457,6 +1457,8 @@ final class TerminalWorkspace: ObservableObject {
     }
     @Published private(set) var shortcuts: [TerminalShortcut] = TerminalShortcutStore.load()
     @Published private(set) var shortcutPlaybackError: String?
+    // Memory-only drafts never enter automation snapshots before a successful save.
+    @Published private(set) var unsavedShortcuts: [TerminalShortcut] = []
     @Published private(set) var quickPathRecords: [TerminalQuickPathRecord] = TerminalQuickPathStore.load()
     @Published private(set) var learnedCommands: [LearnedCommandRecord] = []
     @Published private(set) var sessionTunnelPresets: [SessionTunnelPreset] = SessionTunnelPresetStore.load()
@@ -2028,14 +2030,24 @@ final class TerminalWorkspace: ObservableObject {
             objectWillChange.send()
             return
         }
-        if !upsertShortcut(shortcut) {
-            // Keep the just-recorded steps visible for this session instead of
-            // silently discarding them when the vault cannot be written.
-            shortcuts.insert(shortcut, at: 0)
-            shortcutPlaybackError = L10n.format("shortcut.save.failed.retained", shortcutPlaybackError ?? "")
-        }
-        TerminalPluginRecording.notify(shortcut)
+        saveRecordedShortcut(shortcut)
         objectWillChange.send()
+    }
+
+    func saveRecordedShortcut(_ shortcut: TerminalShortcut) {
+        if upsertShortcut(shortcut) {
+            unsavedShortcuts.removeAll { $0.id == shortcut.id }
+            TerminalPluginRecording.notify(shortcut)
+        } else {
+            unsavedShortcuts.removeAll { $0.id == shortcut.id }
+            unsavedShortcuts.append(shortcut)
+        }
+    }
+
+    func retryUnsavedShortcuts() {
+        // Iterate over a snapshot: failed drafts remain intact while successful
+        // drafts are retired individually. A later successful save cannot erase them.
+        for shortcut in unsavedShortcuts { saveRecordedShortcut(shortcut) }
     }
 
     func playShortcut(_ shortcut: TerminalShortcut) {
@@ -2541,15 +2553,15 @@ final class TerminalWorkspace: ObservableObject {
     @discardableResult
     func upsertShortcut(_ shortcut: TerminalShortcut) -> Bool {
         do {
-            let stored = try TerminalShortcutStore.storedShortcutsForEditing()
             let normalized = shortcut.normalized
-            if stored.contains(where: { $0.id == normalized.id }) {
-                shortcuts = try TerminalShortcutStore.updateStoredShortcut(id: normalized.id) { current in
-                    current = normalized
-                }.prefix(24).map { $0 }
-            } else {
-                try TerminalShortcutStore.saveOrThrow([normalized])
-                shortcuts = try TerminalShortcutStore.storedShortcutsForEditing().prefix(24).map { $0 }
+            // Return the committed snapshot from the same transaction. A second
+            // read could fail after persistence and incorrectly report failure.
+            shortcuts = try TerminalShortcutStore.mutateStoredShortcuts { current in
+                if let index = current.firstIndex(where: { $0.id == normalized.id }) {
+                    current[index] = normalized
+                } else {
+                    current.append(normalized)
+                }
             }
             shortcutPlaybackError = nil
             notifySecretLibraryChanged()
