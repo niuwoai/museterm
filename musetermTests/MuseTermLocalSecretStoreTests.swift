@@ -51,6 +51,28 @@ final class MuseTermLocalSecretStoreTests: XCTestCase {
         await expect(.notFound) { _ = try await reopened.read(entry.id, authorization: self.grant()) }
     }
 
+    func testCommitReturnsAuthoritativeMetadataWithoutASecondRead() async throws {
+        let fixture = try makeFixture()
+        let original = MuseTermSecretEntry(id: UUID(), name: "Original", source: .recording)
+        let created = try await fixture.store.add(original, value: Data([0xFF, 0x00]), authorization: grant(), requestProof: nil)
+        XCTAssertEqual(created.source, .recording)
+        XCTAssertEqual(created.valueType, .protectedInput)
+        let stale = MuseTermSecretEntry(id: original.id, name: "Renamed")
+        let updated = try await fixture.store.update(stale, replacement: value, authorization: grant())
+        XCTAssertEqual(updated.name, "Renamed")
+        XCTAssertEqual(updated.source, .recording)
+        XCTAssertEqual(updated.valueType, .text)
+        // Metadata already returned by the commit remains usable while an
+        // independent writer makes a new list request unavailable.
+        let fd = Darwin.open(fixture.directory.appendingPathComponent(".vault.lock").path, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { return XCTFail("Could not open fixture lock") }
+        defer { Darwin.close(fd) }
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        await expect(.inUse) { _ = try await fixture.store.list() }
+        XCTAssertEqual(updated.id, created.id)
+        XCTAssertEqual(flock(fd, LOCK_UN), 0)
+    }
+
     func testRecordingCipherRemainsCompatibleWithExistingSealedBoxes() throws {
         let key = SymmetricKey(size: .bits256)
         let oldCiphertext = try XCTUnwrap(AES.GCM.seal(value, using: key).combined)

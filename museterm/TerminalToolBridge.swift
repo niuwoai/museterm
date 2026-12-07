@@ -1537,7 +1537,9 @@ final class TerminalToolBridge {
             return rejected(error)
         }
 
-        workspace.upsertShortcut(shortcut)
+        guard workspace.upsertShortcut(shortcut) else {
+            return rejected(MuseTermSecretError.storage(.unavailable))
+        }
         let saved = workspace.shortcuts.first { $0.id == shortcut.id } ?? shortcut
         return TerminalToolResponse(
             id: request.id,

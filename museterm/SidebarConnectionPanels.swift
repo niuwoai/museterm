@@ -376,6 +376,21 @@ struct TerminalShortcutSection: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            if !workspace.unsavedShortcuts.isEmpty {
+                Text(L10n.format("shortcut.save.failed.retained", workspace.unsavedShortcuts.count))
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(L10n.string("shortcut.save.retry")) {
+                    workspace.retryUnsavedShortcuts()
+                }
+                ForEach(workspace.unsavedShortcuts) { draft in
+                    Text(draft.title)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             if workspace.shortcuts.isEmpty {
                 Text(L10n.string("shortcut.empty"))
                     .font(.caption2)

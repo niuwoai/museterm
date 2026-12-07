@@ -266,6 +266,8 @@
 "shortcut.open_external.opened" = "已用 %@ 打开录制 JSON。";
 "shortcut.open_external.failed" = "无法用 %@ 打开录制 JSON。";
 "shortcut.empty" = "在这里录制终端输入，然后可在当前标签回放。";
+"shortcut.save.failed.retained" = "%d 条录制尚未保存，步骤暂留在此窗口，退出后会丢失。请在退出 MuseTerm 前重试保存。";
+"shortcut.save.retry" = "重试保存录制";
 "shortcut.default_title" = "终端捷径";
 "shortcut.generated_title" = "终端捷径 %@";
 "shortcut.play" = "回放";
