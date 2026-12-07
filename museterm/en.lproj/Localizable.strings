@@ -266,6 +266,8 @@
 "shortcut.open_external.opened" = "Opened recordings JSON with %@.";
 "shortcut.open_external.failed" = "Could not open recordings JSON with %@.";
 "shortcut.empty" = "Record terminal input here, then replay it on the active tab.";
+"shortcut.save.failed.retained" = "%d recording(s) have not been saved. Their steps are kept in this window until you quit. Retry saving before closing MuseTerm.";
+"shortcut.save.retry" = "Retry saving recordings";
 "shortcut.default_title" = "Terminal Shortcut";
 "shortcut.generated_title" = "Terminal Shortcut %@";
 "shortcut.play" = "Replay";

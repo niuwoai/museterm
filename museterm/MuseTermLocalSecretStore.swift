@@ -29,12 +29,13 @@ actor MuseTermLocalSecretStore {
         return try await MainActor.run { try MuseTermUnifiedSecretLibrary(directory: directory, legacyDirectories: legacy).list() }
     }
 
+    @discardableResult
     func add(_ entry: MuseTermSecretEntry, value: Data, authorization: MuseTermSecretAuthorization,
-             requestProof: MuseTermSecretRequestProof?) async throws {
+             requestProof: MuseTermSecretRequestProof?) async throws -> MuseTermSecretEntry {
         try authorization.consume()
         try requestProof?.check()
         let directory = directory, legacy = legacyDirectories
-        try await MainActor.run {
+        return try await MainActor.run {
             try MuseTermUnifiedSecretLibrary(directory: directory, legacyDirectories: legacy)
                 .add(entry, value: value) {
                     try authorization.checkDeadline()
@@ -53,10 +54,11 @@ actor MuseTermLocalSecretStore {
         }
     }
 
-    func update(_ entry: MuseTermSecretEntry, replacement: Data?, authorization: MuseTermSecretAuthorization) async throws {
+    @discardableResult
+    func update(_ entry: MuseTermSecretEntry, replacement: Data?, authorization: MuseTermSecretAuthorization) async throws -> MuseTermSecretEntry {
         try authorization.consume()
         let directory = directory, legacy = legacyDirectories
-        try await MainActor.run {
+        return try await MainActor.run {
             try MuseTermUnifiedSecretLibrary(directory: directory, legacyDirectories: legacy)
                 .update(entry, replacement: replacement) { try authorization.checkDeadline() }
         }

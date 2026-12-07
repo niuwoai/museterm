@@ -340,21 +340,129 @@ final class MuseTermUnifiedSecretLibraryTests: XCTestCase {
         expect(.protectedInput) { _ = try fixture.importing.readText(entry.id) }
     }
 
-    func testLegacyMissingValuesAndKeysFailWithoutCreatingDestinationOrChangingSource() async throws {
+    func testLegacyMissingValuesStayUnresolvedWithoutHidingRecordings() async throws {
         let fixture = try makeFixture()
-        let account = "legacy/missing"
-        try writeLegacy(fixture, recordings: [shortcut(title: "Missing", events: [legacyBound(account)])], values: [:])
-        let old = try Data(contentsOf: fixture.source.appendingPathComponent("shortcuts.json"))
-        expect(.legacyImportFailed) { _ = try fixture.importing.list() }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.directory.path))
-        try writeLegacy(fixture, recordings: [shortcut(title: "Missing", events: [legacyBound(account)])], values: [account: Data("synthetic".utf8)])
-        try FileManager.default.moveItem(at: fixture.source.appendingPathComponent("protected-vault.key"),
-                                        to: fixture.root.appendingPathComponent("withheld-key"))
-        expect(.legacyImportFailed) { _ = try fixture.importing.list() }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.directory.path))
-        // The second fixture generation only changed IDs; no importer writes to source.
-        XCTAssertNotEqual(try Data(contentsOf: fixture.source.appendingPathComponent("shortcuts.json")), old)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.source.appendingPathComponent("protected-vault.key").path))
+        let missing = "legacy/missing"
+        let present = "legacy/present"
+        try writeLegacy(fixture,
+                        recordings: [shortcut(title: "Missing", events: [legacyBound(missing)]),
+                                     shortcut(title: "Present", events: [legacyBound(present)])],
+                        values: [present: Data("synthetic".utf8)])
+        let sourceBefore = try Data(contentsOf: fixture.source.appendingPathComponent("shortcuts.json"))
+        let imported = try fixture.importing.recordings()
+        XCTAssertEqual(imported.count, 2)
+        let missingReference = try XCTUnwrap(imported.first { $0.title == "Missing" }?.events.first?.protectedBytesReference)
+        XCTAssertEqual(missingReference, missing)
+        let presentReference = try XCTUnwrap(imported.first { $0.title == "Present" }?.events.first?.protectedBytesReference)
+        XCTAssertTrue(presentReference.hasPrefix("muse-secret-ref:"))
+        XCTAssertEqual(try fixture.importing.recordingBytes(reference: presentReference), Array("synthetic".utf8))
+        expect(.notFound) { _ = try fixture.importing.recordingBytes(reference: missing) }
+        // A missing value must not block saving unrelated recordings.
+        try fixture.importing.mutateRecordings { $0.append(shortcut(title: "New", events: [plain()])) }
+        XCTAssertEqual(try fixture.importing.recordings().count, 3)
+        // Repair the unresolved step by binding a known entry; the rest of the
+        // library remains intact and the replacement gains a real reference.
+        let replacement = MuseTermSecretEntry(id: UUID(), name: "Replacement")
+        try fixture.importing.add(replacement, value: Data("synthetic-fixed".utf8))
+        try fixture.importing.mutateRecordings { rows in
+            let index = try XCTUnwrap(rows.firstIndex { $0.title == "Missing" })
+            rows[index].events[0].protectedBytesReference = replacement.reference
+        }
+        expect(.referenced) { try fixture.importing.delete(replacement.id) }
+        XCTAssertEqual(try fixture.importing.recordingBytes(reference: replacement.reference), Array("synthetic-fixed".utf8))
+        XCTAssertEqual(try Data(contentsOf: fixture.source.appendingPathComponent("shortcuts.json")), sourceBefore)
+
+        // A missing or unreadable legacy key file also leaves steps unresolved
+        // instead of failing the whole import.
+        let keyless = try makeFixture()
+        try writeLegacy(keyless, recordings: [shortcut(title: "Missing key", events: [legacyBound(missing)])],
+                        values: [missing: Data("synthetic".utf8)])
+        try FileManager.default.moveItem(at: keyless.source.appendingPathComponent("protected-vault.key"),
+                                        to: keyless.root.appendingPathComponent("withheld-key"))
+        let keylessRecording = try XCTUnwrap(keyless.importing.recordings().first)
+        XCTAssertEqual(try XCTUnwrap(keylessRecording.events.first?.protectedBytesReference), missing)
+        XCTAssertTrue(try keyless.importing.list().isEmpty)
+    }
+
+    func testRepairingMissingLegacyAliasImmediatelyProtectsAllReferences() async throws {
+        let fixture = try makeFixture()
+        let account = "legacy/missing-repaired"
+        try writeLegacy(fixture, recordings: [shortcut(title: "Needs repair", events: [legacyBound(account), legacyBound(account)])], values: [:])
+        XCTAssertEqual(try fixture.importing.recordings().count, 1)
+        try fixture.importing.saveProtectedInput(Data("synthetic-repaired".utf8), account: account, appendingReturn: true)
+        let entry = try XCTUnwrap(fixture.importing.list().first)
+        XCTAssertEqual(entry.references.count, 1)
+        XCTAssertEqual(entry.references.first?.eventCount, 2)
+        let events = try XCTUnwrap(fixture.importing.recordings().first).events
+        XCTAssertTrue(events.allSatisfy { $0.protectedBytesReference == entry.reference && $0.appendedReturn })
+        expect(.referenced) { try fixture.importing.delete(reference: account) }
+        expect(.referenced) { try fixture.importing.delete(entry.id) }
+        XCTAssertEqual(try fixture.importing.recordingBytes(reference: account), Array("synthetic-repaired".utf8))
+    }
+
+    func testMissingLegacyAliasThatLooksCanonicalDoesNotBlockImport() async throws {
+        let fixture = try makeFixture()
+        let account = MuseTermSecretEntry(id: UUID(), name: "Missing").reference
+        try writeLegacy(fixture, recordings: [shortcut(title: "Unresolved", events: [legacyBound(account)])], values: [:])
+        let imported = try XCTUnwrap(fixture.importing.recordings().first)
+        let reference = try XCTUnwrap(imported.events.first?.protectedBytesReference)
+        XCTAssertFalse(reference.hasPrefix("muse-secret-ref:"))
+        expect(.notFound) { _ = try fixture.importing.recordingBytes(reference: reference) }
+        try fixture.importing.mutateRecordings { $0.append(shortcut(title: "New", events: [plain()])) }
+        XCTAssertEqual(try fixture.importing.recordings().count, 2)
+    }
+
+    func testWrappedMissingAliasCannotCollideWithAnotherLegacyAccount() async throws {
+        let fixture = try makeFixture()
+        let missing = MuseTermSecretEntry(id: UUID(), name: "Missing").reference
+        let real = "legacy-unresolved:\(missing)"
+        try writeLegacy(fixture, recordings: [shortcut(title: "Missing", events: [legacyBound(missing), legacyBound(missing)]),
+                                              shortcut(title: "Real", events: [legacyBound(real)])],
+                        values: [real: Data("synthetic-real".utf8)])
+        let recordings = try fixture.importing.recordings()
+        XCTAssertEqual(recordings.count, 2)
+        let events = try XCTUnwrap(recordings.first { $0.title == "Missing" }).events
+        let unresolved = try XCTUnwrap(events.first?.protectedBytesReference)
+        XCTAssertNotEqual(unresolved, real)
+        XCTAssertEqual(events.last?.protectedBytesReference, unresolved)
+        expect(.notFound) { _ = try fixture.importing.recordingBytes(reference: unresolved) }
+        let reference = try XCTUnwrap(recordings.first { $0.title == "Real" }?.events.first?.protectedBytesReference)
+        XCTAssertEqual(try fixture.importing.recordingBytes(reference: reference), Array("synthetic-real".utf8))
+    }
+
+    func testOnlyImportedMissingAliasesAreAllowedAndRemovedMarkersCannotBeReused() async throws {
+        let fixture = try makeFixture()
+        let missing = "legacy/explicitly-missing"
+        expect(.notFound) {
+            try fixture.library.mutateRecordings { $0.append(shortcut(title: "Invalid", events: [legacyBound(missing)])) }
+        }
+        try writeLegacy(fixture, recordings: [shortcut(title: "Imported", events: [legacyBound(missing)])], values: [:])
+        XCTAssertEqual(try fixture.importing.recordings().count, 1)
+        // Changing a recorded unresolved alias does not grant a new exception.
+        expect(.notFound) {
+            try fixture.importing.mutateRecordings { $0[0].events[0].protectedBytesReference = "legacy/typo" }
+        }
+        XCTAssertEqual(try fixture.importing.recordings().first?.events.first?.protectedBytesReference, missing)
+        try fixture.importing.mutateRecordings { $0.removeAll() }
+        expect(.notFound) {
+            try fixture.importing.mutateRecordings { $0.append(shortcut(title: "Retired", events: [legacyBound(missing)])) }
+        }
+        XCTAssertTrue(try fixture.importing.recordings().isEmpty)
+    }
+
+    func testLegacyKeychainOnlyValuesAreRecoveredDuringImport() async throws {
+        let fixture = try makeFixture()
+        let account = "legacy/keychain-only"
+        let bytes = Data("synthetic-keychain".utf8)
+        MuseTermKeychain._useTestStorage(true)
+        defer { MuseTermKeychain._useTestStorage(false) }
+        XCTAssertTrue(MuseTermKeychain.save(bytes.base64EncodedString(), account: account))
+        try writeLegacy(fixture, recordings: [shortcut(title: "Keychain", events: [legacyBound(account)])], values: [:])
+        let event = try XCTUnwrap(fixture.importing.recordings().first?.events.first)
+        let reference = try XCTUnwrap(event.protectedBytesReference)
+        XCTAssertTrue(reference.hasPrefix("muse-secret-ref:"))
+        XCTAssertEqual(try fixture.importing.recordingBytes(reference: reference), Array(bytes))
+        XCTAssertEqual(try XCTUnwrap(fixture.importing.list().first).source, .legacyRecording)
     }
 
     func testCorruptLegacySourceDoesNotBecomeAnEmptySuccessfulImport() async throws {

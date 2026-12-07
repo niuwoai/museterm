@@ -3,7 +3,8 @@ import Darwin
 import Foundation
 
 /// Frozen legacy files are read only. This code never invokes the old vault's
-/// key(), save/delete methods, or Keychain, and never creates a legacy directory.
+/// save/delete methods or writes the legacy directory. Values that older builds
+/// left only in the legacy Keychain are read once to seed the new vault.
 @MainActor
 enum MuseTermLegacyShortcutImport {
     struct CapturedValue {
@@ -60,19 +61,20 @@ enum MuseTermLegacyShortcutImport {
                 let encrypted = try files.read("protected-vault.json", secret: true)
                 var values: [String: CapturedValue] = [:]
                 if let encrypted {
-                    let payload = try JSONDecoder().decode(ProtectedPayload.self, from: encrypted)
-                    guard payload.version == 1 else { throw MuseTermSecretError.storage(.unsupportedVersion) }
-                    if !payload.entries.isEmpty {
-                        guard let rawKey = try files.read("protected-vault.key", secret: true), rawKey.count == 32 else {
-                            throw MuseTermSecretError.storage(.legacyImportFailed)
-                        }
+                    // A corrupt or incomplete value file must not hide every
+                    // recording. Unreadable values stay unresolved and stop
+                    // playback only for the affected step.
+                    if let payload = try? JSONDecoder().decode(ProtectedPayload.self, from: encrypted),
+                       payload.version == 1,
+                       !payload.entries.isEmpty,
+                       let rawKey = try files.read("protected-vault.key", secret: true),
+                       rawKey.count == 32 {
                         let key = SymmetricKey(data: rawKey)
                         for (account, encoded) in payload.entries {
-                            guard !account.isEmpty, let sealed = Data(base64Encoded: encoded) else {
-                                throw MuseTermSecretError.storage(.legacyImportFailed)
-                            }
-                            let bytes = try MuseTermLocalVaultCipher.open(sealed, using: key)
-                            guard !bytes.isEmpty else { throw MuseTermSecretError.storage(.legacyImportFailed) }
+                            guard !account.isEmpty,
+                                  let sealed = Data(base64Encoded: encoded),
+                                  let bytes = try? MuseTermLocalVaultCipher.open(sealed, using: key),
+                                  !bytes.isEmpty else { continue }
                             values[account] = CapturedValue(name: names[account] ?? L10n.string("secrets.default_protected_input"), bytes: bytes)
                         }
                         guard try files.read("protected-vault.key", secret: true) == rawKey else {
@@ -80,8 +82,12 @@ enum MuseTermLegacyShortcutImport {
                         }
                     }
                 }
-                guard names.keys.allSatisfy({ values[$0] != nil }) else {
-                    throw MuseTermSecretError.storage(.legacyImportFailed)
+                // Older builds stored some protected inputs only in the legacy
+                // Keychain. Recover those before marking a step unresolved.
+                for (account, name) in names where values[account] == nil {
+                    let encoded = MuseTermKeychain.load(account: account)
+                    guard let bytes = Data(base64Encoded: encoded), !bytes.isEmpty else { continue }
+                    values[account] = CapturedValue(name: name, bytes: bytes)
                 }
                 // Old writers do not honor our lock. Reject an observed concurrent
                 // rewrite rather than importing a mixed recording/value snapshot.

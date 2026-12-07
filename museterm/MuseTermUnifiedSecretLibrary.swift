@@ -30,6 +30,9 @@ final class MuseTermUnifiedSecretLibrary {
         // nil is accepted only for v1. An empty v2 array is a committed snapshot,
         // including an empty import, and must never trigger legacy import again.
         var recordings: [TerminalShortcut]?
+        // Only the legacy importer can grant permission to retain a missing
+        // reference. Arbitrary missing aliases in the current library stay invalid.
+        var unresolvedLegacyReferences: Set<String>? = nil
     }
 
     init(directory: URL = MuseTermLocalSecretStore.defaultDirectory, legacyDirectories: [URL]? = nil) {
@@ -79,11 +82,23 @@ final class MuseTermUnifiedSecretLibrary {
         }
     }
 
-    func add(_ entry: MuseTermSecretEntry, value: Data, beforeCommit: () throws -> Void = {}) throws {
+    @discardableResult
+    func add(_ entry: MuseTermSecretEntry, value: Data, beforeCommit: () throws -> Void = {}) throws -> MuseTermSecretEntry {
         try withPayload(write: true, beforeCommit: beforeCommit) { payload, key in
             guard payload.entries[entry.id.uuidString] == nil else { throw MuseTermSecretError.storage(.conflict) }
             payload.entries[entry.id.uuidString] = try Self.record(entry: entry, value: value, key: key)
+            return try Self.committedEntry(entry.id, in: payload)
         }
+    }
+
+    private static func committedEntry(_ id: UUID, in payload: Payload) throws -> MuseTermSecretEntry {
+        guard let record = payload.entries[id.uuidString] else { throw MuseTermSecretError.storage(.notFound) }
+        let references = (payload.recordings ?? []).compactMap { shortcut -> MuseTermSecretRecordingReference? in
+            let count = shortcut.events.filter { $0.requiresEchoOff && $0.protectedBytesReference == reference(id) }.count
+            return count == 0 ? nil : .init(recordingID: shortcut.id, title: shortcut.title, eventCount: count)
+        }
+        return MuseTermSecretEntry(id: id, name: record.name, source: record.source ?? .manual,
+                                   valueType: record.valueType ?? .text, references: references)
     }
 
     func readText(_ id: UUID) throws -> String {
@@ -108,7 +123,8 @@ final class MuseTermUnifiedSecretLibrary {
         }
     }
 
-    func update(_ entry: MuseTermSecretEntry, replacement: Data?, beforeCommit: () throws -> Void = {}) throws {
+    @discardableResult
+    func update(_ entry: MuseTermSecretEntry, replacement: Data?, beforeCommit: () throws -> Void = {}) throws -> MuseTermSecretEntry {
         try withPayload(write: true, beforeCommit: beforeCommit) { payload, key in
             let id = entry.id.uuidString
             guard var record = payload.entries[id] else { throw MuseTermSecretError.storage(.notFound) }
@@ -119,6 +135,7 @@ final class MuseTermUnifiedSecretLibrary {
             }
             record.name = entry.name
             payload.entries[id] = record
+            return try Self.committedEntry(entry.id, in: payload)
         }
     }
 
@@ -155,6 +172,7 @@ final class MuseTermUnifiedSecretLibrary {
             var shortcuts = payload.recordings ?? []
             try mutation(&shortcuts)
             payload.recordings = try Self.prepare(shortcuts, payload: &payload, key: key)
+            Self.pruneUnresolvedReferences(in: &payload)
             return payload.recordings ?? []
         }
     }
@@ -206,7 +224,17 @@ final class MuseTermUnifiedSecretLibrary {
             record.valueType = Self.isSimpleText(value) ? .text : .protectedInput
             if record.legacyAccount != nil { record.legacyDraftAppendedReturn = appendingReturn }
             payload.entries[id.uuidString] = record
+            // A repaired alias may already be referenced by imported recordings.
+            // Canonicalize those references in the same commit so reference
+            // counts and deletion protection immediately include every binding.
+            payload.recordings = try Self.prepare(payload.recordings ?? [], payload: &payload, key: key)
+            Self.pruneUnresolvedReferences(in: &payload)
         }
+    }
+
+    private static func pruneUnresolvedReferences(in payload: inout Payload) {
+        let referenced = Set((payload.recordings ?? []).flatMap { $0.events.compactMap(\.protectedBytesReference) })
+        payload.unresolvedLegacyReferences = (payload.unresolvedLegacyReferences ?? []).intersection(referenced)
     }
 
     private static func prepare(_ shortcuts: [TerminalShortcut], payload: inout Payload, key: SymmetricKey) throws -> [TerminalShortcut] {
@@ -227,11 +255,17 @@ final class MuseTermUnifiedSecretLibrary {
                     event.appendedReturn = split.appendedReturn
                 } else {
                     guard let reference = event.protectedBytesReference else { throw MuseTermSecretError.storage(.notFound) }
-                    let id = try lookup(reference, in: payload)
-                    if !reference.hasPrefix("muse-secret-ref:"), let action = payload.entries[id.uuidString]?.legacyDraftAppendedReturn {
-                        event.appendedReturn = action
+                    if let id = try Self.lookupIfPresent(reference, in: payload) {
+                        if !reference.hasPrefix("muse-secret-ref:"), let action = payload.entries[id.uuidString]?.legacyDraftAppendedReturn {
+                            event.appendedReturn = action
+                        }
+                        event.protectedBytesReference = Self.reference(id)
+                    } else if reference.hasPrefix("muse-secret-ref:") ||
+                                payload.unresolvedLegacyReferences?.contains(reference) != true {
+                        throw MuseTermSecretError.storage(.notFound)
                     }
-                    event.protectedBytesReference = Self.reference(id)
+                    // Unresolved legacy aliases stay in place; playback reports
+                    // the missing value until the user binds or replaces it.
                 }
                 event.transientProtectedBytes = []
                 event.bytes = []
@@ -314,10 +348,21 @@ final class MuseTermUnifiedSecretLibrary {
             for event in shortcut.events {
                 guard event.transientProtectedBytes.isEmpty else { throw MuseTermSecretError.storage(.corrupt) }
                 if event.requiresEchoOff {
-                    guard event.bytes.isEmpty, let reference = event.protectedBytesReference,
-                          let id = try? Self.id(from: reference), payload.entries[id.uuidString] != nil else {
+                    guard event.bytes.isEmpty, let reference = event.protectedBytesReference, !reference.isEmpty else {
                         throw MuseTermSecretError.storage(.corrupt)
                     }
+                    if reference.hasPrefix("muse-secret-ref:") {
+                        let id = try Self.id(from: reference)
+                        guard payload.entries[id.uuidString] != nil else {
+                            throw MuseTermSecretError.storage(.corrupt)
+                        }
+                    } else {
+                        guard payload.unresolvedLegacyReferences?.contains(reference) == true,
+                              try Self.lookupIfPresent(reference, in: payload) == nil else {
+                            throw MuseTermSecretError.storage(.corrupt)
+                        }
+                    }
+                    // Only explicitly imported missing aliases may remain unresolved.
                 } else if event.protectedBytesReference != nil || event.appendedReturn {
                     throw MuseTermSecretError.storage(.corrupt)
                 }
@@ -359,16 +404,45 @@ final class MuseTermUnifiedSecretLibrary {
             record.legacyAccount = account.hasPrefix("muse-secret-ref:") ? nil : account
             payload.entries[id.uuidString] = record
         }
+        var unresolvedReferences = Set<String>()
+        let reservedAccounts = Set(imported.recordings.flatMap { $0.events.compactMap(\.protectedBytesReference) })
+            .union(imported.values.keys)
+        var unresolvedAliases: [String: String] = [:]
         payload.recordings = try imported.recordings.map { shortcut in
             var copy = shortcut
             for index in copy.events.indices where copy.events[index].requiresEchoOff {
-                guard let account = copy.events[index].protectedBytesReference, let id = ids[account],
-                      let captured = imported.values[account] else { throw MuseTermSecretError.storage(.legacyImportFailed) }
-                copy.events[index].protectedBytesReference = Self.reference(id)
-                copy.events[index].appendedReturn = Self.splitCaptured(captured.bytes).appendedReturn
+                guard let account = copy.events[index].protectedBytesReference else {
+                    throw MuseTermSecretError.storage(.legacyImportFailed)
+                }
+                if let id = ids[account], let captured = imported.values[account] {
+                    copy.events[index].protectedBytesReference = Self.reference(id)
+                    copy.events[index].appendedReturn = Self.splitCaptured(captured.bytes).appendedReturn
+                } else {
+                    // Keep the legacy alias unresolved. Playback stops only at
+                    // this step, while the recording and library stay usable.
+                    // A user-edited legacy alias can look like a canonical ID.
+                    // Wrap it to keep missing legacy values separate from the
+                    // strict integrity check for real canonical references.
+                    let unresolved: String
+                    if let mapped = unresolvedAliases[account] {
+                        unresolved = mapped
+                    } else {
+                        var candidate = account
+                        if account.hasPrefix("muse-secret-ref:") {
+                            repeat { candidate = "legacy-unresolved:\(candidate)" }
+                            while reservedAccounts.contains(candidate) || unresolvedReferences.contains(candidate)
+                        }
+                        unresolvedAliases[account] = candidate
+                        unresolved = candidate
+                    }
+                    unresolvedReferences.insert(unresolved)
+                    copy.events[index].protectedBytesReference = unresolved
+                    copy.events[index].appendedReturn = false
+                }
             }
             return copy
         }
+        payload.unresolvedLegacyReferences = unresolvedReferences
     }
 
     private func withPayload<T>(write: Bool, beforeCommit: () throws -> Void = {},
