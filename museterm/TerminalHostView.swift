@@ -530,8 +530,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             state: session?.toolStateText ?? "unknown",
             columns: terminalView.terminalDimensions.cols,
             rows: terminalView.terminalDimensions.rows,
-            screen: visibleScreenText(),
-            history: String(latestHistoryText().suffix(maxHistoryCharacters)),
+            screen: TerminalSecretBoundary.redact(visibleScreenText()),
+            history: String(TerminalSecretBoundary.redact(latestHistoryText()).suffix(maxHistoryCharacters)),
             commandDiagnostics: TerminalToolCommandDiagnosticsSnapshot(
                 diagnostics: CommandBlockDiagnostics(blocks: recentCommandBlocks)
             ),
@@ -590,6 +590,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         // serves the direct process path, so failing here is a caller bug.
         guard runtimeHandle == nil else { throw TerminalAIControlError.inputRejected }
         try session?.authorizeAIInput(owner: owner)
+        guard !TerminalSecretBoundary.rejectsInput(bytes) else { throw TerminalToolError.plaintextSecret }
         guard didStart, terminalView.backendIsRunning else {
             throw TerminalToolError.processUnavailable
         }
@@ -628,6 +629,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                                  afterSettled: (() -> Void)? = nil) throws {
         guard runtimeHandle != nil else { throw TerminalAIControlError.inputRejected }
         try session?.authorizeAIInput(owner: owner)
+        guard !TerminalSecretBoundary.rejectsInput(bytes) else { throw TerminalToolError.plaintextSecret }
         guard didStart, terminalView.backendIsRunning else { throw TerminalToolError.processUnavailable }
         guard activeSessionTunnel == nil else { throw TerminalToolError.sessionTunnelActive }
         guard runtimeInputQueue?.enqueue(bytes, source: .ai, owner: owner, completion: { [weak self] result in

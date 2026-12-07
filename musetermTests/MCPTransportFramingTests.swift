@@ -178,6 +178,7 @@ final class MCPTransportFramingTests: XCTestCase {
         input += newlineFramed(call(7, "bind_agent", ["tab": existingTab, "kind": "claude"]))
         input += newlineFramed(call(8, "bind_agent", ["tab": legacyTab, "kind": "claude"]))
         input += newlineFramed(call(9, "get_agent_state", ["tab": existingTab]))
+        input += newlineFramed(call(10, "secret_generate", ["name": "desktop only"]))
         let privateValue = UUID().uuidString
         let sessionID = UUID().uuidString
         var actions: [String] = []
@@ -205,7 +206,7 @@ final class MCPTransportFramingTests: XCTestCase {
             }
         }
         let replies = try newlineFramedResponses(raw)
-        guard replies.count == 9 else { return XCTFail("Expected 9 MCP replies, received \(replies.count)") }
+        guard replies.count == 10 else { return XCTFail("Expected 10 MCP replies, received \(replies.count)") }
         let errors = replies.compactMap { ($0["error"] as? [String: Any])?["message"] as? String }
         XCTAssertEqual(actions, Array(repeating: TerminalAgentToolService.mobileBindAction, count: 3) + ["get_agent_state"],
             errors.joined(separator: " | "))
@@ -238,6 +239,7 @@ final class MCPTransportFramingTests: XCTestCase {
         XCTAssertFalse(tabText.contains("aiControlled"))
         XCTAssertNotNil(replies[3]["error"], "terminal writes must not be exposed by the control helper")
         XCTAssertNotNil(replies[4]["error"], "bind_agent must reject non-UUID selectors")
+        XCTAssertNotNil(replies[9]["error"], "mobile tools must not be able to generate vault secrets")
     }
 
     private static let nonASCIITabTitle = "生产服务器 · 巡检"

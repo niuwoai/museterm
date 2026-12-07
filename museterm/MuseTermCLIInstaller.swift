@@ -99,7 +99,7 @@ end
 
 def read_state
   raise "MuseTerm is not publishing tool state yet. Open MuseTerm first." unless File.file?(STATE)
-  JSON.parse(File.read(STATE))
+  redact_tool_payload(JSON.parse(File.read(STATE)))
 end
 
 def selected_tab(state, selector)
@@ -156,7 +156,7 @@ def parse_common(args)
 end
 
 def print_json(value)
-  puts JSON.pretty_generate(value)
+  puts JSON.pretty_generate(redact_tool_payload(value))
 end
 
 def text_payload(state, tab, field, chars)
@@ -225,7 +225,7 @@ def session_tunnels_payload(state)
   }
 end
 
-def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, column: nil, row: nil, button: nil, directory: nil, profile: nil, shortcut: nil, steps: nil, replace: nil, requires_user_authentication: nil, allows_automation_playback: nil, tunnel_name: nil, target_host: nil, target_port: nil, local_port: nil, timeout_seconds: 3.0, agent_kind: nil, agent_report: nil, event_cursor: nil, event_limit: nil, wait_spec: nil, attention_id: nil, attention_version: nil, project_request: nil, preview_request: nil)
+def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, column: nil, row: nil, button: nil, directory: nil, profile: nil, shortcut: nil, steps: nil, replace: nil, requires_user_authentication: nil, allows_automation_playback: nil, tunnel_name: nil, target_host: nil, target_port: nil, local_port: nil, timeout_seconds: 3.0, agent_kind: nil, agent_report: nil, event_cursor: nil, event_limit: nil, wait_spec: nil, attention_id: nil, attention_version: nil, project_request: nil, preview_request: nil, secret_name: nil)
   received = false
   timeout_seconds = timeout_seconds.to_f
   raise "timeout must be positive." if timeout_seconds <= 0
@@ -258,6 +258,8 @@ def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, column: nil
     "authToken" => (["report_agent_state", "wait_session", "list_attention"].include?(action) || (action == "project_layout" && project_request && project_request["operation"] == "list") ? nil : access_token),
     "projectRequest" => project_request,
     "previewRequest" => preview_request,
+    "secretName" => secret_name,
+    "secretExpiresAt" => (Time.now.to_f + timeout_seconds if action == "secret_generate"),
     "waitSpec" => wait_spec, "attentionID" => attention_id, "attentionVersion" => attention_version,
     "agentKind" => agent_kind, "agentReport" => agent_report,
     "eventCursor" => event_cursor, "eventLimit" => event_limit
@@ -270,7 +272,7 @@ def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, column: nil
   Timeout.timeout(timeout_seconds) do
     loop do
       if File.file?(response_path)
-        response = JSON.parse(File.read(response_path))
+        response = redact_tool_payload(JSON.parse(File.read(response_path)))
         FileUtils.rm_f(response_path)
         received = true
         return response
@@ -291,7 +293,7 @@ def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, column: nil
 rescue Timeout::Error
   raise "MuseTerm did not answer the tool request in time."
 ensure
-  if action == "project_layout" && !received
+  if ["project_layout", "secret_generate"].include?(action) && !received
     FileUtils.rm_f(request_path) if request_path
     FileUtils.rm_f(response_path) if response_path
   end
@@ -765,7 +767,7 @@ def write_mcp_message(payload)
 end
 
 def tool_result_text(text)
-  { "content" => [{ "type" => "text", "text" => text.to_s }] }
+  { "content" => [{ "type" => "text", "text" => redact_tool_result_text(text.to_s) }] }
 end
 
 def mcp_tools
@@ -774,6 +776,7 @@ def mcp_tools
     *wait_mcp_tools,
     *project_mcp_tools,
     *preview_mcp_tools,
+    *secret_mcp_tools,
     {
       "name" => "help",
       "description" => "Read MuseTerm collaboration instructions first: takeover, background input, renewal, unlock, archives and release.",
@@ -1147,6 +1150,8 @@ def call_tool(name, args)
     )
     raise(response["error"] || "request failed") unless response["ok"]
     tool_result_text(args["metadata"] ? JSON.pretty_generate(response) : (response["message"] || "ok"))
+  when "secret_generate"
+    tool_result_text(JSON.generate(secret_generate_tool(args)))
   when "send_text"
     response = send_request(action: "input", tab: args["tab"], text: args.fetch("text"), timeout_seconds: args["timeout"] || 3.0)
     raise(response["error"] || "request failed") unless response["ok"]
@@ -1181,6 +1186,7 @@ end
 \#(TerminalWaitCLI.script)
 \#(TerminalProjectCLI.script)
 \#(TerminalPreviewCLI.script)
+\#(TerminalSecretCLI.script)
 
 def command_help
   puts <<~HELP
@@ -1202,6 +1208,7 @@ def command_help
       museterm shortcuts [--timeout SECONDS] [--json]
       museterm shortcut [--tab selected|INDEX|ID] [--timeout SECONDS] [--json] SHORTCUT_TITLE
       museterm shortcut save --title TITLE [--replace OLD_TITLE] [--no-return] [--touch-id] [--no-automation] --step TEXT [--step TEXT ...]
+      museterm secret generate NAME
       museterm mcp
       museterm attention [read --item UUID --version N] [--tab UUID]
       museterm wait SPEC_JSON
@@ -1230,6 +1237,7 @@ begin
   when "wait" then command_wait(ARGV)
   when "project" then command_project(ARGV)
   when "preview" then command_preview(ARGV)
+  when "secret" then command_secret(ARGV)
   when "screen" then command_screen(ARGV)
   when "history" then command_history(ARGV)
   when "commands" then command_commands(ARGV)
@@ -1244,10 +1252,10 @@ begin
   when "mcp" then command_mcp
   when nil, "help", "--help", "-h" then command_help
   else
-    abort "Unknown command: #{command}"
+    raise "Unknown command: #{command}"
   end
 rescue => e
-  abort e.message
+  abort redact_tool_text(e.message)
 end
 """#
 }

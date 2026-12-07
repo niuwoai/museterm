@@ -116,6 +116,8 @@ struct SettingsView: View {
             aiSection
         case .tools:
             toolsSection
+        case .secrets:
+            MuseTermSecretsSettings()
         case .plugins:
             pluginsSection
         case .mobileLAN:
@@ -1271,6 +1273,7 @@ private enum SettingsTab: CaseIterable, Identifiable {
     case notifications
     case ai
     case tools
+    case secrets
     case plugins
     case mobileLAN
 
@@ -1289,6 +1292,7 @@ private enum SettingsTab: CaseIterable, Identifiable {
         case .notifications: return "settings.tab.notifications"
         case .ai: return "settings.tab.ai"
         case .tools: return "settings.tab.tools"
+        case .secrets: return "settings.tab.secrets"
         case .plugins: return "settings.tab.plugins"
         case .mobileLAN: return "settings.tab.mobile_lan"
         }
@@ -1307,6 +1311,7 @@ private enum SettingsTab: CaseIterable, Identifiable {
         case .notifications: return "bell.badge"
         case .ai: return "sparkles"
         case .tools: return "hammer"
+        case .secrets: return "key.fill"
         case .plugins: return "puzzlepiece.extension"
         case .mobileLAN: return "wifi"
         }
@@ -1347,7 +1352,7 @@ private enum SettingsGroup: CaseIterable, Identifiable {
         case .intelligence:
             return [.ai]
         case .automation:
-            return [.tools, .plugins]
+            return [.tools, .secrets, .plugins]
         }
     }
 

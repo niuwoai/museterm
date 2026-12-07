@@ -90,7 +90,7 @@ def command_mcp
       next
     end
     next if id.nil? && method&.start_with?("notifications/")
-    if !MOBILE_CONTROL_ONLY && method == "tools/call" && params["name"] == "wait_session"
+    if !MOBILE_CONTROL_ONLY && method == "tools/call" && ["wait_session", "secret_generate"].include?(params["name"])
       rejected = jobs_lock.synchronize { jobs.length >= 16 || jobs.key?(id) }
       if rejected
         write_mcp_message({"jsonrpc" => "2.0", "id" => id, "error" => {"code" => -32000, "message" => "Too many waits or duplicate request ID."}})
@@ -106,7 +106,7 @@ def command_mcp
         rescue MuseTermWaitCancelled
           # MCP cancellation is fire-and-forget: do not send a cancelled response.
         rescue StandardError => error
-          write_mcp_message({"jsonrpc" => "2.0", "id" => job_id, "error" => {"code" => -32000, "message" => error.message}}) unless record[:cancelled]
+          write_mcp_message({"jsonrpc" => "2.0", "id" => job_id, "error" => {"code" => -32000, "message" => redact_tool_text(error.message)}}) unless record[:cancelled]
         ensure
           jobs_lock.synchronize { jobs.delete(job_id) if jobs[job_id].equal?(record) }
         end
@@ -118,7 +118,7 @@ def command_mcp
     begin
       write_mcp_message({"jsonrpc" => "2.0", "id" => id, "result" => mcp_result(method, params)})
     rescue StandardError => error
-      write_mcp_message({"jsonrpc" => "2.0", "id" => id, "error" => {"code" => -32000, "message" => error.message}})
+      write_mcp_message({"jsonrpc" => "2.0", "id" => id, "error" => {"code" => -32000, "message" => redact_tool_text(error.message)}})
     end
   end
 ensure
