@@ -1,5 +1,4 @@
 import Foundation
-import LocalAuthentication
 import XCTest
 @testable import museterm
 
@@ -21,27 +20,16 @@ final class TerminalSecretBoundaryTests: XCTestCase {
         XCTAssertThrowsError(try MuseTermSecretFormat.value(""))
     }
 
-    func testExpiredAuthorizationCannotReachKeychain() throws {
-        let context = LAContext()
-        let expired = MuseTermSecretAuthorization(context: context, deadline: ContinuousClock.now - .seconds(1))
+    func testAuthorizationIsShortLivedAndSingleUse() throws {
+        let expired = MuseTermSecretAuthorization(deadline: ContinuousClock.now - .seconds(1))
         XCTAssertThrowsError(try expired.consume()) { error in
             guard case MuseTermSecretError.expired = error else { return XCTFail("Expected an expired authorization") }
         }
-        let grant = MuseTermSecretAuthorization(context: context, deadline: ContinuousClock.now + .seconds(5))
+        let grant = MuseTermSecretAuthorization(deadline: ContinuousClock.now + .seconds(5))
         try grant.consume()
-        XCTAssertThrowsError(try grant.consume())
-    }
-
-    func testSignedAppCanQueryAnEmptyIsolatedKeychainService() async throws {
-        let profile = Bundle.main.bundleURL.appendingPathComponent("Contents/embedded.provisionprofile")
-        let requiresProvisionedVault = ProcessInfo.processInfo.environment["MUSETERM_VALIDATE_SIGNED_VAULT"] == "1"
-        if !requiresProvisionedVault && !FileManager.default.fileExists(atPath: profile.path) {
-            throw XCTSkip("Requires a provisioned signed test host; unsigned and unprovisioned builds cannot use the vault")
+        XCTAssertThrowsError(try grant.consume()) { error in
+            guard case MuseTermSecretError.denied = error else { return XCTFail("Expected a used authorization to be denied") }
         }
-        XCTAssertNotNil(MuseTermSecretKeychain.signedAccessGroup)
-        let keychain = MuseTermSecretKeychain(service: "im.some.museterm.vault-test.\(UUID().uuidString)")
-        let entries = try await keychain.list()
-        XCTAssertTrue(entries.isEmpty)
     }
 
     func testProjectionRedactsFoldedAndIncompleteManagedValuesBeforeTruncation() {

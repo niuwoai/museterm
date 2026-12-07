@@ -83,18 +83,29 @@ final class TerminalPluginManifestTests: XCTestCase {
             pluginDirectory: plugin.path,
             temporaryDirectory: scratch.path,
             shortcutDirectory: root.appendingPathComponent("shortcuts").path,
+            secretDirectory: plugin.appendingPathComponent("protected-secrets").path,
             toolBridgeDirectory: root.appendingPathComponent("tools").path,
             homeDirectory: home.path
         )
         try FileManager.default.createDirectory(at: URL(fileURLWithPath: paths.shortcutDirectory), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: URL(fileURLWithPath: paths.toolBridgeDirectory), withIntermediateDirectories: true)
         try Data("secret".utf8).write(to: URL(fileURLWithPath: paths.shortcutDirectory).appendingPathComponent("protected-vault.key"))
+        let secretDirectory = URL(fileURLWithPath: paths.secretDirectory)
+        try FileManager.default.createDirectory(at: secretDirectory, withIntermediateDirectories: true)
+        for filename in ["vault.key", "vault.json"] {
+            try Data("fixture".utf8).write(to: secretDirectory.appendingPathComponent(filename))
+        }
         try Data("nope".utf8).write(to: root.appendingPathComponent("sibling.txt"))
         try TerminalPluginSandbox.profile(for: paths).write(to: profile, atomically: true, encoding: .utf8)
 
         XCTAssertEqual(try run(profile, ["/bin/cat", plugin.appendingPathComponent("owned.txt").path]).status, 0)
         XCTAssertNotEqual(try run(profile, ["/bin/cat", root.appendingPathComponent("sibling.txt").path]).status, 0)
         XCTAssertNotEqual(try run(profile, ["/bin/cat", paths.shortcutDirectory + "/protected-vault.key"]).status, 0)
+        for filename in ["vault.key", "vault.json"] {
+            let path = secretDirectory.appendingPathComponent(filename).path
+            XCTAssertNotEqual(try run(profile, ["/bin/cat", path]).status, 0)
+            XCTAssertNotEqual(try run(profile, ["/usr/bin/touch", path]).status, 0)
+        }
         XCTAssertNotEqual(try run(profile, ["/bin/ls", paths.toolBridgeDirectory]).status, 0)
         XCTAssertNotEqual(try run(profile, ["/usr/bin/nc", "-z", "-G", "2", "example.com", "443"]).status, 0)
         let keychain = try run(profile, ["/usr/bin/security", "find-generic-password", "-s", "com.museterm.credentials"])

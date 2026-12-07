@@ -93,11 +93,13 @@ final class TerminalShortcutEditingTests: XCTestCase {
 
     func testExternalEditRejectsProtectedReferenceChanges() throws {
         try withTemporaryStore { directory in
+            let entry = MuseTermSecretEntry(id: UUID(), name: "Synthetic")
+            try MuseTermUnifiedSecretLibrary(directory: directory).add(entry, value: Data("synthetic".utf8))
             let event = TerminalShortcutEvent(
                 delayMilliseconds: 0,
                 bytes: [],
                 requiresEchoOff: true,
-                protectedBytesReference: "prod-password"
+                protectedBytesReference: entry.reference
             )
             var shortcut = makeShortcut(tags: [])
             shortcut.events = [event]
@@ -111,7 +113,7 @@ final class TerminalShortcutEditingTests: XCTestCase {
             defer { draft.removeFile() }
 
             let text = try String(contentsOf: draft.fileURL, encoding: .utf8)
-                .replacingOccurrences(of: "prod-password", with: "typo-password")
+                .replacingOccurrences(of: entry.reference, with: "typo-password")
             try text.write(to: draft.fileURL, atomically: true, encoding: .utf8)
             XCTAssertThrowsError(try workspace.applyExternalShortcutEdit(draft)) { error in
                 XCTAssertEqual(error as? TerminalShortcutExternalDraftError, .protectedEventsChanged)

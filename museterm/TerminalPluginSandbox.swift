@@ -8,6 +8,7 @@ enum TerminalPluginSandbox {
         var pluginDirectory: String
         var temporaryDirectory: String
         var shortcutDirectory: String
+        var secretDirectory: String
         var toolBridgeDirectory: String
         var homeDirectory: String
     }
@@ -39,6 +40,7 @@ enum TerminalPluginSandbox {
         (allow file-read*
             (subpath \(quoted(paths.pluginDirectory)))
             (subpath \(quoted(paths.temporaryDirectory))))
+        (deny file-read* file-write* (subpath \(quoted(paths.secretDirectory))))
 
         (deny network*)
         (deny system-socket)
@@ -50,6 +52,7 @@ enum TerminalPluginSandbox {
             pluginDirectory: pluginDirectory.path,
             temporaryDirectory: temporaryDirectory.path,
             shortcutDirectory: TerminalShortcutStore.directory.path,
+            secretDirectory: MuseTermLocalSecretStore.defaultDirectory.path,
             toolBridgeDirectory: TerminalToolPaths.rootDirectory.path,
             homeDirectory: FileManager.default.homeDirectoryForCurrentUser.path
         )

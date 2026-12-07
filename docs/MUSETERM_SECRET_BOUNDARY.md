@@ -1,11 +1,13 @@
 # MuseTerm 密钥管理：明文边界与读写契约
 
-版本：v1.269.0-rc2。当前范围是共同层：本机存储、原生管理、生成请求和读写脱敏。`read_museterm`、`write_museterm` 指模型读写边界，不是两个工具名。
+版本：v1.270.0-rc1。当前范围是共同层：本机存储、原生管理、生成请求和读写脱敏。`read_museterm`、`write_museterm` 指模型读写边界，不是两个工具名。
 
 ## 密钥、引用与管理
 
 - 自动生成值的格式为 `sk-museterm-` 加 32 字节系统随机数的无填充 Base64URL 编码。前缀便于识别，不增加熵。导入的第三方凭据保留原格式；不要把原值写进名称、命令或聊天。
-- 独立的 macOS Data Protection Keychain 服务只供主 App 使用，禁止同步，使用 `WhenUnlockedThisDeviceOnly` 和 `biometryCurrentSet`。运行时后台、CLI 和 MCP 本身不读这个钥匙串服务。添加、查看、复制、修改和删除分别需要 Touch ID，不设可复用的解锁窗口，也不回退到登录密码。触控请求最多等待 30 秒，已验证的上下文仅用于该次操作。
+- 主 App 使用私有的 `~/Library/Application Support/MuseTerm/Secrets/`，目录权限 `0700`，库文件权限 `0600`。密钥条目、完整快捷录制快照及两者引用共用 CryptoKit AES-256-GCM 库和同一 `vault.json`；`vault.json` 保存版本、加密密钥校验摘要、名称、UUID、录制引用和逐条加密的值，密文绑定对应 UUID；随机加密密钥存放于 `vault.key`。库校验文件属主、权限及额外 ACL 授权，采用原子替换、目录同步和实例间文件锁。录制提交、绑定、解绑和密钥删除均在完整快照与同一锁内检查引用，避免悬空引用。密钥丢失或不匹配时停止写入，不会自动重建或清空已有库。未完整提交的首次初始化可能只留下随机密钥文件，不含密钥条目；下次初始化沿用此文件。
+- 列表只显示名称和引用，无需触控 ID；在 App 内添加、查看、复制、修改和删除时逐次验证，不回退到登录密码。触控请求最多等待 30 秒，只颁发一次性操作许可。**触控 ID 不参与文件解密**：同一 macOS 账号下可访问两个文件的程序，以及同时持有两份文件的备份持有者，都可以解密。不要把密钥库同步、分享或提交到 Git；备份时将两个文件结对保存，并保护备份。插件沙箱禁止访问该目录，运行时后台、CLI 和 MCP 不直接读取库。
+- v1.269.0-rc2 的钥匙串条目保留原处，不会出现在新版列表；新版不读取、迁移或删除旧库。已知原值可通过「添加密钥 › 输入值」重新录入（会分配新引用）。只保存在旧库的值，需用保留旧钥匙串权限的兼容版本读取，或在原服务生成替代值。AI Provider 凭据、工具配对和旧版录制的钥匙串兼容路径不在此次变更范围。
 - 在「设置 › 自动化 › 密钥」管理。查看最多 15 秒，退出页面或失去焦点即尝试遮挡；复制使用系统的仅本设备剪贴板选项；15 秒后仅清除仍由 MuseTerm 写入的那份内容。系统剪贴板不是访问控制机制，无法撤回已被读取或粘贴的内容。进程异常退出时定时清理也可能无法执行。
 - 引用是类似 `muse-secret-ref:<uuid>` 的定位符，不是凭据。没有任何 CLI/MCP 工具可以将引用兑换成明文。Git 不按文件内容忽略密钥；`sk-` 不保证被 GitHub 识别。支持自定义扫描的仓库可额外为 MuseTerm 格式配置规则与推送保护，不用真实凭据测试扫描。
 
@@ -18,18 +20,18 @@
 ## 读取：先脱敏，再截断与落盘
 
 - 工具快照在落盘之前投影成脱敏内容，屏幕和历史在交给工具层前处理；命令输出在派生尾部与摘要前过滤 MuseTerm 格式。CLI/MCP 读取旧快照或构建回执时二次过滤。AppleScript 的查询与执行结果，以及 App 对模型发出的提示词，有各自的强制过滤入口，不依赖界面上的可选脱敏偏好。
-- 本机识别固定的 MuseTerm 格式、常见的凭据格式和部分折行场景。已经缺失上下文的旧截断数据、任意编码、主动拆分和未知密钥只能尽力防护。**模型不接触受管明文，靠的是共同层根本不把它投递进普通终端，而不是靠正则识别所有变体。** 原始 PTY 回放、用户自行粘贴、同用户任意程序及系统屏幕采集不属于这个工具桥的保密边界。
+- 本机识别固定的 MuseTerm 格式、常见的凭据格式和部分折行场景。已经缺失上下文的旧截断数据、任意编码、主动拆分和未知密钥只能尽力防护。**模型不接触受管明文，靠的是共同层根本不把它投递进普通终端，而不是靠正则识别所有变体。** 原始 PTY 回放、用户自行粘贴、同用户任意程序及系统屏幕采集不属于这个工具桥的保密边界。把任意终端命令的执行权限交给代理，也会让代理获得同一账户的文件访问能力；工具桥的引用和脱敏规则不能代替文件隔离。
 
 ## 构建和验收
 
-- 发行签名必须给主 App 保留由其 provisioning profile 授权的 `com.apple.application-identifier`，见 [Apple TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)。仅有开发者签名和 entitlement、但未嵌入匹配的描述文件的本地构建，已实测返回 `errSecMissingEntitlement`（`-34018`）。不把访问权赋予 CLI 或后台，也不降级到传统钥匙串或文件。签名、硬件或指纹状态不可用时拒绝敏感操作。指纹集合变化可能使原条目失效，需由用户重新导入或生成。
-- 本机开发构建可显式启用 `PROVISIONING_PROFILE_REQUIRED=YES`，避免得到有签名但未嵌入描述文件的应用。2026-12-07 已验证 Xcode 自动配置后的 Debug 产物签名完整、描述文件覆盖应用标识，且 `testSignedAppCanQueryAnEmptyIsolatedKeychainService` 执行通过、未跳过。该检查只查询独立的空服务，不验证 Touch ID 或实际密钥读写。
-- 2026-12-07 在真实 macOS 登录会话中，用独立开发签名的 QA 应用和单独的钥匙串访问组复用生产 `MuseTermSecretVault`。通过三次 Touch ID 分别写入、读取并删除一个合成值，读回内容与写入一致，删除后访问组为空；未输出明文，未读写正式 MuseTerm 的密钥库。这不是发行包或管理界面的验收。
-- 自动化测试只用合成值和临时请求目录。[Ruby 契约测试](../scripts/test/museterm_secret_bridge_test.rb)覆盖生成、取消、回执及读写边界；带发行签名的 App 仍需在真实 macOS 登录会话中验证 Touch ID、钥匙串读写、授权取消、前后台切换和剪贴板清理；未经过这项验证不得视为已通过发行验收。
+- 文件库不需要 Data Protection Keychain 的专用 entitlement 或描述文件。正常发行签名、公证和触控 ID 的系统要求不变。
+- 自动化测试仅使用合成值和隔离临时目录，覆盖文件权限、重启读回、重命名及轮换、损坏或缺加密密钥时保留数据、提交前取消不落盘和插件访问拒绝。[Ruby 契约测试](../scripts/test/museterm_secret_bridge_test.rb)覆盖生成、取消、回执及读写边界。
+- 发行验收仍需在签名 App 的真实 macOS 登录会话中验证触控 ID、文件库存取、授权取消、前后台切换和剪贴板清理。旧钥匙串实现的验证不能代替这项验收。
 
 ## 接入点
 
-- [`MuseTermSecretVault.swift`](../museterm/MuseTermSecretVault.swift)：系统随机数、钥匙串、Touch ID 授权。
+- [`MuseTermSecretVault.swift`](../museterm/MuseTermSecretVault.swift)：系统随机数与逐次 Touch ID 授权。
+- [`MuseTermLocalSecretStore.swift`](../museterm/MuseTermLocalSecretStore.swift)：文件权限、独立加密密钥、原子写入与错误恢复。
 - [`TerminalSecretBoundary.swift`](../museterm/TerminalSecretBoundary.swift)：Swift 侧的读写边界。
 - [`TerminalSecretCLI.swift`](../museterm/TerminalSecretCLI.swift)：生成接口与 CLI/MCP 兜底过滤。
 - [`TerminalToolBridge.swift`](../museterm/TerminalToolBridge.swift)：工具快照、App 请求校验和生成回执。

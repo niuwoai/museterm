@@ -36,7 +36,7 @@ Raycast 的扩展以 `package.json` 为准。命令、参数、偏好和 AI 工�
 
 AI 命令在 [AICommandAssistant.swift](../museterm/AICommandAssistant.swift)。双击 Control 或 Shift 唤起。生成使用固定的本地化系统提示词，上下文是标签、本地还是 SSH、用户、主机、目录、shell、环境。解析只收最多两条单行、不含换行的候选。填入走 `sendToolInput`，只写命令字节，不写回车；选中标签变了就不写。风险画像由应用重算，不信模型自己报的风险。Provider 仍是现有那组：OpenAI、Anthropic、Google、Azure、OpenRouter、SomeIM、Ollama、llama-server、Magpie、自定义。
 
-录制在 [TerminalShortcuts.swift](../museterm/TerminalShortcuts.swift)。记的是 PTY 字节。回显关闭的内容不进 JSON，进受保护库。上限仍是 4000 个事件、64KB、24 条。回放可以要求 Touch ID，也可以关掉 MCP、CLI 和 AppleScript。工具桥的 `save_shortcut` 不能存密码，也不能覆盖已经带受保护输入的录制。
+录制在 [TerminalShortcuts.swift](../museterm/TerminalShortcuts.swift)。记的是 PTY 字节。回显关闭的内容不进普通录制 JSON，而是以稳定密钥引用保存在 MuseTerm 私有统一密钥库；密钥管理页可查看来源和完整录制引用。删除录制或步骤只解除引用，不删除值；被引用的值无法删除。界面仍最多展示 24 条，完整快照不会因此截断。回放可以要求 Touch ID，也可以关掉 MCP、CLI 和 AppleScript。工具桥的 `save_shortcut` 不能存密码，也不能覆盖已经带受保护输入的录制。
 
 对外自动化已经在进程外：`@niuwoai/museterm` 下载 Ruby 命令行，走 MCP，应用侧用 `Application Support` 下权限 `0700` 的 JSON 文件桥。写入要先配对、再开开关，接管是 120 秒租约。插件不接这条桥，也拿不到配对令牌。
 
@@ -44,7 +44,7 @@ AI 命令在 [AICommandAssistant.swift](../museterm/AICommandAssistant.swift)。
 
 这几条是对着现有代码核过的，不是假设。
 
-受保护录制不在钥匙串里。`TerminalShortcutProtectedVault` 把密文放在录制目录的 `protected-vault.json`，密钥是同目录的 `protected-vault.key`，都是 `0600`。同一个用户跑起来的 Node 读文件就能解开。所以「协议里不传字节」不够，进程必须读不到这个目录。
+受保护录制与「设置 › 自动化 › 密钥」现在共用 `MuseTerm/Secrets` 下的统一文件库。插件沙箱必须同时禁止读取录制数据和密钥数据，即使二者都位于原生应用专用目录。同一个用户进程若能读取加密库和本地密钥文件就可能解密，因此「协议里不传字节」不够，进程必须读不到整个私有目录。
 
 钥匙串项没有访问控制列表。`MuseTermKeychain` 的服务名是 `com.museterm.credentials`，AI 密钥在 `im.some.museterm.ai-credentials`，工具桥令牌在 `im.some.museterm.tool-access`。查询只有 class、service、account，可访问性是 `kSecAttrAccessibleAfterFirstUnlock`。同用户进程可以自己调 `SecItemCopyMatching`。插件进程不能拿到钥匙串权限，密钥也不会注入给它。
 

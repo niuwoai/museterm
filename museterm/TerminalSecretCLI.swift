@@ -56,7 +56,7 @@ end
 def secret_mcp_tools
   [{
     "name" => "secret_generate",
-    "description" => "Ask the user to generate a secret in the local MuseTerm Keychain using Touch ID. Return a reference only. Never pass or request a secret value.",
+    "description" => "Ask the user to generate a secret in the local MuseTerm vault. The user confirms with Touch ID. Return a reference only. Never pass or request a secret value.",
     "inputSchema" => {"type" => "object", "additionalProperties" => false, "required" => ["name"],
       "properties" => {"name" => {"type" => "string", "minLength" => 1, "maxLength" => 64}}}
   }]
