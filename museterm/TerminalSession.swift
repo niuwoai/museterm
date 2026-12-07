@@ -2028,7 +2028,12 @@ final class TerminalWorkspace: ObservableObject {
             objectWillChange.send()
             return
         }
-        upsertShortcut(shortcut)
+        if !upsertShortcut(shortcut) {
+            // Keep the just-recorded steps visible for this session instead of
+            // silently discarding them when the vault cannot be written.
+            shortcuts.insert(shortcut, at: 0)
+            shortcutPlaybackError = L10n.format("shortcut.save.failed.retained", shortcutPlaybackError ?? "")
+        }
         TerminalPluginRecording.notify(shortcut)
         objectWillChange.send()
     }
@@ -2533,7 +2538,8 @@ final class TerminalWorkspace: ObservableObject {
         NotificationCenter.default.post(name: .museTermSecretVaultDidChange, object: nil)
     }
 
-    func upsertShortcut(_ shortcut: TerminalShortcut) {
+    @discardableResult
+    func upsertShortcut(_ shortcut: TerminalShortcut) -> Bool {
         do {
             let stored = try TerminalShortcutStore.storedShortcutsForEditing()
             let normalized = shortcut.normalized
@@ -2547,9 +2553,11 @@ final class TerminalWorkspace: ObservableObject {
             }
             shortcutPlaybackError = nil
             notifySecretLibraryChanged()
+            return true
         } catch {
             shortcutPlaybackError = error.localizedDescription
             NSLog("MuseTerm shortcut save failed: %@", error.localizedDescription)
+            return false
         }
     }
 

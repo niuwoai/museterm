@@ -227,11 +227,16 @@ final class MuseTermUnifiedSecretLibrary {
                     event.appendedReturn = split.appendedReturn
                 } else {
                     guard let reference = event.protectedBytesReference else { throw MuseTermSecretError.storage(.notFound) }
-                    let id = try lookup(reference, in: payload)
-                    if !reference.hasPrefix("muse-secret-ref:"), let action = payload.entries[id.uuidString]?.legacyDraftAppendedReturn {
-                        event.appendedReturn = action
+                    if let id = try? Self.lookupIfPresent(reference, in: payload) {
+                        if !reference.hasPrefix("muse-secret-ref:"), let action = payload.entries[id.uuidString]?.legacyDraftAppendedReturn {
+                            event.appendedReturn = action
+                        }
+                        event.protectedBytesReference = Self.reference(id)
+                    } else if reference.hasPrefix("muse-secret-ref:") {
+                        throw MuseTermSecretError.storage(.notFound)
                     }
-                    event.protectedBytesReference = Self.reference(id)
+                    // Unresolved legacy aliases stay in place; playback reports
+                    // the missing value until the user binds or replaces it.
                 }
                 event.transientProtectedBytes = []
                 event.bytes = []
@@ -314,10 +319,17 @@ final class MuseTermUnifiedSecretLibrary {
             for event in shortcut.events {
                 guard event.transientProtectedBytes.isEmpty else { throw MuseTermSecretError.storage(.corrupt) }
                 if event.requiresEchoOff {
-                    guard event.bytes.isEmpty, let reference = event.protectedBytesReference,
-                          let id = try? Self.id(from: reference), payload.entries[id.uuidString] != nil else {
+                    guard event.bytes.isEmpty, let reference = event.protectedBytesReference, !reference.isEmpty else {
                         throw MuseTermSecretError.storage(.corrupt)
                     }
+                    if reference.hasPrefix("muse-secret-ref:") {
+                        let id = try Self.id(from: reference)
+                        guard payload.entries[id.uuidString] != nil else {
+                            throw MuseTermSecretError.storage(.corrupt)
+                        }
+                    }
+                    // Non-canonical legacy aliases may stay unresolved so the
+                    // user can repair or delete the step after an upgrade.
                 } else if event.protectedBytesReference != nil || event.appendedReturn {
                     throw MuseTermSecretError.storage(.corrupt)
                 }
@@ -362,10 +374,18 @@ final class MuseTermUnifiedSecretLibrary {
         payload.recordings = try imported.recordings.map { shortcut in
             var copy = shortcut
             for index in copy.events.indices where copy.events[index].requiresEchoOff {
-                guard let account = copy.events[index].protectedBytesReference, let id = ids[account],
-                      let captured = imported.values[account] else { throw MuseTermSecretError.storage(.legacyImportFailed) }
-                copy.events[index].protectedBytesReference = Self.reference(id)
-                copy.events[index].appendedReturn = Self.splitCaptured(captured.bytes).appendedReturn
+                guard let account = copy.events[index].protectedBytesReference else {
+                    throw MuseTermSecretError.storage(.legacyImportFailed)
+                }
+                if let id = ids[account], let captured = imported.values[account] {
+                    copy.events[index].protectedBytesReference = Self.reference(id)
+                    copy.events[index].appendedReturn = Self.splitCaptured(captured.bytes).appendedReturn
+                } else {
+                    // Keep the legacy alias unresolved. Playback stops only at
+                    // this step, while the recording and library stay usable.
+                    copy.events[index].protectedBytesReference = account
+                    copy.events[index].appendedReturn = false
+                }
             }
             return copy
         }

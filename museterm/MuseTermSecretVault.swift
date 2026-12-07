@@ -160,7 +160,9 @@ final class MuseTermSecretVault {
                                 authorization: authorization, requestProof: requestProof)
         }
         publishChange()
-        return try await store.list().first(where: { $0.id == entry.id }) ?? entry
+        // The committed entry is already known; a later lock or read failure
+        // must not turn a successful create into a reported failure.
+        return entry
     }
 
     func read(_ entry: MuseTermSecretEntry, reason: String) async throws -> String {
@@ -175,7 +177,11 @@ final class MuseTermSecretVault {
             try await store.update(updated, replacement: value, authorization: authorization)
         }
         publishChange()
-        return try await store.list().first(where: { $0.id == updated.id }) ?? updated
+        // Preserve the metadata the caller already has instead of re-reading
+        // the library after the commit.
+        return MuseTermSecretEntry(id: updated.id, name: updated.name,
+                                   source: entry.source, valueType: entry.valueType,
+                                   references: entry.references)
     }
 
     func delete(_ entry: MuseTermSecretEntry) async throws {
