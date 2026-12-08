@@ -1,8 +1,12 @@
 # MuseTerm 架构
 
-> 当前版本：v1.271.0
+> 当前版本：v1.271.0-rc2
 
 MuseTerm 是 macOS SwiftUI/AppKit 应用。SwiftTerm 负责终端渲染；独立 Runtime 可以持有 PTY、会话和回放，让关闭界面不必终止终端进程。Runtime 的升级与兼容边界见 [运行时升级](docs/UPGRADING_QTERM_RUNTIME.md) 和 [事件与等待契约](docs/RUNTIME_EVENTS_WAIT.md)。产品功能及 CLI 分发见 [产品概览](PRODUCT_OVERVIEW.md)。
+
+## 发布质量检查
+
+GitHub Actions 的 Release Checks 仅执行 Ruby 元数据／标签检查与回归测试，以 `contents: read` 运行并上传 JSON／Markdown 报告。PR 校验 head 树；历史标签手动检查由默认分支校验器读取独立标签检出，校验版本全等、干净树和默认分支祖先关系。签名、公证、安装包上传、appcast 和 GitHub Release 继续由 new83d 唯一发布引擎处理，CI 不持有发布凭据或写入 Release。操作说明见 [发布说明](docs/RELEASING.md)。
 
 ## 文件传输
 
