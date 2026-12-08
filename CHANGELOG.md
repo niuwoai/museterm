@@ -7,6 +7,8 @@
 - Streamable HTTP（`2025-11-25`）：`POST /mcp` 支持 JSON 与单事件 SSE，`GET` 明确 405，`DELETE` 结束会话；默认关闭、仅监听 loopback，逐请求 Bearer、Host／Origin 校验与会话隔离。
 - 终端执行上下文：录制显式标记与 SSH 目标 hook 规则合并为 runtime 权威状态；受限 token 在上下文冲突时拒绝租约、输入与播放，标记先于首字节，冲突时撤销旧租约并清空待写队列。
 - 侧栏新增 `agy` Agent 检测与本地化 AGY 文字徽标；未添加未经证实的 working／idle 屏幕规则。
+- 受控密钥使用 `secret_use`：Agent 只传注册模板 UUID 与 `muse-secret-ref` 绑定；本机审批绑定 tab／generation／control epoch／模板版本／策略版本，明文仅经 runtime 受保护 stdin 通道投递，默认只回固定状态，声明字段才投影。
+- `secret_capture_kubernetes` 请求校验与 fail-closed 路径：当前受保护通道无法证明已登录 tab 的集群身份，固定返回 `protected_channel_unavailable`，不落库、不降级 shell。
 
 ### Changed
 - 版本号等待三阶段功能完成后按仓库规则统一确定；当前候选仍标记 1.271.0-rc2（Build 425）。

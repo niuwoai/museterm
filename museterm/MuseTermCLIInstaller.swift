@@ -231,7 +231,7 @@ def session_tunnels_payload(state)
   }
 end
 
-def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, column: nil, row: nil, button: nil, directory: nil, profile: nil, shortcut: nil, steps: nil, replace: nil, requires_user_authentication: nil, allows_automation_playback: nil, tunnel_name: nil, target_host: nil, target_port: nil, local_port: nil, timeout_seconds: 3.0, agent_kind: nil, agent_report: nil, event_cursor: nil, event_limit: nil, wait_spec: nil, attention_id: nil, attention_version: nil, project_request: nil, preview_request: nil, secret_name: nil)
+def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, column: nil, row: nil, button: nil, directory: nil, profile: nil, shortcut: nil, steps: nil, replace: nil, requires_user_authentication: nil, allows_automation_playback: nil, tunnel_name: nil, target_host: nil, target_port: nil, local_port: nil, timeout_seconds: 3.0, agent_kind: nil, agent_report: nil, event_cursor: nil, event_limit: nil, wait_spec: nil, attention_id: nil, attention_version: nil, project_request: nil, preview_request: nil, secret_name: nil, profile_id: nil, operation_arguments: nil, secret_bindings: nil, capture_request: nil)
   received = false
   timeout_seconds = timeout_seconds.to_f
   raise "timeout must be positive." if timeout_seconds <= 0
@@ -265,6 +265,10 @@ def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, column: nil
     "projectRequest" => project_request,
     "previewRequest" => preview_request,
     "secretName" => secret_name,
+    "profileID" => profile_id,
+    "operationArguments" => operation_arguments,
+    "secretBindings" => secret_bindings,
+    "captureRequest" => capture_request,
     "secretExpiresAt" => (Time.now.to_f + timeout_seconds if action == "secret_generate"),
     "waitSpec" => wait_spec, "attentionID" => attention_id, "attentionVersion" => attention_version,
     "agentKind" => agent_kind, "agentReport" => agent_report,
@@ -1158,6 +1162,10 @@ def call_tool(name, args)
     tool_result_text(args["metadata"] ? JSON.pretty_generate(response) : (response["message"] || "ok"))
   when "secret_generate"
     tool_result_text(JSON.generate(secret_generate_tool(args)))
+  when "secret_use"
+    tool_result_text(JSON.generate(secret_use_tool(args)))
+  when "secret_capture_kubernetes"
+    tool_result_text(JSON.generate(secret_capture_tool(args)))
   when "send_text"
     response = send_request(action: "input", tab: args["tab"], text: args.fetch("text"), timeout_seconds: args["timeout"] || 3.0)
     raise(response["error"] || "request failed") unless response["ok"]

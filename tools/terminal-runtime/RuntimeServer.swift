@@ -174,7 +174,8 @@ final class RuntimeServer {
             TerminalRuntimeLimits.bindAgentIfUnboundFeature,
                              TerminalRuntimeLimits.eventWaitFeature, TerminalRuntimeLimits.commandLifecycleFeature,
                              TerminalRuntimeLimits.terminalAttentionFeature, TerminalRuntimeLimits.outputGridFeature,
-                             TerminalRuntimeLimits.replayRedrawFeature, TerminalRuntimeLimits.executionContextFeature]
+                             TerminalRuntimeLimits.replayRedrawFeature, TerminalRuntimeLimits.executionContextFeature,
+                             TerminalRuntimeLimits.secretOperationFeature]
         do {
             guard request.protocolVersion == TerminalRuntimeLimits.protocolVersion else {
                 response.ok = false; response.error = "incompatible_protocol"; return response
@@ -228,7 +229,7 @@ final class RuntimeServer {
                 session.refresh()
                 try session.validate(request)
                 if request.executionIdentity != nil,
-                   ![.releaseControl, .close, .observeSSHConnection].contains(request.action) {
+                   ![.releaseControl, .close, .observeSSHConnection, .protectedOperation].contains(request.action) {
                     try session.validateExecutionIdentity(request)
                 }
                 switch request.action {
@@ -269,6 +270,14 @@ final class RuntimeServer {
                 case .redrawAfterReplayGap: try session.redrawAfterReplayGap(request)
                 case .acquireControl, .renewControl, .releaseControl: try session.updateControl(request)
                 case .addExecutionContexts, .observeSSHConnection: try session.changeExecutionContext(request)
+                case .protectedOperation:
+                    guard request.executionIdentity?.purpose == .secretUse,
+                          request.controlEpoch == session.controlEpoch,
+                          let protected = request.protectedRequest,
+                          protected.operationID == request.id,
+                          session.running else { throw RuntimeFailure.contextDenied }
+                    try session.authorizeProtectedOperation(request.executionIdentity)
+                    response.protectedResult = RuntimeProtectedOperation.run(protected)
                 case .close:
                     try session.validate(request, control: true)
                     session.close()
@@ -287,7 +296,7 @@ final class RuntimeServer {
             }
             if [.create, .restartExited, .bindAgent, .bindAgentIfUnbound, .reportAgent, .input, .resize, .redrawAfterReplayGap, .close,
                 .acquireControl, .renewControl, .releaseControl, .acknowledgeAttention, .configureReminders,
-                .addExecutionContexts, .observeSSHConnection].contains(request.action) {
+                .addExecutionContexts, .observeSSHConnection, .protectedOperation].contains(request.action) {
                 replies[request.id] = response; replyOrder.append(request.id)
                 replyExecutionScopes[request.id] = executionScope
                 if replyOrder.count > Self.maximumRememberedRequests {

@@ -264,6 +264,28 @@ final class TerminalRuntimeSessionHandle {
         }
     }
 
+    func protectedOperation(_ request: TerminalRuntimeProtectedRequest,
+                            executionIdentity: TerminalRuntimeExecutionIdentity,
+                            completion: @escaping (Result<TerminalRuntimeProtectedResult, Error>) -> Void) {
+        guard connected, let info, info.running,
+              features.contains(TerminalRuntimeLimits.secretOperationFeature) else {
+            completion(.failure(TerminalRuntimeConnectionError.rejected("protected_channel_unavailable"))); return
+        }
+        io.perform(.protectedOperation, expected: info, executionIdentity: executionIdentity,
+                   protectedRequest: request) { result in
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let response):
+                    guard let protected = response.protectedResult else {
+                        completion(.failure(TerminalRuntimeConnectionError.invalidResponse)); return
+                    }
+                    completion(.success(protected))
+                case .failure(let error): completion(.failure(error))
+                }
+            }
+        }
+    }
+
     func reconnect() {
         reconnecting = true
         onRecovering?()
@@ -659,6 +681,7 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
                  assignedExecutionContexts: Set<String>? = nil,
                  sshConnectionEvidence: TerminalSSHConnectionEvidence? = nil,
                  executionIdentity: TerminalRuntimeExecutionIdentity? = nil,
+                 protectedRequest: TerminalRuntimeProtectedRequest? = nil,
                  completion: ((Result<TerminalRuntimeResponse, Error>) -> Void)? = nil) {
         commands.async { [self] in
             guard !isStopped else { completion?(.failure(TerminalRuntimeConnectionError.cancelled)); return }
@@ -672,6 +695,7 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
                 case .bindAgentIfUnbound: feature = TerminalRuntimeLimits.bindAgentIfUnboundFeature
                 case .redrawAfterReplayGap: feature = TerminalRuntimeLimits.replayRedrawFeature
                 case .addExecutionContexts, .observeSSHConnection: feature = TerminalRuntimeLimits.executionContextFeature
+                case .protectedOperation: feature = TerminalRuntimeLimits.secretOperationFeature
                 default: feature = nil
                 }
                 let info = try current(connection, expected: expected, requiring: feature)
@@ -690,6 +714,7 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
                 request.assignedExecutionContexts = assignedExecutionContexts
                 request.sshConnectionEvidence = sshConnectionEvidence
                 request.executionIdentity = executionIdentity
+                request.protectedRequest = protectedRequest
                 if [.addExecutionContexts, .observeSSHConnection].contains(action) { request.source = .human }
                 let response = try connection.request(request)
                 if let info = response.session { onState?(info) }

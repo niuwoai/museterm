@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 struct TerminalToolPaths {
@@ -438,6 +439,10 @@ struct TerminalToolCommandBlockSnapshot: Codable, Equatable {
 struct TerminalToolRequest: Codable {
     var scopedTokenID: UUID? = nil
     var transport: MCPTransport? = nil
+    var profileID: UUID? = nil
+    var secretBindings: [String: String]? = nil
+    var operationArguments: [String: TerminalSecretOperationValue]? = nil
+    var captureRequest: TerminalSecretCaptureRequest? = nil
     var secretName: String? = nil
     var secretExpiresAt: TimeInterval? = nil
     var previewRequest: TerminalPreviewRequest? = nil
@@ -505,6 +510,8 @@ struct TerminalToolShortcutSummary: Codable {
 
 struct TerminalToolResponse: Codable {
     var secretReference: String? = nil
+    var secretOperationStatus: String? = nil
+    var secretOperationFields: [String: TerminalRuntimeProtectedValue]? = nil
     var projectResult: TerminalProjectToolResult? = nil
     var waitResult: TerminalWaitResult? = nil
     var attentionItems: [TerminalAttentionItem]? = nil
@@ -677,6 +684,10 @@ final class TerminalToolBridge {
         return !identity.denies(action: request.action)
     }
 
+    private func runtimeTransport(_ request: TerminalToolRequest) -> TerminalRuntimeExecutionTransport {
+        (request.transport ?? .stdio) == .http ? .http : .stdio
+    }
+
     /// A request is scoped when the App authenticated a bearer token, whether
     /// through the HTTP pipeline (token ID only) or a stdio environment bearer.
     private func isScoped(_ request: TerminalToolRequest) -> Bool {
@@ -722,7 +733,8 @@ final class TerminalToolBridge {
         if request.clientID == nil, let identity = principal(for: request),
            ["list_tabs", "read_screen", "read_history", "read_commands", "play_shortcut",
             "takeover_tab", "renew_tab_control", "release_tab", "send_text", "send_key",
-            "input", "get_agent_state", "bind_agent", "report_agent_state"].contains(request.action),
+            "input", "get_agent_state", "bind_agent", "report_agent_state",
+            "secret_use", "secret_capture_kubernetes"].contains(request.action),
            !identity.denies(action: request.action) {
             do { try principalStore.recordUse(id: tokenID) }
             catch { NSLog("MuseTerm MCP token usage metadata could not be saved") }
@@ -929,6 +941,11 @@ final class TerminalToolBridge {
                 } else if request.action == "secret_generate" {
                     if let rejection = startSecretGeneration(request, file: file, data: data) { response = rejection }
                     else { handledCount += 1; continue }
+                } else if request.action == "secret_use" {
+                    if let rejection = startSecretUse(request, file: file) { response = rejection }
+                    else { handledCount += 1; continue }
+                } else if request.action == "secret_capture_kubernetes" {
+                    response = handleSecretCapture(request)
                 } else if handleRuntimeAgentRequest(request) || handleRuntimeControlRequest(request) || handleRuntimeInputRequest(request) {
                     response = nil
                 } else if let waiting = try handleWaitRequest(request) {
@@ -1011,6 +1028,170 @@ final class TerminalToolBridge {
     }
 
     private static let maximumSecretRequestLifetime: TimeInterval = 40
+
+    /// Agent submits references and a template ID only. The App reads the
+    /// plaintext, shows a value-free approval, and delivers it to the template
+    /// over the runtime's stdin channel. Nothing secret enters this request file.
+    private func startSecretUse(_ request: TerminalToolRequest, file: URL) -> TerminalToolResponse? {
+        let fileID = file.deletingPathExtension().lastPathComponent
+        func result(status: String? = nil, fields: [String: TerminalRuntimeProtectedValue]? = nil,
+                    error: String? = nil) -> TerminalToolResponse {
+            var response = TerminalToolResponse(id: fileID, ok: error == nil && status == "succeeded",
+                snapshotSequence: snapshotSequence, action: "secret_use", message: status, error: error)
+            response.secretOperationStatus = status
+            response.secretOperationFields = fields
+            return response
+        }
+        guard workspace?.preferences?.toolBridgeWritesEnabled == true,
+              let tabID = request.tab.flatMap(UUID.init),
+              let tab = workspace?.sessionRegistry.sessions[tabID],
+              let handle = tab.controller.runtimeHandle,
+              let info = handle.info, info.running, handle.connected,
+              let safety = info.executionSafety,
+              let profileID = request.profileID,
+              let principal = principal(for: request), case .token(let record) = principal,
+              principal.allows(tool: .secretUse) else {
+            return result(error: "secret_use_denied")
+        }
+        guard principal.allowsExecution(in: safety, generation: info.generation) else {
+            return result(error: "secret_use_denied")
+        }
+        let registry = TerminalSecretOperationRegistry(directory: location.root)
+        let template: TerminalSecretOperationTemplate
+        do {
+            guard let found = try registry.template(id: profileID) else {
+                return result(error: "template_unavailable")
+            }
+            template = found
+        } catch { return result(error: "template_unavailable") }
+        let rawBindings = request.secretBindings ?? [:]
+        var bindings: [String: UUID] = [:]
+        for (slot, reference) in rawBindings {
+            let prefix = "muse-secret-ref:"
+            guard reference.hasPrefix(prefix), let id = UUID(uuidString: String(reference.dropFirst(prefix.count))) else {
+                return result(error: "invalid_binding")
+            }
+            bindings[slot] = id
+        }
+        let parameters = request.operationArguments ?? [:]
+        let target = TerminalSecretUseCoordinator.Target(tabID: tabID, generation: info.generation,
+            controlEpoch: info.controlEpoch, tabTitle: tab.tabTitle)
+        let runtimeIdentity: TerminalRuntimeExecutionIdentity
+        do {
+            guard let identity = try principal.runtimeExecutionIdentity(connectionID: record.id,
+                    transport: runtimeTransport(request), purpose: .secretUse) else {
+                return result(error: "secret_use_denied")
+            }
+            runtimeIdentity = identity
+        } catch { return result(error: "secret_use_denied") }
+        let coordinator = TerminalSecretUseCoordinator(
+            readSecret: { secretID, maximumBytes in
+                let entries = try await MuseTermSecretVault.shared.list()
+                guard let entry = entries.first(where: { $0.id == secretID }) else {
+                    throw TerminalSecretOperationError.invalidBinding
+                }
+                let value = try await MuseTermSecretVault.shared.read(entry,
+                    reason: L10n.format("secrets.auth.tool_use", template.name))
+                let data = Data(value.utf8)
+                guard !data.isEmpty, data.count <= maximumBytes else {
+                    throw TerminalSecretOperationError.invalidBinding
+                }
+                return data
+            },
+            approve: { approval in
+                let alert = NSAlert()
+                alert.messageText = L10n.format("mcp.secret_use.title", approval.templateName)
+                alert.informativeText = L10n.format("mcp.secret_use.message", approval.targetSummary, approval.tabTitle)
+                alert.addButton(withTitle: L10n.string("mcp.secret_use.confirm"))
+                alert.addButton(withTitle: L10n.string("action.cancel"))
+                return alert.runModal() == .alertFirstButtonReturn
+            },
+            execute: { protectedRequest, identity in
+                try await withCheckedThrowingContinuation { continuation in
+                    handle.protectedOperation(protectedRequest, executionIdentity: identity) {
+                        continuation.resume(with: $0)
+                    }
+                }
+            },
+            audit: { [weak self] record in self?.auditSecretOperation(record) }
+        )
+        let requestFile = file
+        Task { [weak self] in
+            let outcome = await coordinator.run(template: template, parameters: parameters, bindings: bindings,
+                identity: runtimeIdentity, target: target,
+                currentPrincipal: { [weak self] in self?.principal(for: request) },
+                currentTarget: { [weak tab, weak handle] in
+                    guard let tab, let info = handle?.info, info.running,
+                          let safety = info.executionSafety, safety.generation == info.generation else { return nil }
+                    return .init(tabID: tab.id, generation: info.generation,
+                                 controlEpoch: info.controlEpoch, tabTitle: tab.tabTitle)
+                },
+                currentTemplate: { try? registry.template(id: profileID) })
+            guard let self else { return }
+            let reply: TerminalToolResponse
+            switch outcome {
+            case .success(let value):
+                reply = result(status: value.status, fields: value.fields)
+            case .failure(let error):
+                reply = result(error: error.rawValue)
+            }
+            try? FileManager.default.removeItem(at: requestFile)
+            self.write(response: reply)
+        }
+        return nil
+    }
+
+    private func handleSecretCapture(_ request: TerminalToolRequest) -> TerminalToolResponse {
+        func result(_ error: String) -> TerminalToolResponse {
+            TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
+                action: request.action, message: nil, error: error)
+        }
+        guard workspace?.preferences?.toolBridgeWritesEnabled == true,
+              let tabID = request.tab.flatMap(UUID.init),
+              let tab = workspace?.sessionRegistry.sessions[tabID],
+              let info = tab.runtimeInfo, info.running,
+              let safety = info.executionSafety,
+              let capture = request.captureRequest,
+              let principal = principal(for: request), case .token(let record) = principal,
+              principal.allows(tool: .secretCapture) else {
+            return result("secret_capture_denied")
+        }
+        guard principal.allowsExecution(in: safety, generation: info.generation),
+              let identity = try? principal.runtimeExecutionIdentity(connectionID: record.id,
+                  transport: runtimeTransport(request), purpose: .secretCapture) else {
+            return result("secret_capture_denied")
+        }
+        let coordinator = TerminalSecretCaptureCoordinator()
+        let target = TerminalSecretUseCoordinator.Target(tabID: tabID, generation: info.generation,
+            controlEpoch: info.controlEpoch, tabTitle: tab.tabTitle)
+        let bound = TerminalSecretCaptureRequest(tabID: tabID, generation: info.generation,
+            context: capture.context, namespace: capture.namespace, resourceName: capture.resourceName,
+            dataKey: capture.dataKey, destinationName: capture.destinationName)
+        switch coordinator.run(bound, identity: identity, principal: principal, target: target) {
+        case .success(let reference):
+            var response = TerminalToolResponse(id: request.id, ok: true, snapshotSequence: snapshotSequence,
+                action: request.action, message: "stored", error: nil)
+            response.secretReference = reference
+            response.secretOperationStatus = "stored"
+            return response
+        case .failure(let error): return result(error.rawValue)
+        }
+    }
+
+    private func auditSecretOperation(_ record: [String: String]) {
+        do {
+            let file = location.root.appendingPathComponent("secret-operations-audit.jsonl")
+            if !FileManager.default.fileExists(atPath: file.path) {
+                guard FileManager.default.createFile(atPath: file.path, contents: nil,
+                    attributes: [.posixPermissions: 0o600]) else { return }
+            }
+            let handle = try FileHandle(forWritingTo: file)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]))
+            try handle.write(contentsOf: Data([0x0A]))
+        } catch { NSLog("MuseTerm secret operation audit could not be saved") }
+    }
 
     /// Runtime operations finish asynchronously. Publishing an OK response when
     /// an operation is merely queued would misrepresent ownership to CLI/MCP.

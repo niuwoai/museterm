@@ -36,12 +36,21 @@ final class RuntimeExecutionSecurity {
         guard let record = records.first(where: { $0.id == identity.tokenID }) else { return false }
         let policy = record.executionContexts ?? .init()
         let purposeAllowed: Bool
-        if let recordingID = identity.recordingID {
-            purposeAllowed = record.permissions.contains("recording.playback")
-                && identity.recordingDigest?.utf8.count == 64
-                && record.recordings?.allows(recordingID) == true
-        } else {
-            purposeAllowed = identity.recordingDigest == nil && record.permissions.contains("terminal.control")
+        switch identity.purpose {
+        case .secretUse:
+            purposeAllowed = record.permissions.contains("secret.use")
+                && identity.recordingID == nil && identity.recordingDigest == nil
+        case .secretCapture:
+            purposeAllowed = record.permissions.contains("secret.capture")
+                && identity.recordingID == nil && identity.recordingDigest == nil
+        case .terminal:
+            if let recordingID = identity.recordingID {
+                purposeAllowed = record.permissions.contains("recording.playback")
+                    && identity.recordingDigest?.utf8.count == 64
+                    && record.recordings?.allows(recordingID) == true
+            } else {
+                purposeAllowed = identity.recordingDigest == nil && record.permissions.contains("terminal.control")
+            }
         }
         return record.revokedAt == nil && now < record.expiresAt
             && record.policyVersion == identity.policyVersion && purposeAllowed

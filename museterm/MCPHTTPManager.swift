@@ -97,7 +97,9 @@ final class MCPHTTPManager: ObservableObject {
             ("play_shortcut", "Play a permitted recording in a tab."),
             ("takeover_tab", "Take the AI lease of a tab."),
             ("renew_tab_control", "Renew the AI lease."),
-            ("release_tab", "Release the AI lease.")
+            ("release_tab", "Release the AI lease."),
+            ("secret_use", "Run a registered operation template with secret references."),
+            ("secret_capture_kubernetes", "Request one named Kubernetes Secret field as a local reference.")
         ]
         let entries = tools.compactMap { name, description -> MCPHTTPJSON? in
             guard !principal.denies(action: name) else { return nil }

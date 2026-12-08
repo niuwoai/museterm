@@ -16,6 +16,10 @@ CLI/MCP 的工具桥按 principal 鉴权：旧 Keychain 配对保留既有行为
 
 终端安全上下文由录制显式标记与按实际 SSH 配置目标匹配的 hook 规则合并，存于 runtime 独立的权威状态（绑定 tab UUID／generation／revision）。受限 token 在上下文冲突或 unknown 时拒绝；写入前持久化标记，冲突时撤销租约并清空待写队列；重连保留标记并降为 unknown，仅本机显式确认可清除。
 
+## 受控密钥操作
+
+`secret_use` 只接受本机注册的操作模板（绝对程序、固定参数、白名单参数、声明 binding slot、超时与可选输出投影）。App 读取引用对应的明文，经 value-free 审批绑定 tab UUID／generation／control epoch／模板版本／策略版本后，通过 runtime 的受保护 stdin 通道交给模板；明文不进 argv、shell、录制、回放、剪贴板、请求文件、日志或模型结果。runtime 默认只返回固定状态，原始 stdout/stderr 不可见。`secret_capture_kubernetes` 目前 fail-closed：现有 runtime 无法证明与已登录 tab 的集群身份绑定，返回 `protected_channel_unavailable`，不以本机 kubeconfig 或 shell 输出替代。
+
 ## AI 控制租约
 
 Runtime 使用单调时钟管理 120 秒租约，AI 输入与显式续租刷新期限；普通输出、事件等待和状态查询不续租。App 按同一 generation 内的 revision 单调投影会话状态，所有回调入口都拒绝更旧的状态，避免乱序 Agent 响应覆盖接管／释放／续租。接管与续租的主线程 ACK 完成前检查当前 generation、controlEpoch、owner 和到期时间，已被较新释放状态取代的成功响应不能继续报告成功。该检查不重新接管、不延长后台租约。

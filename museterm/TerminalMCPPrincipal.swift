@@ -88,6 +88,10 @@ nonisolated enum MCPToolPermission: String, Codable, CaseIterable, Sendable {
             return [.recordingEdit]
         case "secret_generate":
             return [.secretGenerate]
+        case "secret_use":
+            return [.secretUse]
+        case "secret_capture_kubernetes":
+            return [.secretCapture]
         default:
             return nil
         }
@@ -332,9 +336,11 @@ extension MCPPrincipal {
     /// Derived only from the App's authenticated token record, never a raw tool
     /// argument. The runtime reloads this token's policy on every write.
     func runtimeExecutionIdentity(connectionID: UUID, transport: TerminalRuntimeExecutionTransport = .stdio,
+                                  purpose: TerminalRuntimeExecutionPurpose = .terminal,
                                   recording: TerminalShortcut? = nil) throws -> TerminalRuntimeExecutionIdentity? {
         guard case .token(let record) = self else { return nil }
         return .init(tokenID: record.id, policyVersion: record.policyVersion, connectionID: connectionID,
-                     transport: transport, recordingID: recording?.id, recordingDigest: try recording?.executionFingerprint())
+                     transport: transport, purpose: purpose,
+                     recordingID: recording?.id, recordingDigest: try recording?.executionFingerprint())
     }
 }

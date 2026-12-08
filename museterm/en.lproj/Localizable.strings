@@ -1641,6 +1641,10 @@
 "attention.title" = "Pending items";
 "agent.kind.willdeep" = "WillDeep";
 "agent.kind.agy" = "AGY";
+"mcp.secret_use.title" = "Use a secret for “%@”?";
+"mcp.secret_use.message" = "MuseTerm will read the bound secret and pass it to %@ in tab “%@”. The value is not shown here or sent to the agent.";
+"mcp.secret_use.confirm" = "Use Secret";
+"secrets.auth.tool_use" = "Allow a tool operation template to use the secret “%@”";
 "project.default" = "Project";
 "project.create" = "New project";
 "project.rename" = "Rename project";

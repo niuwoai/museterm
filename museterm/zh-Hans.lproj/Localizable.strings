@@ -1641,6 +1641,10 @@
 "attention.title" = "待处理事项";
 "agent.kind.willdeep" = "WillDeep";
 "agent.kind.agy" = "AGY";
+"mcp.secret_use.title" = "为“%@”使用密钥？";
+"mcp.secret_use.message" = "MuseTerm 将读取绑定的密钥并交给 %@，目标标签为“%@”。密钥值不会在此显示，也不会发送给 Agent。";
+"mcp.secret_use.confirm" = "使用密钥";
+"secrets.auth.tool_use" = "允许工具操作模板使用密钥“%@”";
 "project.default" = "项目";
 "project.create" = "新建项目";
 "project.rename" = "重命名项目";

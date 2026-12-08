@@ -291,6 +291,7 @@
 				"$(SRCROOT)/museterm/TerminalExecutionContextHooks.swift",
 				"$(SRCROOT)/museterm/TerminalToolPrivateWriter.swift",
 				"$(SRCROOT)/tools/terminal-runtime/RuntimeExecutionSecurity.swift",
+				"$(SRCROOT)/tools/terminal-runtime/RuntimeProtectedOperation.swift",
 				"$(SRCROOT)/museterm/TerminalRuntimeReplyPolicy.swift",
 				"$(SRCROOT)/museterm/TerminalRuntimeOutputJournal.swift",
 				"$(SRCROOT)/museterm/TerminalAgentState.swift",

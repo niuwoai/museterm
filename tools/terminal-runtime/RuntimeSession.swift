@@ -224,6 +224,17 @@ final class RuntimeSession {
         }
     }
 
+    /// Protected operations need no terminal lease, but must still prove the
+    /// current token policy, purpose and unbound-or-matching lease identity.
+    func authorizeProtectedOperation(_ identity: TerminalRuntimeExecutionIdentity?) throws {
+        guard let identity, executionSecurity.allows(identity) else {
+            throw RuntimeFailure.contextDenied
+        }
+        if let bound = leaseExecutionIdentity, bound != identity {
+            throw RuntimeFailure.contextDenied
+        }
+    }
+
     private func revokeConflictingExecutionLease() {
         if let identity = leaseExecutionIdentity, !executionSecurity.allows(identity) {
             releaseControl()
