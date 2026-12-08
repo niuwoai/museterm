@@ -10,7 +10,8 @@
 
 ## 发布前仍需人工/真机验证
 
-1. **真实 Touch ID**：密钥查看/复制 60 秒窗口、`secret_use` 审批、拒绝/取消/超时；硬件指纹不可用时的错误呈现。
+1. **签名权限**：发布 DMG 必须使用 `museterm/SecretsVault.entitlements` 并嵌入含 `ZH2S7D6PL6.im.some.museterm` 与 keychain-access-groups 的 Developer ID 描述文件。验收前用 `codesign -d --entitlements :-` 确认 `com.apple.application-identifier`，并检查 `embedded.provisionprofile`；缺失时密钥功能报 `errSecMissingEntitlement(-34018)`。已安装 1.271.0 也存在该缺口。
+2. **真实 Touch ID**：密钥查看/复制 60 秒窗口、`secret_use` 审批、拒绝/取消/超时；硬件指纹不可用时的错误呈现。
 2. **签名发行 App**：签名、公证、staple 后的 App 中上述流程；失活、睡眠、窗口关闭撤销；剪贴板 15 秒清理。
 3. **外部 MCP 客户端**：至少一个真实 stdio 客户端与一个 Streamable HTTP 客户端完成 initialize/tools list/call、会话删除、过期/撤销、取消与错误码。
 4. **真实 SSH**：按 host/port/user hook 命中 production；重连不清标；ProxyJump/嵌套保持 unknown；受限 token 被拒绝。

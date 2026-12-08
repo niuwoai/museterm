@@ -26,7 +26,7 @@
 
 ## 构建和验收
 
-- 文件库不需要 Data Protection Keychain 的专用 entitlement 或描述文件。正常发行签名、公证和触控 ID 的系统要求不变。
+- 发布构建必须使用 `museterm/SecretsVault.entitlements`（`com.apple.application-identifier = $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)`）并嵌入包含该 App ID 与 keychain-access-groups 的 Developer ID 描述文件。缺少此权限时 `MuseTermSecretVault.signedAccessGroup` 为 nil，密钥查看、复制、`secret_use` 与生成会返回 `errSecMissingEntitlement(-34018)`；已安装的 1.271.0 同样缺少该权限，属于既有发布配置缺口。文件库不需要 Data Protection Keychain 的专用 entitlement 或描述文件。正常发行签名、公证和触控 ID 的系统要求不变。
 - 自动化测试仅使用合成值和隔离临时目录，覆盖文件权限、重启读回、重命名及轮换、损坏或缺加密密钥时保留数据、提交前取消不落盘和插件访问拒绝。[Ruby 契约测试](../scripts/test/museterm_secret_bridge_test.rb)覆盖生成、取消、回执及读写边界。
 - 发行验收仍需在签名 App 的真实 macOS 登录会话中验证触控 ID、文件库存取、授权取消、前后台切换和剪贴板清理。旧钥匙串实现的验证不能代替这项验收。
 
