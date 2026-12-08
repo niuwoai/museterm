@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.272.0-rc2] - 2026-12-08
+
+### Fixed
+- Agent 徽标在状态未知时只显示品牌图标（`agy` 仍显示 AGY 文字），不再叠加问号角标；working、idle、blocked、exited 角标保持不变，辅助说明仍标明状态未知。
+
+### Changed
+- 版本更新为 **1.272.0-rc2**（Build **426**）。
+
 ## [1.272.0-rc1] - 2026-12-08
 
 ### Added

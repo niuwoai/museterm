@@ -1,6 +1,6 @@
-# 1.272.0-rc1 发布前验收清单
+# 1.272.0-rc2 发布前验收清单
 
-版本：1.272.0-rc1（Build 425）；基线提交 `d7f0cf4`；候选分支 `feature/ai-control-lease-1271`。本文只用于发布前核对，不代表已发布或已通过真机验收。
+版本：1.272.0-rc2（Build 426）；基线提交 `d7f0cf4`；候选分支 `feature/ai-control-lease-1271`。本文只用于发布前核对，不代表已发布或已通过真机验收。
 
 ## 自动化已验证
 
@@ -18,10 +18,10 @@
 5. **真实 Kubernetes**：当前 `secret_capture_kubernetes` 固定 fail-closed，未实现受控 tab 集群通道；发布说明必须明确该功能不可用，不能用本机 kubeconfig 或 shell 代替验证。
 6. **HTTP 边界**：未实现持续 SSE 心跳/进度、GET 事件流、恢复重放、OAuth、TLS、局域网绑定与浏览器 CORS；如首发承诺这些能力，需先补实现与测试。
 7. **受控模板信任边界**：模板执行器信任本机注册的绝对程序；恶意模板可自行外传密钥。发布说明需注明只注册可信程序。
-8. **升级路径**：已安装 1.271.0（Build 424）→ 1.272.0-rc1（Build 425）；确认 Sparkle `sparkle:version` 使用 Build、签名与 appcast 校验、回滚到 1.271.0 的备份可用。
+8. **升级路径**：已安装 1.271.0（Build 424）→ 1.272.0-rc2（Build 426）；确认 Sparkle `sparkle:version` 使用 Build、签名与 appcast 校验、回滚到 1.271.0 的备份可用。
 9. **发布引擎**：尚未调用；不打 tag、不推送、不安装、不发布、不重启正在运行的 MuseTerm。
 
 ## 版本一致性
 
-- `AppVersion.value`、`MARKETING_VERSION`、CHANGELOG、PRODUCT_OVERVIEW、ARCHITECTURE、密钥边界文档均为 `1.272.0-rc1` / Build `425`。
-- 最终版本号下的联合回归 **147/147 通过，0 失败／0 跳过**：`.derivedData/Logs/Test/Test-museterm-2026.12.08_17-14-28-+0800.xcresult`。
+- `AppVersion.value`、`MARKETING_VERSION`、CHANGELOG、PRODUCT_OVERVIEW、ARCHITECTURE、密钥边界文档均为 `1.272.0-rc2` / Build `426`。
+- 最终版本号下的关键回归 **68/68 通过，0 失败／0 跳过**：`.derivedData/Logs/Test/Test-museterm-2026.12.08_17-54-43-+0800.xcresult`（Agent 徽标/状态/CLI＋受控密钥/principal/上下文/HTTP）。
