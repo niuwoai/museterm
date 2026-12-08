@@ -36,6 +36,7 @@ struct SettingsView: View {
     @State private var cliInstallMessage = ""
     @State private var toolBridgeAccessMessage = ""
     @ObservedObject private var pluginStore = TerminalPluginStore.shared
+    @StateObject private var mcpHTTP = MCPHTTPManager.shared
     @State private var pluginPackageName = ""
     @State private var pluginStatusMessage = ""
     @State private var pluginNodePath = UserDefaults.standard.string(forKey: TerminalPluginSettings.nodePathKey) ?? ""
@@ -914,6 +915,18 @@ struct SettingsView: View {
                     Label(L10n.string("settings.tools.copy_path"), systemImage: "doc.on.doc")
                 }
             }
+
+            Divider()
+            MCPAccessSettings(
+                httpEnabled: Binding(get: { mcpHTTP.isEnabled }, set: { mcpHTTP.setEnabled($0) }),
+                httpPort: Binding(get: { mcpHTTP.configuredPort }, set: { mcpHTTP.setPort($0) }),
+                httpStatus: mcpHTTP.status,
+                stdioStatus: L10n.string(TerminalToolAccess.isPaired()
+                    ? "settings.tools.client_paired" : "settings.tools.client_unpaired"),
+                recordings: [],
+                store: TerminalToolBridge.shared.principalRegistry,
+                onPolicyChange: { Task { await mcpHTTP.policyChanged() } }
+            )
 
             if !cliInstallMessage.isEmpty {
                 Text(cliInstallMessage)

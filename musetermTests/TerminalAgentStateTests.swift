@@ -169,7 +169,7 @@ final class TerminalAgentStateTests: XCTestCase {
         monitor.observe(kind: .claude, runID: UUID(), source: .foregroundProcess, screen: "Done!", now: now)
         XCTAssertEqual(monitor.snapshot?.activity, .unknown)
         monitor.foregroundLost(now: now)
-        XCTAssertEqual(monitor.snapshot?.reason, .foregroundLost)
+        XCTAssertNil(monitor.snapshot, "An observed CLI that leaves the foreground must clear its badge")
         XCTAssertNil(monitor.snapshot?.lastResult)
     }
 
@@ -184,9 +184,26 @@ final class TerminalAgentStateTests: XCTestCase {
 
     func testCommandIdentificationRejectsLogsPipelinesAndHelp() {
         XCTAssertEqual(TerminalAgentScreenRules.launchedKind(command: "/usr/local/bin/codex resume"), .codex)
-        for command in ["echo codex", "cat README.md", "codex --help", "codex --version", "codex | tee log", "claude; echo done", "ssh host codex"] {
+        XCTAssertEqual(TerminalAgentScreenRules.launchedKind(command: "/Users/rocky/.local/bin/agy"), .agy)
+        XCTAssertEqual(TerminalAgentScreenRules.launchedKind(command: "agy"), .agy)
+        for command in ["echo codex", "cat README.md", "codex --help", "codex --version", "codex | tee log", "claude; echo done", "ssh host codex",
+                        "echo agy", "agy --help", "agy --version", "agy | tee log", "agy; echo done", "ssh host agy"] {
             XCTAssertNil(TerminalAgentScreenRules.launchedKind(command: command))
         }
+        XCTAssertEqual(TerminalAgentScreenRules.kind(executable: "/Users/rocky/.local/bin/agy"), .agy)
+        XCTAssertEqual(TerminalAgentScreenRules.kind(executable: "agy"), .agy)
+        XCTAssertNil(TerminalAgentScreenRules.kind(executable: "/usr/bin/agyx"))
+        // No screen heuristic is claimed for a newly detected CLI; "done"/"?" stays unknown.
+        XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .agy, screen: "Done! ?").activity, .unknown)
+    }
+
+    func testAgyForegroundLossClearsTheBadge() {
+        var monitor = TerminalAgentMonitor()
+        let runID = UUID()
+        monitor.observe(kind: .agy, runID: runID, source: .foregroundProcess, screen: "working…", now: now)
+        XCTAssertEqual(monitor.snapshot?.kind, .agy)
+        monitor.foregroundLost(now: now)
+        XCTAssertNil(monitor.snapshot)
     }
 
     func testSSHRequiresExplicitReportingInsteadOfLocalHeuristics() throws {

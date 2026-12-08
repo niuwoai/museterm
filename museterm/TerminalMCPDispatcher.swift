@@ -22,7 +22,7 @@ def mobile_control_call(name, args)
     raise "Invalid MuseTerm tool arguments." unless (args.keys - allowed_keys).empty?
     tab = explicit_agent_tab(args.fetch("tab"))
     kind = args["kind"]
-    raise "Unsupported agent type." if bind && !%w[claude codex willdeep].include?(kind)
+    raise "Unsupported agent type." if bind && !%w[claude codex willdeep agy].include?(kind)
     begin
       action = bind ? "\#(TerminalAgentToolService.mobileBindAction)" : name
       response = agent_request(action, {"tab" => tab, "kind" => kind}.compact)

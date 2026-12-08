@@ -358,6 +358,11 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     func applyRuntimeInfo(_ info: TerminalRuntimeSessionInfo) {
         guard info.id == id else { return }
+        // Agent replies and subscription/control updates can arrive through
+        // different callbacks. An older reply must not revoke an acknowledged
+        // lease, restore a released lease, or roll a renewed deadline back.
+        if let current = runtimeInfo, current.generation == info.generation,
+           info.revision < current.revision { return }
         let identityChanged = runtimeInfo?.generation != info.generation
         if runtimeRenderedCursorToRestore?.generation != info.generation { runtimeRenderedCursorToRestore = nil }
         runtimeGenerationToRestore = info.generation
@@ -548,6 +553,7 @@ final class TerminalSession: ObservableObject, Identifiable {
     }
 
     func changeAIControl(action: TerminalRuntimeAction, owner: String?,
+                         executionIdentity: TerminalRuntimeExecutionIdentity? = nil,
                          archiveDirectory: URL = TerminalAIArchive.directory,
                          completion: @escaping (Result<Void, Error>) -> Void) {
         do {
@@ -567,7 +573,7 @@ final class TerminalSession: ObservableObject, Identifiable {
                   fileTransferStatus?.isActive != true else { throw TerminalAIControlError.busy }
             let archive = action == .acquireControl && aiArchive == nil
                 ? try TerminalAIArchive(tabID: id, directory: archiveDirectory) : nil
-            handle.control(action, owner: owner) { [weak self] result in
+            handle.control(action, owner: owner, executionIdentity: executionIdentity) { [weak self] result in
                 switch result {
                 case .success:
                     if let archive { self?.aiArchive = archive }
@@ -864,21 +870,68 @@ final class TerminalSession: ObservableObject, Identifiable {
         attemptPendingContextAction()
     }
 
-    func playShortcut(_ shortcut: TerminalShortcut, onError: ((Error) -> Void)? = nil) {
-        guard aiLease == nil else { return }
-        guard case .running = state else { return }
-        guard shortcut.isPlayable, !isRecording, !isPlayingShortcut else { return }
+    func playShortcut(_ shortcut: TerminalShortcut, onError: ((Error) -> Void)? = nil,
+                      validateStep: (@MainActor () throws -> Void)? = nil,
+                      executionIdentity: TerminalRuntimeExecutionIdentity? = nil,
+                      completion: ((Result<Void, Error>) -> Void)? = nil) {
+        guard aiLease == nil, case .running = state,
+              shortcut.isPlayable, !isRecording, !isPlayingShortcut else {
+            completion?(.failure(TerminalAIControlError.busy)); return
+        }
         isPlayingShortcut = true
         Task { [weak self] in
             var protectedBytesCache: [String: [UInt8]] = [:]
+            var outcome: Result<Void, Error> = .success(())
+            var pinnedGeneration: UUID?
             do {
+                guard let self else { throw TerminalToolError.processUnavailable }
+                let generation = self.runtimeInfo?.generation ?? self.processRunID
+                pinnedGeneration = generation
+                try await MainActor.run { try validateStep?() }
+                if !shortcut.assignedSafetyContexts.isEmpty {
+                    try TerminalExecutionSafetyState.validate(shortcut.assignedSafetyContexts)
+                    guard let handle = self.controller.runtimeHandle else {
+                        throw TerminalRuntimeConnectionError.rejected("execution_context_unavailable")
+                    }
+                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                        handle.assignExecutionContexts(shortcut.assignedSafetyContexts, executionIdentity: executionIdentity) {
+                            continuation.resume(with: $0)
+                        }
+                    }
+                }
+                if let executionIdentity {
+                    guard let handle = self.controller.runtimeHandle, handle.info?.generation == generation else {
+                        throw TerminalToolError.processUnavailable
+                    }
+                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                        handle.control(.acquireControl, owner: executionIdentity.owner, executionIdentity: executionIdentity) {
+                            continuation.resume(with: $0.map { _ in () })
+                        }
+                    }
+                }
+                var lastRenewal = ProcessInfo.processInfo.systemUptime
                 for event in shortcut.events {
-                    if event.delayMilliseconds > 0 {
-                        try await Task.sleep(for: .milliseconds(event.delayMilliseconds))
+                    let delayEnd = ContinuousClock.now + .milliseconds(max(0, event.delayMilliseconds))
+                    while ContinuousClock.now < delayEnd {
+                        try await Task.sleep(for: min(.seconds(1), ContinuousClock.now.duration(to: delayEnd)))
+                        try validateStep?()
+                        if let executionIdentity, ProcessInfo.processInfo.systemUptime - lastRenewal >= 60 {
+                            guard let handle = self.controller.runtimeHandle else { throw TerminalToolError.processUnavailable }
+                            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                                handle.control(.renewControl, owner: executionIdentity.owner, executionIdentity: executionIdentity) {
+                                    continuation.resume(with: $0.map { _ in () })
+                                }
+                            }
+                            lastRenewal = ProcessInfo.processInfo.systemUptime
+                        }
                     }
 
                     let shouldContinue = await MainActor.run {
-                        guard let self else { return false }
+                        guard !self.sessionWasClosed, (self.runtimeInfo?.generation ?? self.processRunID) == generation,
+                              (self.aiLease == nil || self.aiLease?.owner == executionIdentity?.owner),
+                              case .running = self.state else { return false }
+                        // Re-check at every step after an approval wait or delay.
+                        do { try validateStep?() } catch { return false }
                         if event.requiresEchoOff, self.controller.terminalEchoEnabled { return false }
                         return true
                     }
@@ -889,17 +942,42 @@ final class TerminalSession: ObservableObject, Identifiable {
                         ? resolved
                         : TerminalShortcutEvent.terminalPlaybackBytes(from: resolved)
                     guard !bytes.isEmpty else { throw MuseTermSecretError.storage(.notFound) }
-                    await MainActor.run {
-                        self?.controller.sendProcessInput(bytes: bytes)
+                    try await MainActor.run {
+                        try validateStep?()
+                        guard !self.sessionWasClosed, (self.runtimeInfo?.generation ?? self.processRunID) == generation,
+                              (self.aiLease == nil || self.aiLease?.owner == executionIdentity?.owner),
+                              case .running = self.state else {
+                            throw TerminalAIControlError.inputRejected
+                        }
+                        if executionIdentity == nil { self.controller.sendProcessInput(bytes: bytes) }
+                    }
+                    if let executionIdentity {
+                        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                            self.controller.sendToolInput(bytes: bytes, owner: executionIdentity.owner) {
+                                continuation.resume(with: $0)
+                            }
+                        }
+                        lastRenewal = ProcessInfo.processInfo.systemUptime
                     }
                 }
             } catch is CancellationError {
-                // A cancelled playback is an intentional stop.
+                outcome = .failure(CancellationError())
             } catch {
+                outcome = .failure(error)
                 await MainActor.run { onError?(error) }
+            }
+            if let self, let executionIdentity, let handle = self.controller.runtimeHandle,
+               handle.info?.generation == pinnedGeneration,
+               handle.info?.controlOwner == executionIdentity.owner {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    handle.control(.releaseControl, owner: executionIdentity.owner, executionIdentity: executionIdentity) { _ in
+                        continuation.resume()
+                    }
+                }
             }
             await MainActor.run {
                 self?.isPlayingShortcut = false
+                completion?(outcome)
             }
         }
     }
@@ -2332,10 +2410,12 @@ final class TerminalWorkspace: ObservableObject {
         return tab
     }
 
-    func playToolShortcut(_ shortcut: TerminalShortcut, in selector: String?) throws -> TerminalSession {
+    func playToolShortcut(_ shortcut: TerminalShortcut, in selector: String?,
+                          validateStep: (@MainActor () throws -> Void)? = nil,
+                          executionIdentity: TerminalRuntimeExecutionIdentity? = nil) throws -> TerminalSession {
         let tab = try toolTab(matching: selector)
         tab.startProcessIfNeeded()
-        tab.playShortcut(shortcut)
+        tab.playShortcut(shortcut, validateStep: validateStep, executionIdentity: executionIdentity)
         objectWillChange.send()
         return tab
     }
@@ -2345,8 +2425,16 @@ final class TerminalWorkspace: ObservableObject {
         _ shortcut: TerminalShortcut,
         in selector: String?,
         wait: TimeInterval,
+        validateStep: (@MainActor () throws -> Void)? = nil,
+        executionIdentity: TerminalRuntimeExecutionIdentity? = nil,
         completion: @escaping (Result<TerminalSession, TerminalShortcutPlaybackError>) -> Void
     ) {
+        // Pin the target before any approval wait: selected/index/title can
+        // change while Touch ID is on screen.
+        guard let pinnedTab = try? toolTab(matching: selector) else {
+            completion(.failure(.notPlayable)); return
+        }
+        let pinnedID = pinnedTab.id
         TerminalShortcutPlayback.begin(
             shortcut: shortcut,
             origin: .automation,
@@ -2358,8 +2446,14 @@ final class TerminalWorkspace: ObservableObject {
             }
             switch result {
             case .success:
+                do { try validateStep?() } catch {
+                    completion(.failure(.notPlayable)); return
+                }
                 do {
-                    completion(.success(try self.playToolShortcut(shortcut, in: selector)))
+                    let tab = try self.playToolShortcut(shortcut, in: pinnedID.uuidString,
+                                                        validateStep: validateStep, executionIdentity: executionIdentity)
+                    guard tab.id == pinnedID else { completion(.failure(.notPlayable)); return }
+                    completion(.success(tab))
                 } catch {
                     completion(.failure(.notPlayable))
                 }

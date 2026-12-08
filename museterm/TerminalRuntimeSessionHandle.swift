@@ -25,7 +25,9 @@ final class TerminalRuntimeSessionHandle {
     private(set) var renderedCursor: TerminalRuntimeOutputCursor?
     private(set) var features: [String] = []
     private(set) var eventCursor: TerminalEventCursor?
+    private var activeExecutionIdentity: TerminalRuntimeExecutionIdentity?
     var agentReportRoot: URL { io.root.appendingPathComponent("native-tools", isDirectory: true) }
+    var rootDirectory: URL { io.root }
     var backendEventSource: TerminalToolBackendRuntime? {
         guard features.contains(TerminalRuntimeLimits.eventWaitFeature), let eventCursor else { return nil }
         return .init(root: agentReportRoot.path, cursor: eventCursor, features: features)
@@ -110,6 +112,9 @@ final class TerminalRuntimeSessionHandle {
     private func accept(_ info: TerminalRuntimeSessionInfo, receivedOutput: Bool = false) {
         guard self.info == nil || (self.info?.generation == info.generation && self.info!.revision <= info.revision) else { return }
         self.info = info
+        if let activeExecutionIdentity, info.controlOwner != activeExecutionIdentity.owner {
+            self.activeExecutionIdentity = nil
+        }
         if receivedOutput { connected = true; reconnecting = false; lastError = nil; lastErrorStage = nil }
         onState?(info)
     }
@@ -175,19 +180,108 @@ final class TerminalRuntimeSessionHandle {
         guard pinned.generation == preparation.session.generation,
               info.generation == preparation.session.generation,
               info.controlEpoch == pinned.controlEpoch else { return false }
-        return io.input(data, expected: pinned, source: source, owner: owner,
+        let identity = source == .ai && owner == activeExecutionIdentity?.owner ? activeExecutionIdentity : nil
+        return io.input(data, expected: pinned, source: source, owner: owner, executionIdentity: identity,
             expectedEcho: preparation.echoEnabled, expectedForeground: preparation.foregroundPID) { result in
                 DispatchQueue.main.async { completion(result) }
             }
     }
 
-    func control(_ action: TerminalRuntimeAction, owner: String?,
+    func control(_ action: TerminalRuntimeAction, owner: String?, executionIdentity: TerminalRuntimeExecutionIdentity? = nil,
                  completion: @escaping (Result<TerminalRuntimeResponse, Error>) -> Void) {
         guard let info else { completion(.failure(TerminalRuntimeConnectionError.unavailable)); return }
-        io.perform(action, expected: info, owner: owner) { [weak self] result in
+        io.perform(action, expected: info, owner: owner, executionIdentity: executionIdentity) { [weak self] result in
             DispatchQueue.main.async {
-                if case .success(let response) = result, let info = response.session { self?.accept(info) }
-                completion(result)
+                guard let self else { completion(.failure(TerminalRuntimeConnectionError.unavailable)); return }
+                let resolved = self.applyControlResponse(result, action: action, owner: owner)
+                if case .success = resolved {
+                    if action == .releaseControl { self.activeExecutionIdentity = nil }
+                    else if let executionIdentity { self.activeExecutionIdentity = executionIdentity }
+                }
+                completion(resolved)
+            }
+        }
+    }
+
+    /// A newer subscription state can overtake a command ACK on the main queue.
+    /// Do not report an acquired/renewed lease after it was already reclaimed.
+    func applyControlResponse(_ result: Result<TerminalRuntimeResponse, Error>,
+                              action: TerminalRuntimeAction, owner: String?, now: Date = Date()) -> Result<TerminalRuntimeResponse, Error> {
+        result.flatMap { response in
+            guard let acknowledged = response.session else {
+                return .failure(TerminalRuntimeConnectionError.invalidResponse)
+            }
+            accept(acknowledged)
+            if action == .acquireControl || action == .renewControl {
+                guard let current = info, current.running,
+                      current.generation == acknowledged.generation,
+                      current.controlEpoch == acknowledged.controlEpoch,
+                      let owner, current.controlOwner == owner,
+                      let expiresAt = current.controlExpiresAt, expiresAt > now else {
+                    return .failure(TerminalRuntimeConnectionError.rejected("control_changed"))
+                }
+            }
+            return .success(response)
+        }
+    }
+
+    func assignExecutionContexts(_ labels: Set<String>, executionIdentity: TerminalRuntimeExecutionIdentity? = nil,
+                                 completion: @escaping (Result<Void, Error>) -> Void) {
+        guard connected, let info, info.running,
+              features.contains(TerminalRuntimeLimits.executionContextFeature) else {
+            completion(.failure(TerminalRuntimeConnectionError.rejected("execution_context_unavailable"))); return
+        }
+        io.perform(.addExecutionContexts, expected: info, owner: executionIdentity?.owner,
+                   assignedExecutionContexts: labels, executionIdentity: executionIdentity) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { completion(.failure(TerminalRuntimeConnectionError.unavailable)); return }
+                if case .success(let response) = result, let projected = response.session { self.accept(projected) }
+                completion(result.flatMap { response in
+                    guard let returned = response.session, let current = self.info,
+                          current.generation == info.generation,
+                          current.controlEpoch == returned.controlEpoch,
+                          let safety = current.executionSafety, labels.isSubset(of: safety.labels) else {
+                        return .failure(TerminalRuntimeConnectionError.rejected("execution_context_denied"))
+                    }
+                    return .success(())
+                })
+            }
+        }
+    }
+
+    func observeSSHConnection(_ evidence: TerminalSSHConnectionEvidence,
+                              completion: @escaping (Result<Void, Error>) -> Void) {
+        guard connected, let info,
+              features.contains(TerminalRuntimeLimits.executionContextFeature) else {
+            completion(.failure(TerminalRuntimeConnectionError.rejected("execution_context_unavailable"))); return
+        }
+        io.perform(.observeSSHConnection, expected: info, sshConnectionEvidence: evidence) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { completion(.failure(TerminalRuntimeConnectionError.unavailable)); return }
+                if case .success(let response) = result, let projected = response.session { self.accept(projected) }
+                completion(result.map { _ in () })
+            }
+        }
+    }
+
+    func protectedOperation(_ request: TerminalRuntimeProtectedRequest,
+                            executionIdentity: TerminalRuntimeExecutionIdentity,
+                            completion: @escaping (Result<TerminalRuntimeProtectedResult, Error>) -> Void) {
+        guard connected, let info, info.running,
+              features.contains(TerminalRuntimeLimits.secretOperationFeature) else {
+            completion(.failure(TerminalRuntimeConnectionError.rejected("protected_channel_unavailable"))); return
+        }
+        io.perform(.protectedOperation, expected: info, executionIdentity: executionIdentity,
+                   protectedRequest: request) { result in
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let response):
+                    guard let protected = response.protectedResult else {
+                        completion(.failure(TerminalRuntimeConnectionError.invalidResponse)); return
+                    }
+                    completion(.success(protected))
+                case .failure(let error): completion(.failure(error))
+                }
             }
         }
     }
@@ -545,6 +639,7 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
     }
 
     func input(_ data: Data, expected: TerminalRuntimeSessionInfo, source: TerminalRuntimeInputSource, owner: String?,
+               executionIdentity: TerminalRuntimeExecutionIdentity? = nil,
                expectedEcho: Bool? = nil, expectedForeground: Int32? = nil,
                completion: @escaping (Result<TerminalRuntimeResponse, Error>) -> Void) -> Bool {
         lock.lock()
@@ -564,6 +659,7 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
                 request.sessionID = id; request.generation = info.generation; request.controlEpoch = info.controlEpoch
                 request.inputSequence = info.nextInputSequence; request.data = data; request.source = source; request.owner = owner
                 request.expectedEchoEnabled = expectedEcho; request.expectedForegroundPID = expectedForeground
+                request.executionIdentity = executionIdentity
                 let response = try connection.request(request)
                 if let info = response.session { onState?(info) }
                 completion(.success(response))
@@ -582,6 +678,10 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
                  attentionID: UUID? = nil, attentionVersion: Int? = nil,
                  agentKind: TerminalAgentKind? = nil, agentReport: TerminalAgentReport? = nil, commandID: UUID? = nil,
                  reminderPolicy: TerminalReminderPolicy? = nil,
+                 assignedExecutionContexts: Set<String>? = nil,
+                 sshConnectionEvidence: TerminalSSHConnectionEvidence? = nil,
+                 executionIdentity: TerminalRuntimeExecutionIdentity? = nil,
+                 protectedRequest: TerminalRuntimeProtectedRequest? = nil,
                  completion: ((Result<TerminalRuntimeResponse, Error>) -> Void)? = nil) {
         commands.async { [self] in
             guard !isStopped else { completion?(.failure(TerminalRuntimeConnectionError.cancelled)); return }
@@ -594,10 +694,13 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
                 case .bindAgent, .reportAgent, .getAgentState: feature = TerminalRuntimeLimits.agentToolsFeature
                 case .bindAgentIfUnbound: feature = TerminalRuntimeLimits.bindAgentIfUnboundFeature
                 case .redrawAfterReplayGap: feature = TerminalRuntimeLimits.replayRedrawFeature
+                case .addExecutionContexts, .observeSSHConnection: feature = TerminalRuntimeLimits.executionContextFeature
+                case .protectedOperation: feature = TerminalRuntimeLimits.secretOperationFeature
                 default: feature = nil
                 }
                 let info = try current(connection, expected: expected, requiring: feature)
-                if [.acquireControl, .renewControl, .releaseControl].contains(action), info.controlEpoch != expected.controlEpoch {
+                if [.acquireControl, .renewControl, .releaseControl, .addExecutionContexts, .observeSSHConnection].contains(action),
+                   info.controlEpoch != expected.controlEpoch {
                     throw TerminalRuntimeConnectionError.rejected("control_changed")
                 }
                 var request = TerminalRuntimeRequest(action: action)
@@ -608,6 +711,11 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
                 request.attentionID = attentionID; request.attentionVersion = attentionVersion
                 request.agentKind = agentKind; request.agentReport = agentReport; request.commandID = commandID
                 request.reminderPolicy = reminderPolicy
+                request.assignedExecutionContexts = assignedExecutionContexts
+                request.sshConnectionEvidence = sshConnectionEvidence
+                request.executionIdentity = executionIdentity
+                request.protectedRequest = protectedRequest
+                if [.addExecutionContexts, .observeSSHConnection].contains(action) { request.source = .human }
                 let response = try connection.request(request)
                 if let info = response.session { onState?(info) }
                 completion?(.success(response))

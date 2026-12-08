@@ -34,6 +34,7 @@ final class RuntimeServer {
     private var disconnects: [TerminalRuntimeDisconnectDiagnostic] = []
     private var replies: [UUID: TerminalRuntimeResponse] = [:]
     private var replyOrder: [UUID] = []
+    private var replyExecutionScopes: [UUID: String] = [:]
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
     private lazy var waits = TerminalWaitCoordinator(events: events, target: { [weak self] id in
@@ -132,6 +133,7 @@ final class RuntimeServer {
             guard let newline = client.incoming.firstIndex(of: 0x0A) else { return }
             let frame = client.incoming.prefix(upTo: newline)
             guard let request = try? decoder.decode(TerminalRuntimeRequest.self, from: frame) else {
+                NSLog("MuseTerm runtime rejected a frame that did not decode")
                 disconnect(client, reason: "invalid_frame"); return
             }
             client.incoming.removeSubrange(...newline)
@@ -172,15 +174,25 @@ final class RuntimeServer {
             TerminalRuntimeLimits.bindAgentIfUnboundFeature,
                              TerminalRuntimeLimits.eventWaitFeature, TerminalRuntimeLimits.commandLifecycleFeature,
                              TerminalRuntimeLimits.terminalAttentionFeature, TerminalRuntimeLimits.outputGridFeature,
-                             TerminalRuntimeLimits.replayRedrawFeature]
+                             TerminalRuntimeLimits.replayRedrawFeature, TerminalRuntimeLimits.executionContextFeature,
+                             TerminalRuntimeLimits.secretOperationFeature]
         do {
             guard request.protocolVersion == TerminalRuntimeLimits.protocolVersion else {
                 response.ok = false; response.error = "incompatible_protocol"; return response
             }
             if request.action == .hello { return response }
             guard socket.authorizes(request.capability) else { throw RuntimeFailure.invalidCapability }
+            let executionScope = request.executionIdentity.map {
+                "\($0.owner):\($0.policyVersion):\($0.transport.rawValue)"
+            } ?? "native"
             if let previous = replies[request.id] {
-                guard previous.action == request.action else { throw RuntimeFailure.invalidRequest }
+                guard previous.action == request.action, replyExecutionScopes[request.id] == executionScope else {
+                    throw RuntimeFailure.invalidRequest
+                }
+                if request.executionIdentity != nil, ![.releaseControl, .close].contains(request.action) {
+                    guard let id = request.sessionID, let session = sessions[id] else { throw RuntimeFailure.unavailable }
+                    try session.validateExecutionIdentity(request)
+                }
                 return previous
             }
             switch request.action {
@@ -203,6 +215,7 @@ final class RuntimeServer {
             case .readEvents:
                 response.events = try events.read(after: request.eventAfter ?? events.cursor, limit: request.eventLimit ?? 100)
             case .create:
+                guard request.executionIdentity == nil else { throw RuntimeFailure.contextDenied }
                 guard !shutdownRequested else { throw RuntimeFailure.unavailable }
                 guard sessions.count + retired.count < TerminalRuntimeLimits.maximumSessions,
                       let launch = request.launch else { throw RuntimeFailure.resourceLimit }
@@ -215,6 +228,10 @@ final class RuntimeServer {
                 guard let id = request.sessionID, let session = sessions[id] else { throw RuntimeFailure.unavailable }
                 session.refresh()
                 try session.validate(request)
+                if request.executionIdentity != nil,
+                   ![.releaseControl, .close, .observeSSHConnection, .protectedOperation].contains(request.action) {
+                    try session.validateExecutionIdentity(request)
+                }
                 switch request.action {
                 case .configureReminders:
                     guard let policy = request.reminderPolicy else { throw RuntimeFailure.invalidRequest }
@@ -252,6 +269,15 @@ final class RuntimeServer {
                 case .resize: try session.resize(request)
                 case .redrawAfterReplayGap: try session.redrawAfterReplayGap(request)
                 case .acquireControl, .renewControl, .releaseControl: try session.updateControl(request)
+                case .addExecutionContexts, .observeSSHConnection: try session.changeExecutionContext(request)
+                case .protectedOperation:
+                    guard request.executionIdentity?.purpose == .secretUse,
+                          request.controlEpoch == session.controlEpoch,
+                          let protected = request.protectedRequest,
+                          protected.operationID == request.id,
+                          session.running else { throw RuntimeFailure.contextDenied }
+                    try session.authorizeProtectedOperation(request.executionIdentity)
+                    response.protectedResult = RuntimeProtectedOperation.run(protected)
                 case .close:
                     try session.validate(request, control: true)
                     session.close()
@@ -269,9 +295,15 @@ final class RuntimeServer {
                 }
             }
             if [.create, .restartExited, .bindAgent, .bindAgentIfUnbound, .reportAgent, .input, .resize, .redrawAfterReplayGap, .close,
-                .acquireControl, .renewControl, .releaseControl, .acknowledgeAttention, .configureReminders].contains(request.action) {
+                .acquireControl, .renewControl, .releaseControl, .acknowledgeAttention, .configureReminders,
+                .addExecutionContexts, .observeSSHConnection, .protectedOperation].contains(request.action) {
                 replies[request.id] = response; replyOrder.append(request.id)
-                if replyOrder.count > Self.maximumRememberedRequests { replies[replyOrder.removeFirst()] = nil }
+                replyExecutionScopes[request.id] = executionScope
+                if replyOrder.count > Self.maximumRememberedRequests {
+                    let removed = replyOrder.removeFirst()
+                    replies[removed] = nil
+                    replyExecutionScopes[removed] = nil
+                }
             }
         } catch {
             response.ok = false

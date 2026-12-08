@@ -59,7 +59,59 @@ def secret_mcp_tools
     "description" => "Ask the user to generate a secret in the local MuseTerm vault. The user confirms with Touch ID. Return a reference only. Never pass or request a secret value.",
     "inputSchema" => {"type" => "object", "additionalProperties" => false, "required" => ["name"],
       "properties" => {"name" => {"type" => "string", "minLength" => 1, "maxLength" => 64}}}
+  }, {
+    "name" => "secret_use",
+    "description" => "Run a locally registered operation template with secret references bound to its declared slots. The agent never supplies or receives secret values. MuseTerm shows a value-free confirmation and delivers the secret over a protected channel. Undeclared parameters or slots are rejected.",
+    "inputSchema" => {"type" => "object", "additionalProperties" => false, "required" => ["tab", "profileID"],
+      "properties" => {
+        "tab" => {"type" => "string", "description" => "stable tab UUID"},
+        "profileID" => {"type" => "string", "description" => "registered operation template UUID"},
+        "parameters" => {"type" => "object", "description" => "template-declared non-secret parameters"},
+        "bindings" => {"type" => "object", "description" => "template slot name to muse-secret-ref UUID reference"}
+      }}
+  }, {
+    "name" => "secret_capture_kubernetes",
+    "description" => "Request one explicitly named Kubernetes Secret field from an already logged-in tab. Returns only a local reference or a fixed error. Never returns the value, and never lists or batches secrets.",
+    "inputSchema" => {"type" => "object", "additionalProperties" => false,
+      "required" => ["tab", "context", "namespace", "resourceName", "dataKey", "destinationName"],
+      "properties" => {
+        "tab" => {"type" => "string"}, "context" => {"type" => "string"},
+        "namespace" => {"type" => "string"}, "resourceName" => {"type" => "string"},
+        "dataKey" => {"type" => "string"}, "destinationName" => {"type" => "string"}
+      }}
   }]
+end
+
+def secret_use_tool(args)
+  raise "invalid_secret_operation" unless args.is_a?(Hash)
+  allowed = %w[tab profileID parameters bindings]
+  raise "invalid_secret_operation" unless (args.keys - allowed).empty?
+  tab, profile = args["tab"], args["profileID"]
+  raise "invalid_secret_operation" unless tab.is_a?(String) && profile.is_a?(String)
+  raise "invalid_secret_operation" unless profile.match?(/\A[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\z/)
+  parameters = args["parameters"] || {}
+  bindings = args["bindings"] || {}
+  raise "invalid_secret_operation" unless parameters.is_a?(Hash) && bindings.is_a?(Hash)
+  bindings.each_value do |reference|
+    raise "invalid_secret_binding" unless reference.is_a?(String) &&
+      reference.match?(/\Amuse-secret-ref:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/)
+  end
+  response = send_request(action: "secret_use", tab: tab, profile_id: profile,
+    operation_arguments: parameters, secret_bindings: bindings, timeout_seconds: 90)
+  raise(response["error"] || "secret_operation_failed") unless response["ok"]
+  {"status" => response["secretOperationStatus"], "fields" => response["secretOperationFields"]}.compact
+end
+
+def secret_capture_tool(args)
+  raise "invalid_secret_operation" unless args.is_a?(Hash)
+  allowed = %w[tab context namespace resourceName dataKey destinationName]
+  raise "invalid_secret_operation" unless args.keys.sort == allowed.sort
+  name = args["destinationName"]
+  raise "secret_plaintext_rejected" if redact_tool_text(name.to_s) != name.to_s
+  response = send_request(action: "secret_capture_kubernetes", tab: args["tab"],
+    capture_request: args.slice(*allowed), timeout_seconds: 60)
+  raise(response["error"] || "secret_capture_failed") unless response["ok"]
+  {"status" => "stored", "reference" => response["secretReference"]}
 end
 
 def secret_generate_tool(args)

@@ -23,6 +23,9 @@ struct MuseTermSecretsSettings: View {
     @State private var requesting = false
     @State private var action: Task<Void, Never>?
     @State private var hideTask: Task<Void, Never>?
+    /// Set when the app deactivates while an approved operation is still waiting
+    /// for Touch ID; the cached read approval is dropped once it finishes.
+    @State private var revokeAfterAction = false
     @State private var revealed: (id: UUID, value: String)?
 
     private let vault = MuseTermSecretVault.shared
@@ -78,15 +81,25 @@ struct MuseTermSecretsSettings: View {
         }
         .task { await reload() }
         .onReceive(NotificationCenter.default.publisher(for: .museTermSecretVaultDidChange)) { _ in
+            vault.invalidateReadApproval()
             conceal()
             Task { await reload() }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in conceal() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in conceal() }
-        .onDisappear {
-            action?.cancel()
-            conceal()
+        // The system Touch ID dialog runs in its own process and takes activation.
+        // Cancelling the in-flight request here would abort the authentication we
+        // just asked for, so only drop the approval cache once it has finished.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            if requesting {
+                revokeAfterAction = true
+                conceal()
+            } else {
+                revokeReadApproval()
+            }
         }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in revokeReadApproval() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.sessionDidResignActiveNotification)) { _ in revokeReadApproval() }
+        .onDisappear { revokeReadApproval() }
         .sheet(item: $editor) { choice in
             MuseTermSecretEditor(entry: choice.entry) { name, value, rotate in
                 run {
@@ -128,9 +141,9 @@ struct MuseTermSecretsSettings: View {
                     if revealed?.id == entry.id { conceal(); return }
                     run {
                         guard let window = NSApp.keyWindow else { return }
-                        let value = try await vault.read(entry, reason: L10n.format("secrets.auth.reveal", entry.name))
+                        let value = try await vault.readForSettings(entry, reason: L10n.format("secrets.auth.reveal", entry.name))
                         try Task.checkCancellation()
-                        guard NSApp.isActive, NSApp.keyWindow === window else { return }
+                        guard await Self.resumedActive(window) else { showStatus("secrets.not_foreground"); return }
                         revealed = (entry.id, value)
                         hideTask = Task {
                             try? await Task.sleep(for: MuseTermSecretVault.displayLifetime)
@@ -144,9 +157,9 @@ struct MuseTermSecretsSettings: View {
                 Button {
                     run {
                         guard let window = NSApp.keyWindow else { return }
-                        let value = try await vault.read(entry, reason: L10n.format("secrets.auth.copy", entry.name))
+                        let value = try await vault.readForSettings(entry, reason: L10n.format("secrets.auth.copy", entry.name))
                         try Task.checkCancellation()
-                        guard NSApp.isActive, NSApp.keyWindow === window else { return }
+                        guard await Self.resumedActive(window) else { showStatus("secrets.not_foreground"); return }
                         try MuseTermSecretClipboard.copy(value)
                         showStatus("secrets.copied")
                     }
@@ -171,10 +184,17 @@ struct MuseTermSecretsSettings: View {
             }
             .disabled(requesting || listError != nil)
             if let revealed, revealed.id == entry.id {
-                Text(revealed.value)
-                    .font(.system(.callout, design: .monospaced))
-                    .textSelection(.disabled)
-                    .accessibilityLabel(L10n.string("secrets.revealed"))
+                MuseTermSecretSelectableText(value: revealed.value) { selected in
+                    do {
+                        try vault.copySettingsSelection(selected, entryID: entry.id, write: MuseTermSecretClipboard.copy)
+                        showStatus("secrets.copied")
+                        return true
+                    } catch {
+                        conceal()
+                        showError(error)
+                        return false
+                    }
+                }
             }
             HStack(spacing: 8) {
                 Text(L10n.string("secrets.source.\(entry.source.rawValue)"))
@@ -209,11 +229,42 @@ struct MuseTermSecretsSettings: View {
         status = nil
         requesting = true
         action = Task {
-            defer { requesting = false; action = nil }
+            defer {
+                requesting = false
+                action = nil
+                if revokeAfterAction {
+                    revokeAfterAction = false
+                    // The Touch ID dialog deactivates us too; only drop the cache
+                    // when the user is still away at the end of the operation.
+                    if !NSApp.isActive { vault.invalidateReadApproval() }
+                }
+            }
             do { try await operation() }
-            catch is CancellationError { return }
-            catch { showError(error) }
+            catch is CancellationError { vault.invalidateReadApproval(); return }
+            catch { vault.invalidateReadApproval(); showError(error) }
         }
+    }
+
+    /// The system Touch ID dialog deactivates the app while it is up; activation
+    /// comes back a moment after the dialog closes. Wait briefly instead of
+    /// dropping an otherwise successful read. Switching to another app really
+    /// stays inactive, so the value is not shown there.
+    @MainActor
+    private static func resumedActive(_ window: NSWindow, timeout: Duration = .milliseconds(1_500)) async -> Bool {
+        if NSApp.isActive, NSApp.keyWindow === window { return true }
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+            if Task.isCancelled { return false }
+            if NSApp.isActive, NSApp.keyWindow === window { return true }
+        }
+        return false
+    }
+
+    private func revokeReadApproval() {
+        vault.invalidateReadApproval()
+        action?.cancel()
+        conceal()
     }
 
     private func conceal() {
@@ -308,41 +359,5 @@ private struct MuseTermSecretEditor: View {
             name = entry?.name ?? ""
             mode = entry == nil ? .generate : .keep
         }
-    }
-}
-
-@MainActor
-private enum MuseTermSecretClipboard {
-    static func copy(_ value: String) throws {
-        let pasteboard = NSPasteboard.general
-        let item = NSPasteboardItem()
-        item.setString(value, forType: .string)
-        item.setString("", forType: .init("org.nspasteboard.ConcealedType"))
-        item.setString("", forType: .init("org.nspasteboard.TransientType"))
-        let changeCount = pasteboard.prepareForNewContents(with: .currentHostOnly)
-        guard pasteboard.writeObjects([item]) else { throw MuseTermSecretError.denied }
-        ownedChangeCount = changeCount
-        clearTask?.cancel()
-        clearTask = Task {
-            do { try await Task.sleep(for: MuseTermSecretVault.displayLifetime) }
-            catch { return }
-            clear()
-        }
-        _ = exitObserver
-    }
-
-    private static var ownedChangeCount: Int?
-    private static var clearTask: Task<Void, Never>?
-    private static let exitObserver = NotificationCenter.default.addObserver(
-        forName: NSApplication.willTerminateNotification, object: nil, queue: .main
-    ) { _ in
-        MainActor.assumeIsolated { clear() }
-    }
-
-    private static func clear() {
-        let pasteboard = NSPasteboard.general
-        if pasteboard.changeCount == ownedChangeCount { pasteboard.clearContents() }
-        ownedChangeCount = nil
-        clearTask = nil
     }
 }

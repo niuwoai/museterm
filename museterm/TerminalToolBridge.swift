@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 struct TerminalToolPaths {
@@ -436,6 +437,12 @@ struct TerminalToolCommandBlockSnapshot: Codable, Equatable {
 }
 
 struct TerminalToolRequest: Codable {
+    var scopedTokenID: UUID? = nil
+    var transport: MCPTransport? = nil
+    var profileID: UUID? = nil
+    var secretBindings: [String: String]? = nil
+    var operationArguments: [String: TerminalSecretOperationValue]? = nil
+    var captureRequest: TerminalSecretCaptureRequest? = nil
     var secretName: String? = nil
     var secretExpiresAt: TimeInterval? = nil
     var previewRequest: TerminalPreviewRequest? = nil
@@ -503,6 +510,8 @@ struct TerminalToolShortcutSummary: Codable {
 
 struct TerminalToolResponse: Codable {
     var secretReference: String? = nil
+    var secretOperationStatus: String? = nil
+    var secretOperationFields: [String: TerminalRuntimeProtectedValue]? = nil
     var projectResult: TerminalProjectToolResult? = nil
     var waitResult: TerminalWaitResult? = nil
     var attentionItems: [TerminalAttentionItem]? = nil
@@ -519,6 +528,7 @@ struct TerminalToolResponse: Codable {
     let action: String?
     let tabID: String?
     let shortcuts: [TerminalToolShortcutSummary]?
+    var tabs: [TerminalToolTabSnapshot]? = nil
     let sessionTunnel: TerminalToolSessionTunnelSnapshot?
     let sessionTunnels: [TerminalToolSessionTunnelSnapshot]?
     let message: String?
@@ -649,9 +659,98 @@ final class TerminalToolBridge {
 
     init(rootDirectory: URL? = nil) {
         location = TerminalToolLocation(root: rootDirectory ?? TerminalToolPaths.rootDirectory)
+        principalStore = MCPPrincipalStore(directory: location.root)
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         decoder.dateDecodingStrategy = .iso8601
+    }
+
+    private let principalStore: MCPPrincipalStore
+    var rootDirectory: URL { location.root }
+    var principalRegistry: MCPPrincipalStore { principalStore }
+
+    /// The presented identity for this request. A token record claiming the
+    /// client ID but presenting a stale/revoked secret is rejected rather than
+    /// silently downgraded to legacy pairing.
+    private func principal(for request: TerminalToolRequest) -> MCPPrincipal? {
+        MCPPrincipal.resolve(clientID: request.clientID, scopedTokenID: request.scopedTokenID,
+                             token: request.authToken, transport: request.transport ?? .stdio, store: principalStore)
+    }
+
+    /// A token principal carries its own credential and policy; legacy callers
+    /// continue to satisfy the existing keychain pairing check.
+    private func requestAuthorized(_ request: TerminalToolRequest) -> Bool {
+        guard let identity = principal(for: request) else { return false }
+        return !identity.denies(action: request.action)
+    }
+
+    private func runtimeTransport(_ request: TerminalToolRequest) -> TerminalRuntimeExecutionTransport {
+        (request.transport ?? .stdio) == .http ? .http : .stdio
+    }
+
+    /// A request is scoped when the App authenticated a bearer token, whether
+    /// through the HTTP pipeline (token ID only) or a stdio environment bearer.
+    private func isScoped(_ request: TerminalToolRequest) -> Bool {
+        if request.scopedTokenID != nil { return true }
+        guard request.authToken != nil else { return false }
+        if case .token = principal(for: request) { return true }
+        return false
+    }
+
+    /// Scoped tokens only reach a runtime-backed tab whose authoritative context
+    /// currently permits this identity. A local non-runtime tab has no proven
+    /// context and is denied rather than treated as safe.
+    private func scopedTargetAllowed(_ tab: TerminalSession, _ request: TerminalToolRequest) -> Bool {
+        guard isScoped(request) else { return true }
+        guard let identity = principal(for: request), case .token = identity,
+              let info = tab.runtimeInfo, info.running, let safety = info.executionSafety else { return false }
+        return identity.allowsExecution(in: safety, generation: info.generation)
+    }
+
+    private func scopedOwner(_ request: TerminalToolRequest) -> (String?, TerminalRuntimeExecutionIdentity?) {
+        guard let identity = principal(for: request), case .token(let record) = identity else {
+            return (request.controlID, nil)
+        }
+        do {
+            let runtime = try identity.runtimeExecutionIdentity(connectionID: record.id)
+            return (runtime?.owner ?? request.controlID, runtime)
+        } catch { return (request.controlID, nil) }
+    }
+
+    private func policyDenial(for request: TerminalToolRequest) -> TerminalToolResponse? {
+        guard let tokenID = request.scopedTokenID ?? {
+            guard let identity = principal(for: request), case .token(let record) = identity else { return nil }
+            return record.id
+        }() else { return nil }
+        // Scoped execution is opt-in per route. Do not expose legacy routes until
+        // they enforce the new resource and in-flight authorization boundaries.
+        if request.action == "list_shortcuts", request.clientID == nil,
+           let identity = principal(for: request), !identity.denies(action: request.action) {
+            do { try principalStore.recordUse(id: tokenID) }
+            catch { NSLog("MuseTerm MCP token usage metadata could not be saved") }
+            return nil
+        }
+        if request.clientID == nil, let identity = principal(for: request),
+           ["list_tabs", "read_screen", "read_history", "read_commands", "play_shortcut",
+            "takeover_tab", "renew_tab_control", "release_tab", "send_text", "send_key",
+            "input", "get_agent_state", "bind_agent", "report_agent_state",
+            "secret_use", "secret_capture_kubernetes"].contains(request.action),
+           !identity.denies(action: request.action) {
+            do { try principalStore.recordUse(id: tokenID) }
+            catch { NSLog("MuseTerm MCP token usage metadata could not be saved") }
+            return nil
+        }
+        TerminalToolAccess.recordAuthorization(clientID: tokenID.uuidString, action: "mcp.scoped_request", allowed: false)
+        return TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
+            action: request.action, tabID: nil, message: nil,
+            error: TerminalToolError.accessDenied.localizedDescription)
+    }
+
+    /// Filtering happens at execution, not only in tools/list.
+    private func permittedShortcuts(for request: TerminalToolRequest, workspace: TerminalWorkspace) -> [TerminalShortcut] {
+        guard isScoped(request) else { return workspace.shortcuts }
+        guard let identity = principal(for: request), case .token = identity else { return [] }
+        return workspace.shortcuts.filter { identity.allows(recording: $0.id, access: .discover) }
     }
 
     func attach(workspace: TerminalWorkspace) {
@@ -828,7 +927,10 @@ final class TerminalToolBridge {
                 let data = try Data(contentsOf: file)
                 let request = try decoder.decode(TerminalToolRequest.self, from: data)
                 suppressResponse = request.noResponse == true && ["cancel_wait", "cancel_all_waits"].contains(request.action)
-                if !TerminalToolAccess.allowsAction(clientID: request.clientID, action: request.action) {
+                if let policy = policyDenial(for: request) {
+                    response = policy
+                    suppressResponse = false
+                } else if !TerminalToolAccess.allowsAction(clientID: request.clientID, action: request.action) {
                     TerminalToolAccess.recordAuthorization(clientID: request.clientID, action: request.action, allowed: false)
                     response = TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
                         action: request.action, tabID: nil, message: nil, error: TerminalToolError.accessDenied.localizedDescription)
@@ -839,6 +941,11 @@ final class TerminalToolBridge {
                 } else if request.action == "secret_generate" {
                     if let rejection = startSecretGeneration(request, file: file, data: data) { response = rejection }
                     else { handledCount += 1; continue }
+                } else if request.action == "secret_use" {
+                    if let rejection = startSecretUse(request, file: file) { response = rejection }
+                    else { handledCount += 1; continue }
+                } else if request.action == "secret_capture_kubernetes" {
+                    response = handleSecretCapture(request)
                 } else if handleRuntimeAgentRequest(request) || handleRuntimeControlRequest(request) || handleRuntimeInputRequest(request) {
                     response = nil
                 } else if let waiting = try handleWaitRequest(request) {
@@ -882,7 +989,7 @@ final class TerminalToolBridge {
         let deadline = ContinuousClock.now + .seconds(remaining)
         func authorized() -> Bool {
             workspace?.preferences?.toolBridgeWritesEnabled == true
-                && TerminalToolAccess.authorizes(clientID: request.clientID, token: request.authToken)
+                && requestAuthorized(request)
         }
         let allowed = authorized()
         TerminalToolAccess.recordAuthorization(clientID: request.clientID, action: request.action, allowed: allowed)
@@ -922,6 +1029,170 @@ final class TerminalToolBridge {
 
     private static let maximumSecretRequestLifetime: TimeInterval = 40
 
+    /// Agent submits references and a template ID only. The App reads the
+    /// plaintext, shows a value-free approval, and delivers it to the template
+    /// over the runtime's stdin channel. Nothing secret enters this request file.
+    private func startSecretUse(_ request: TerminalToolRequest, file: URL) -> TerminalToolResponse? {
+        let fileID = file.deletingPathExtension().lastPathComponent
+        func result(status: String? = nil, fields: [String: TerminalRuntimeProtectedValue]? = nil,
+                    error: String? = nil) -> TerminalToolResponse {
+            var response = TerminalToolResponse(id: fileID, ok: error == nil && status == "succeeded",
+                snapshotSequence: snapshotSequence, action: "secret_use", message: status, error: error)
+            response.secretOperationStatus = status
+            response.secretOperationFields = fields
+            return response
+        }
+        guard workspace?.preferences?.toolBridgeWritesEnabled == true,
+              let tabID = request.tab.flatMap(UUID.init),
+              let tab = workspace?.sessionRegistry.sessions[tabID],
+              let handle = tab.controller.runtimeHandle,
+              let info = handle.info, info.running, handle.connected,
+              let safety = info.executionSafety,
+              let profileID = request.profileID,
+              let principal = principal(for: request), case .token(let record) = principal,
+              principal.allows(tool: .secretUse) else {
+            return result(error: "secret_use_denied")
+        }
+        guard principal.allowsExecution(in: safety, generation: info.generation) else {
+            return result(error: "secret_use_denied")
+        }
+        let registry = TerminalSecretOperationRegistry(directory: location.root)
+        let template: TerminalSecretOperationTemplate
+        do {
+            guard let found = try registry.template(id: profileID) else {
+                return result(error: "template_unavailable")
+            }
+            template = found
+        } catch { return result(error: "template_unavailable") }
+        let rawBindings = request.secretBindings ?? [:]
+        var bindings: [String: UUID] = [:]
+        for (slot, reference) in rawBindings {
+            let prefix = "muse-secret-ref:"
+            guard reference.hasPrefix(prefix), let id = UUID(uuidString: String(reference.dropFirst(prefix.count))) else {
+                return result(error: "invalid_binding")
+            }
+            bindings[slot] = id
+        }
+        let parameters = request.operationArguments ?? [:]
+        let target = TerminalSecretUseCoordinator.Target(tabID: tabID, generation: info.generation,
+            controlEpoch: info.controlEpoch, tabTitle: tab.tabTitle)
+        let runtimeIdentity: TerminalRuntimeExecutionIdentity
+        do {
+            guard let identity = try principal.runtimeExecutionIdentity(connectionID: record.id,
+                    transport: runtimeTransport(request), purpose: .secretUse) else {
+                return result(error: "secret_use_denied")
+            }
+            runtimeIdentity = identity
+        } catch { return result(error: "secret_use_denied") }
+        let coordinator = TerminalSecretUseCoordinator(
+            readSecret: { secretID, maximumBytes in
+                let entries = try await MuseTermSecretVault.shared.list()
+                guard let entry = entries.first(where: { $0.id == secretID }) else {
+                    throw TerminalSecretOperationError.invalidBinding
+                }
+                let value = try await MuseTermSecretVault.shared.read(entry,
+                    reason: L10n.format("secrets.auth.tool_use", template.name))
+                let data = Data(value.utf8)
+                guard !data.isEmpty, data.count <= maximumBytes else {
+                    throw TerminalSecretOperationError.invalidBinding
+                }
+                return data
+            },
+            approve: { approval in
+                let alert = NSAlert()
+                alert.messageText = L10n.format("mcp.secret_use.title", approval.templateName)
+                alert.informativeText = L10n.format("mcp.secret_use.message", approval.targetSummary, approval.tabTitle)
+                alert.addButton(withTitle: L10n.string("mcp.secret_use.confirm"))
+                alert.addButton(withTitle: L10n.string("action.cancel"))
+                return alert.runModal() == .alertFirstButtonReturn
+            },
+            execute: { protectedRequest, identity in
+                try await withCheckedThrowingContinuation { continuation in
+                    handle.protectedOperation(protectedRequest, executionIdentity: identity) {
+                        continuation.resume(with: $0)
+                    }
+                }
+            },
+            audit: { [weak self] record in self?.auditSecretOperation(record) }
+        )
+        let requestFile = file
+        Task { [weak self] in
+            let outcome = await coordinator.run(template: template, parameters: parameters, bindings: bindings,
+                identity: runtimeIdentity, target: target,
+                currentPrincipal: { [weak self] in self?.principal(for: request) },
+                currentTarget: { [weak tab, weak handle] in
+                    guard let tab, let info = handle?.info, info.running,
+                          let safety = info.executionSafety, safety.generation == info.generation else { return nil }
+                    return .init(tabID: tab.id, generation: info.generation,
+                                 controlEpoch: info.controlEpoch, tabTitle: tab.tabTitle)
+                },
+                currentTemplate: { try? registry.template(id: profileID) })
+            guard let self else { return }
+            let reply: TerminalToolResponse
+            switch outcome {
+            case .success(let value):
+                reply = result(status: value.status, fields: value.fields)
+            case .failure(let error):
+                reply = result(error: error.rawValue)
+            }
+            try? FileManager.default.removeItem(at: requestFile)
+            self.write(response: reply)
+        }
+        return nil
+    }
+
+    private func handleSecretCapture(_ request: TerminalToolRequest) -> TerminalToolResponse {
+        func result(_ error: String) -> TerminalToolResponse {
+            TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
+                action: request.action, message: nil, error: error)
+        }
+        guard workspace?.preferences?.toolBridgeWritesEnabled == true,
+              let tabID = request.tab.flatMap(UUID.init),
+              let tab = workspace?.sessionRegistry.sessions[tabID],
+              let info = tab.runtimeInfo, info.running,
+              let safety = info.executionSafety,
+              let capture = request.captureRequest,
+              let principal = principal(for: request), case .token(let record) = principal,
+              principal.allows(tool: .secretCapture) else {
+            return result("secret_capture_denied")
+        }
+        guard principal.allowsExecution(in: safety, generation: info.generation),
+              let identity = try? principal.runtimeExecutionIdentity(connectionID: record.id,
+                  transport: runtimeTransport(request), purpose: .secretCapture) else {
+            return result("secret_capture_denied")
+        }
+        let coordinator = TerminalSecretCaptureCoordinator()
+        let target = TerminalSecretUseCoordinator.Target(tabID: tabID, generation: info.generation,
+            controlEpoch: info.controlEpoch, tabTitle: tab.tabTitle)
+        let bound = TerminalSecretCaptureRequest(tabID: tabID, generation: info.generation,
+            context: capture.context, namespace: capture.namespace, resourceName: capture.resourceName,
+            dataKey: capture.dataKey, destinationName: capture.destinationName)
+        switch coordinator.run(bound, identity: identity, principal: principal, target: target) {
+        case .success(let reference):
+            var response = TerminalToolResponse(id: request.id, ok: true, snapshotSequence: snapshotSequence,
+                action: request.action, message: "stored", error: nil)
+            response.secretReference = reference
+            response.secretOperationStatus = "stored"
+            return response
+        case .failure(let error): return result(error.rawValue)
+        }
+    }
+
+    private func auditSecretOperation(_ record: [String: String]) {
+        do {
+            let file = location.root.appendingPathComponent("secret-operations-audit.jsonl")
+            if !FileManager.default.fileExists(atPath: file.path) {
+                guard FileManager.default.createFile(atPath: file.path, contents: nil,
+                    attributes: [.posixPermissions: 0o600]) else { return }
+            }
+            let handle = try FileHandle(forWritingTo: file)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]))
+            try handle.write(contentsOf: Data([0x0A]))
+        } catch { NSLog("MuseTerm secret operation audit could not be saved") }
+    }
+
     /// Runtime operations finish asynchronously. Publishing an OK response when
     /// an operation is merely queued would misrepresent ownership to CLI/MCP.
     private func handleRuntimeAgentRequest(_ request: TerminalToolRequest) -> Bool {
@@ -931,6 +1202,12 @@ final class TerminalToolBridge {
         guard actions[request.action] != nil || request.action == "bind_native_agent",
               let workspace, let selector = request.tab, let id = UUID(uuidString: selector),
               let tab = workspace.sessionRegistry.sessions[id], let handle = tab.controller.runtimeHandle else { return false }
+        guard scopedTargetAllowed(tab, request) else {
+            write(response: TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
+                action: request.action, tabID: tab.id.uuidString, message: nil,
+                error: TerminalToolError.accessDenied.localizedDescription))
+            return true
+        }
         let respond: (Result<TerminalRuntimeResponse, Error>) -> Void = { [weak self] result in
             guard let self else { return }
             var response = TerminalToolResponse(id: request.id, ok: true, snapshotSequence: self.snapshotSequence,
@@ -962,7 +1239,7 @@ final class TerminalToolBridge {
             respond(.failure(TerminalAgentReportError.unavailable)); return true
         }
         if request.action == "bind_agent" || request.action == TerminalAgentToolService.mobileBindAction {
-            let allowed = TerminalToolAccess.authorizes(clientID: request.clientID, token: request.authToken)
+            let allowed = requestAuthorized(request)
             TerminalToolAccess.recordAuthorization(clientID: request.clientID, action: request.action, allowed: allowed)
             guard allowed else { respond(.failure(TerminalAgentReportError.invalidCapability)); return true }
             guard request.agentKind != nil else { respond(.failure(TerminalAgentReportError.invalidState)); return true }
@@ -980,8 +1257,14 @@ final class TerminalToolBridge {
               let selector = request.tab, let id = UUID(uuidString: selector),
               let tab = try? workspace.toolTab(matching: id.uuidString),
               tab.controller.runtimeHandle != nil else { return false }
+        guard scopedTargetAllowed(tab, request) else {
+            let denied = TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
+                action: request.action, tabID: tab.id.uuidString, message: nil,
+                error: TerminalToolError.accessDenied.localizedDescription)
+            write(response: denied); return true
+        }
         let allowed = workspace.preferences?.toolBridgeWritesEnabled == true
-            && TerminalToolAccess.authorizes(clientID: request.clientID, token: request.authToken)
+            && requestAuthorized(request)
         TerminalToolAccess.recordAuthorization(clientID: request.clientID, action: request.action, allowed: allowed)
         let respond: (Result<Void, Error>) -> Void = { [weak self] result in
             guard let self else { return }
@@ -993,9 +1276,10 @@ final class TerminalToolBridge {
         }
         do {
             guard allowed else { throw TerminalToolError.accessDenied }
-            guard let owner = request.controlID, !owner.isEmpty, owner.count <= 80 else { throw TerminalAIControlError.retake }
+            let (scopedOwnerValue, executionIdentity) = scopedOwner(request)
+            guard let owner = scopedOwnerValue, !owner.isEmpty, owner.count <= 80 else { throw TerminalAIControlError.retake }
             if action == .releaseControl, tab.aiLease != nil { try tab.authorizeAIInput(owner: owner) }
-            tab.changeAIControl(action: action, owner: owner, completion: respond)
+            tab.changeAIControl(action: action, owner: owner, executionIdentity: executionIdentity, completion: respond)
         } catch { respond(.failure(error)) }
         return true
     }
@@ -1003,8 +1287,15 @@ final class TerminalToolBridge {
     private func handleRuntimeInputRequest(_ request: TerminalToolRequest) -> Bool {
         guard ["input", "send_text", "send_key", "send_mouse"].contains(request.action), let workspace,
               let tab = try? workspace.toolTab(matching: request.tab), tab.controller.runtimeHandle != nil else { return false }
+        guard scopedTargetAllowed(tab, request) else {
+            write(response: TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
+                action: request.action, tabID: tab.id.uuidString, message: nil,
+                error: TerminalToolError.accessDenied.localizedDescription))
+            return true
+        }
+        let (ownerValue, _) = scopedOwner(request)
         let allowed = workspace.preferences?.toolBridgeWritesEnabled == true
-            && TerminalToolAccess.authorizes(clientID: request.clientID, token: request.authToken)
+            && requestAuthorized(request)
         TerminalToolAccess.recordAuthorization(clientID: request.clientID, action: request.action, allowed: allowed)
         let respond: (Result<Void, Error>) -> Void = { [weak self] result in
             guard let self else { return }
@@ -1017,16 +1308,16 @@ final class TerminalToolBridge {
         guard allowed else { respond(.failure(TerminalToolError.accessDenied)); return true }
         if request.action == "send_mouse" {
             do {
-                try tab.authorizeAIControlInput(owner: request.controlID)
+                try tab.authorizeAIControlInput(owner: ownerValue)
                 let bytes = try mouseClickInputBytes(from: request, controller: tab.controller)
-                tab.controller.sendToolMouseInput(bytes: bytes, owner: request.controlID, completion: respond)
+                tab.controller.sendToolMouseInput(bytes: bytes, owner: ownerValue, completion: respond)
             } catch { respond(.failure(error)) }
             return true
         }
         guard let bytes = TerminalToolInput.bytes(text: request.text, key: request.key, rawBytes: request.bytes) else {
             respond(.failure(TerminalAIControlError.inputRejected)); return true
         }
-        tab.controller.sendToolInput(bytes: bytes, owner: request.controlID, completion: respond)
+        tab.controller.sendToolInput(bytes: bytes, owner: ownerValue, completion: respond)
         return true
     }
 
@@ -1092,7 +1383,7 @@ final class TerminalToolBridge {
             return TerminalAgentToolService.perform(request, registry: workspace.sessionRegistry,
                 snapshotSequence: snapshotSequence,
                 paired: {
-                    let allowed = TerminalToolAccess.authorizes(clientID: request.clientID, token: request.authToken)
+                    let allowed = requestAuthorized(request)
                     TerminalToolAccess.recordAuthorization(clientID: request.clientID,
                         action: request.action, allowed: allowed)
                     return allowed
@@ -1102,7 +1393,7 @@ final class TerminalToolBridge {
         if request.action == TerminalProjectToolService.action {
             return TerminalProjectToolService.perform(request, workspace: workspace, snapshotSequence: snapshotSequence) {
                 let allowed = workspace.preferences?.toolBridgeWritesEnabled == true
-                    && TerminalToolAccess.authorizes(clientID: request.clientID, token: request.authToken)
+                    && requestAuthorized(request)
                 TerminalToolAccess.recordAuthorization(clientID: request.clientID,
                     action: "project_layout.\(request.projectRequest?.operation.rawValue ?? "invalid")", allowed: allowed)
                 return allowed
@@ -1113,7 +1404,7 @@ final class TerminalToolBridge {
             return TerminalAttentionToolService.perform(request, registry: workspace.sessionRegistry,
                 snapshotSequence: snapshotSequence,
                 paired: {
-                    let allowed = TerminalToolAccess.authorizes(clientID: request.clientID, token: request.authToken)
+                    let allowed = requestAuthorized(request)
                     TerminalToolAccess.recordAuthorization(clientID: request.clientID, action: request.action, allowed: allowed)
                     return allowed
                 })
@@ -1121,7 +1412,7 @@ final class TerminalToolBridge {
 
         if Self.writeActions.contains(request.action) {
             let allowed = workspace.preferences?.toolBridgeWritesEnabled == true
-                && TerminalToolAccess.authorizes(clientID: request.clientID, token: request.authToken)
+                && requestAuthorized(request)
             TerminalToolAccess.recordAuthorization(
                 clientID: request.clientID,
                 action: request.action,
@@ -1166,10 +1457,38 @@ final class TerminalToolBridge {
                 return TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
                     action: request.action, message: nil, error: error.localizedDescription)
             }
+        case "list_tabs":
+            guard isScoped(request) else { return nil }
+            let tabs = workspace.toolSnapshots(maxHistoryCharacters: 0).filter { snapshot in
+                guard let tabID = UUID(uuidString: snapshot.id),
+                      let tab = workspace.sessionRegistry.sessions[tabID] else { return false }
+                return scopedTargetAllowed(tab, request)
+            }
+            var response = TerminalToolResponse(id: request.id, ok: true, snapshotSequence: snapshotSequence,
+                action: request.action, message: L10n.format("tools.response.tabs_listed", tabs.count), error: nil)
+            response.tabs = tabs
+            return response
+        case "read_screen", "read_history", "read_commands":
+            guard request.scopedTokenID != nil,
+                  let tab = try? workspace.toolTab(matching: request.tab),
+                  scopedTargetAllowed(tab, request) else {
+                return TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
+                    action: request.action, message: nil,
+                    error: TerminalToolError.accessDenied.localizedDescription)
+            }
+            let text: String
+            switch request.action {
+            case "read_screen": text = TerminalSecretBoundary.redact(tab.controller.visibleScreenText())
+            case "read_commands": text = tab.commandBlocks.map(\.command).joined(separator: "\n")
+            default: text = TerminalSecretBoundary.redact(tab.controller.latestHistoryText())
+            }
+            return TerminalToolResponse(id: request.id, ok: true, snapshotSequence: snapshotSequence,
+                action: request.action, tabID: tab.id.uuidString, message: text, error: nil)
         case "list_shortcuts":
-            let toolWriteAllowed = workspace.preferences?.toolBridgeWritesEnabled == true
-                && TerminalToolAccess.authorizes(clientID: request.clientID, token: request.authToken)
-            let shortcuts = workspace.shortcuts.map { shortcut in
+            let toolWriteAllowed = !isScoped(request)
+                && workspace.preferences?.toolBridgeWritesEnabled == true
+                && requestAuthorized(request)
+            let shortcuts = permittedShortcuts(for: request, workspace: workspace).map { shortcut in
                 TerminalToolShortcutSummary(
                     shortcut: shortcut,
                     canPlay: toolWriteAllowed && MuseTermScriptingPolicy.canPlay(shortcut)
@@ -1356,6 +1675,10 @@ final class TerminalToolBridge {
             }
             let requestID = request.id
             let action = request.action
+            if request.scopedTokenID != nil {
+                return scopedShortcutPlayback(request, shortcut: shortcut, workspace: workspace,
+                                              reply: TerminalShortcutAutomationReply())
+            }
             let selector = request.tab
             let needsAuthentication = shortcut.requiresUserAuthentication
                 && MuseTermScriptingPolicy.canPlay(shortcut)
@@ -1490,6 +1813,88 @@ final class TerminalToolBridge {
                 error: L10n.format("tools.error.unknown_action", request.action)
             )
         }
+    }
+
+    /// Scoped playback: runtime is the authority for contexts, the App pins the
+    /// target and recording version, and every queued step re-resolves the token.
+    private func scopedShortcutPlayback(_ request: TerminalToolRequest, shortcut: TerminalShortcut,
+                                        workspace: TerminalWorkspace,
+                                        reply: TerminalShortcutAutomationReply) -> TerminalToolResponse {
+        func denied() -> TerminalToolResponse {
+            TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
+                action: request.action, message: nil, error: TerminalToolError.accessDenied.localizedDescription)
+        }
+        guard workspace.preferences?.toolBridgeWritesEnabled == true,
+              let tab = try? workspace.toolTab(matching: request.tab),
+              let handle = tab.controller.runtimeHandle,
+              let info = handle.info, handle.connected, info.running,
+              let safety = info.executionSafety,
+              let identity = principal(for: request), case .token = identity,
+              identity.allows(recording: shortcut.id, access: .play),
+              identity.allowsExecution(in: safety, generation: info.generation) else {
+            return denied()
+        }
+        let pinnedGeneration = info.generation, pinnedEpoch = info.controlEpoch
+        let pinnedVersion = shortcut.updatedAt
+        let labels = shortcut.assignedSafetyContexts
+        let requestID = request.id, action = request.action, title = shortcut.title
+        guard case .token(let identityRecord) = identity else { return denied() }
+        let pinnedExecutionIdentity: TerminalRuntimeExecutionIdentity
+        do {
+            guard let runtime = try identity.runtimeExecutionIdentity(connectionID: identityRecord.id, recording: shortcut) else {
+                return denied()
+            }
+            pinnedExecutionIdentity = runtime
+        } catch { return denied() }
+        func stillAuthorized() -> Bool {
+            guard let fresh = principal(for: request), case .token = fresh,
+                  fresh.allows(recording: shortcut.id, access: .play),
+                  let current = handle.info, current.generation == pinnedGeneration,
+                  current.controlEpoch == pinnedEpoch, shortcut.updatedAt == pinnedVersion,
+                  (try? shortcut.executionFingerprint()) == pinnedExecutionIdentity.recordingDigest,
+                  let currentSafety = current.executionSafety else { return false }
+            return fresh.allowsExecution(in: currentSafety, generation: current.generation)
+        }
+        func start() {
+            workspace.playAutomationShortcut(shortcut, in: tab.id.uuidString, wait: 45, validateStep: {
+                guard stillAuthorized() else { throw TerminalExecutionSafetyError.denied }
+            }, executionIdentity: pinnedExecutionIdentity) { [weak self] result in
+                guard let self else { reply.finish(.failure(.authenticationCancelled)); return }
+                switch result {
+                case .success(let played):
+                    reply.finish(.success(TerminalToolResponse(id: requestID, ok: true,
+                        snapshotSequence: self.snapshotSequence, action: action, tabID: played.id.uuidString,
+                        message: L10n.format("tools.response.shortcut_played", title), error: nil)))
+                case .failure(let error): reply.finish(.failure(error))
+                }
+            }
+        }
+        if labels.isEmpty {
+            start()
+        } else {
+            handle.assignExecutionContexts(labels) { result in
+                guard case .success = result, stillAuthorized() else {
+                    reply.finish(.failure(.notPlayable)); return
+                }
+                start()
+            }
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let settled = reply.await(seconds: 60)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch settled {
+                case .success(let response): self.write(response: response)
+                case .failure(let error):
+                    self.write(response: TerminalToolResponse(id: requestID, ok: false,
+                        snapshotSequence: self.snapshotSequence, action: action, message: nil,
+                        error: error.localizedDescription))
+                }
+            }
+        }
+        return TerminalToolResponse(id: requestID, ok: true, snapshotSequence: snapshotSequence,
+            action: action, message: L10n.format("tools.response.shortcut_authentication_required", title),
+            error: nil)
     }
 
     private func saveShortcut(_ request: TerminalToolRequest, workspace: TerminalWorkspace) -> TerminalToolResponse {

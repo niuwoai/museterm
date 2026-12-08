@@ -29,6 +29,7 @@
 "secrets.reference_copied" = "Reference copied.";
 "secrets.copied" = "Value copied. MuseTerm will try to clear it in 15 seconds.";
 "secrets.saved" = "Secret saved.";
+"secrets.not_foreground" = "Touch ID succeeded, but the window did not return to the foreground, so the value was not shown.";
 "secrets.deleted" = "Secret deleted.";
 "secrets.mode.keep" = "Keep current value";
 "secrets.mode.generate" = "Generate a new value";
@@ -1640,6 +1641,11 @@
 "attention.entry" = "Needs attention (%d)";
 "attention.title" = "Pending items";
 "agent.kind.willdeep" = "WillDeep";
+"agent.kind.agy" = "AGY";
+"mcp.secret_use.title" = "Use a secret for “%@”?";
+"mcp.secret_use.message" = "MuseTerm will read the bound secret and pass it to %@ in tab “%@”. The value is not shown here or sent to the agent.";
+"mcp.secret_use.confirm" = "Use Secret";
+"secrets.auth.tool_use" = "Allow a tool operation template to use the secret “%@”";
 "project.default" = "Project";
 "project.create" = "New project";
 "project.rename" = "Rename project";

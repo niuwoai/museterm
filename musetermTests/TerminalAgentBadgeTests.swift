@@ -10,16 +10,33 @@ final class TerminalAgentBadgeTests: XCTestCase {
             XCTAssertNotNil(NSImage(named: brand.assetName), brand.rawValue)
             XCTAssertTrue(TerminalAgentBrandMark(identifier: brand.rawValue).hasLogo)
         }
+        // AGY uses the official Antigravity glyph bundled from the local install.
+        XCTAssertTrue(TerminalAgentBrandMark(identifier: "agy").hasLogo)
+        XCTAssertEqual(TerminalAgentBrand(identifier: "agy"), .agy)
+        XCTAssertEqual(TerminalAgentBrand(identifier: "agy-cli"), .agy)
         XCTAssertEqual(TerminalAgentBrand(identifier: "Claude Code"), .claude)
         XCTAssertEqual(TerminalAgentBrand(identifier: "willdeep-cli"), .willdeep)
         XCTAssertFalse(TerminalAgentBrandMark(identifier: "Other Agent").hasLogo)
+    }
+
+    func testUnknownActivityDrawsNoStatusGlyph() throws {
+        XCTAssertNil(TerminalAgentBadge.statusSymbol(for: .unknown),
+                     "Unknown means unreported, not a question the badge should raise")
+        XCTAssertEqual(TerminalAgentBadge.statusSymbol(for: .working), "circle.fill")
+        XCTAssertEqual(TerminalAgentBadge.statusSymbol(for: .idle), "circle")
+        XCTAssertEqual(TerminalAgentBadge.statusSymbol(for: .blocked), "exclamationmark")
+        XCTAssertEqual(TerminalAgentBadge.statusSymbol(for: .exited), "stop.fill")
+        // The brand remains visible for an unknown agent; only the glyph is absent.
+        let image = try render(TerminalAgentBadge(status: snapshot(.agy, .unknown)))
+        XCTAssertGreaterThan(image.size.width, 0)
+        XCTAssertGreaterThan(image.size.height, 0)
     }
 
     func testCLICarrierIsDistinctAndBadgeFitsSidebar() throws {
         let cli = try render(TerminalAgentBrandMark(identifier: "codex"))
         let desktop = try render(TerminalAgentBrandMark(identifier: "codex", surface: .desktop))
         XCTAssertGreaterThan(cli.size.width, desktop.size.width)
-        for kind in [TerminalAgentKind.codex, .claude, .willdeep] {
+        for kind in [TerminalAgentKind.codex, .claude, .willdeep, .agy] {
             let badge = try render(TerminalAgentBadge(status: snapshot(kind, .exited)))
             XCTAssertLessThanOrEqual(badge.size.width, 40)
             XCTAssertGreaterThan(badge.size.height, 15)

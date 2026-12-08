@@ -145,14 +145,45 @@ final class MuseTermSecretVault {
     private static let authenticationTimeout: Duration = .seconds(30)
     private static let grantLifetime: Duration = .seconds(5)
 
-    private let store = MuseTermLocalSecretStore()
+    private static let readApprovalLifetime: Duration = .seconds(60)
+    private let store: MuseTermLocalSecretStore
+    private let authenticate: @MainActor (String) async throws -> Void
+    private let now: @MainActor () -> ContinuousClock.Instant
     private var authorizing = false
+    private var readApproval: (entryID: UUID, expiresAt: ContinuousClock.Instant)?
+    private var readApprovalRevision: UInt64 = 0
+
+    init(store: MuseTermLocalSecretStore = MuseTermLocalSecretStore(),
+         authenticate: (@MainActor (String) async throws -> Void)? = nil,
+         now: @escaping @MainActor () -> ContinuousClock.Instant = { .now }) {
+        self.store = store
+        self.authenticate = authenticate ?? Self.authenticateFresh
+        self.now = now
+    }
+
+    func invalidateReadApproval() {
+        readApproval = nil
+        readApprovalRevision &+= 1
+    }
 
     func list() async throws -> [MuseTermSecretEntry] { try await store.list() }
+
+    func copySettingsSelection(_ value: String, entryID: UUID, write: (String) throws -> Void) throws {
+        do {
+            guard !authorizing else { throw MuseTermSecretError.busy }
+            guard let approval = readApproval, approval.entryID == entryID,
+                  now() < approval.expiresAt else { throw MuseTermSecretError.expired }
+            try write(value)
+        } catch {
+            invalidateReadApproval()
+            throw error
+        }
+    }
 
     func create(name: String, importedValue: String? = nil, reason: String,
                 requestProof: MuseTermSecretRequestProof? = nil,
                 stillAllowed: () -> Bool = { true }) async throws -> MuseTermSecretEntry {
+        invalidateReadApproval()
         let entry = MuseTermSecretEntry(id: UUID(), name: try MuseTermSecretFormat.name(name))
         let saved = try await authorize(reason: reason) { authorization in
             guard stillAllowed() else { throw MuseTermSecretError.denied }
@@ -168,8 +199,17 @@ final class MuseTermSecretVault {
         try await authorize(reason: reason) { try await store.read(entry.id, authorization: $0) }
     }
 
+    /// Only settings reveal/copy may reuse this entry's in-process approval.
+    /// No secret bytes or single-use storage grants are kept in the cache.
+    func readForSettings(_ entry: MuseTermSecretEntry, reason: String) async throws -> String {
+        try await authorize(reason: reason, reusableReadEntry: entry.id) {
+            try await store.read(entry.id, authorization: $0)
+        }
+    }
+
     func update(_ entry: MuseTermSecretEntry, name: String, replacement: String? = nil,
                 rotate: Bool = false) async throws -> MuseTermSecretEntry {
+        invalidateReadApproval()
         let updated = MuseTermSecretEntry(id: entry.id, name: try MuseTermSecretFormat.name(name))
         let saved = try await authorize(reason: L10n.format("secrets.auth.update", entry.name)) { authorization in
             let value = try rotate || replacement != nil ? MuseTermSecretFormat.value(replacement) : nil
@@ -190,14 +230,45 @@ final class MuseTermSecretVault {
         NotificationCenter.default.post(name: .museTermSecretVaultDidChange, object: nil)
     }
 
-    private func authorize<T>(reason: String, perform: (MuseTermSecretAuthorization) async throws -> T) async throws -> T {
+    private func authorize<T>(reason: String, reusableReadEntry: UUID? = nil,
+                              perform: (MuseTermSecretAuthorization) async throws -> T) async throws -> T {
         guard !authorizing else { throw MuseTermSecretError.busy }
+        try Task.checkCancellation()
         authorizing = true
-        let context = LAContext()
-        defer {
-            context.invalidate()
-            authorizing = false
+        defer { authorizing = false }
+        let cached = readApproval.flatMap { approval in
+            approval.entryID == reusableReadEntry && now() < approval.expiresAt ? approval.expiresAt : nil
         }
+        if cached == nil { invalidateReadApproval() }
+        let revision = readApprovalRevision
+        do {
+            if cached == nil { try await authenticate(reason) }
+            try Task.checkCancellation()
+            let expiresAt = cached ?? (now() + Self.readApprovalLifetime)
+            if reusableReadEntry != nil {
+                guard revision == readApprovalRevision else { throw MuseTermSecretError.denied }
+                guard now() < expiresAt else { throw MuseTermSecretError.expired }
+            }
+            let lifetime = reusableReadEntry == nil ? Self.grantLifetime
+                : min(Self.grantLifetime, now().duration(to: expiresAt))
+            let grant = MuseTermSecretAuthorization(deadline: ContinuousClock.now + lifetime)
+            let result = try await perform(grant)
+            try Task.checkCancellation()
+            if let entryID = reusableReadEntry {
+                guard revision == readApprovalRevision else { throw MuseTermSecretError.denied }
+                guard now() < expiresAt else { throw MuseTermSecretError.expired }
+                readApproval = (entryID, expiresAt)
+            }
+            return result
+        } catch {
+            invalidateReadApproval()
+            throw error
+        }
+    }
+
+    private static func authenticateFresh(reason: String) async throws {
+        let context = LAContext()
+        defer { context.invalidate() }
         context.localizedFallbackTitle = ""
         context.touchIDAuthenticationAllowableReuseDuration = 0
         let policy = LAPolicy.deviceOwnerAuthenticationWithBiometrics
@@ -223,8 +294,6 @@ final class MuseTermSecretVault {
         try Task.checkCancellation()
         timeout.cancel()
         context.invalidate()
-        let grant = MuseTermSecretAuthorization(deadline: ContinuousClock.now + Self.grantLifetime)
-        return try await perform(grant)
     }
 
     private static func invalidate(_ context: LAContext, at deadline: ContinuousClock.Instant) async {

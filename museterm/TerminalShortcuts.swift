@@ -309,6 +309,9 @@ struct TerminalShortcut: Codable, Equatable, Identifiable {
     var allowsAutomationPlayback: Bool = true
     /// 侧栏里跟在名称下方的标签。旧录制没有这个字段，解码后为空。
     var tags: [String] = []
+    /// 回放前追加到目标终端的保守安全标记（如 production）。与 tags 不同，
+    /// 这些标记不会被普通编辑、改名或重连清除；空集合不代表“已知安全”。
+    var assignedSafetyContexts: Set<String> = []
 
     var eventCount: Int { events.count }
     var isPlayable: Bool { !events.isEmpty }
@@ -335,7 +338,8 @@ struct TerminalShortcut: Codable, Equatable, Identifiable {
         executionContext: TerminalExecutionContext? = nil,
         requiresUserAuthentication: Bool = false,
         allowsAutomationPlayback: Bool = true,
-        tags: [String] = []
+        tags: [String] = [],
+        assignedSafetyContexts: Set<String> = []
     ) {
         self.id = id
         self.title = title
@@ -348,6 +352,7 @@ struct TerminalShortcut: Codable, Equatable, Identifiable {
         self.requiresUserAuthentication = requiresUserAuthentication
         self.allowsAutomationPlayback = allowsAutomationPlayback
         self.tags = tags
+        self.assignedSafetyContexts = assignedSafetyContexts
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -362,6 +367,7 @@ struct TerminalShortcut: Codable, Equatable, Identifiable {
         case requiresUserAuthentication
         case allowsAutomationPlayback
         case tags
+        case assignedSafetyContexts
     }
 
     init(from decoder: Decoder) throws {
@@ -383,6 +389,12 @@ struct TerminalShortcut: Codable, Equatable, Identifiable {
             default: true
         )
         tags = TerminalShortcutTag.normalized(try container.decodeIfPresent([String].self, forKey: .tags) ?? [])
+        let safety = Set(try container.decodeIfPresent([String].self, forKey: .assignedSafetyContexts) ?? [])
+        guard (try? TerminalExecutionSafetyState.validate(safety)) != nil else {
+            throw DecodingError.dataCorruptedError(forKey: .assignedSafetyContexts, in: container,
+                debugDescription: "Invalid safety context label")
+        }
+        assignedSafetyContexts = safety
     }
 }
 

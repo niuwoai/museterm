@@ -8,6 +8,7 @@ enum RuntimeFailure: String, Error {
     case writeFailed = "write_failed", resizeFailed = "resize_failed"
     case inputEchoChanged = "input_echo_changed", inputForegroundChanged = "input_foreground_changed"
     case replayRedrawUnavailable = "replay_redraw_unavailable"
+    case contextDenied = "execution_context_denied"
 }
 
 final class RuntimeSession {
@@ -20,6 +21,9 @@ final class RuntimeSession {
     var owner: String?
     var leaseDeadline: TimeInterval = 0
     var leaseExpiresAt: Date?
+    private var leaseExecutionIdentity: TerminalRuntimeExecutionIdentity?
+    private var lastExecutionPolicyCheck: TimeInterval = 0
+    let executionSecurity: RuntimeExecutionSecurity
     var columns: Int
     var rows: Int
     var exitStatus: Int32?
@@ -51,6 +55,8 @@ final class RuntimeSession {
         reminderPolicy = launch.reminderPolicy ?? TerminalReminderPolicy()
         guard reminderPolicy.isValid else { throw RuntimeFailure.invalidRequest }
         journal = try TerminalRuntimeOutputJournal(initialGrid: .init(columns: launch.columns, rows: launch.rows))
+        executionSecurity = try RuntimeExecutionSecurity(id: id, generation: journal.generation, launch: launch,
+                                                         root: nativeRoot.deletingLastPathComponent())
         let strings = [launch.executable, launch.directory, launch.executableName ?? ""]
             + launch.arguments + launch.environment.map { "\($0.key)=\($0.value)" }
         guard launch.executable.hasPrefix("/"), launch.directory.hasPrefix("/"),
@@ -99,12 +105,18 @@ final class RuntimeSession {
               agent: agentMonitor.snapshot,
             controlExpiresAt: leaseExpiresAt, outputRevision: outputRevision,
             commands: Array(commandLedger.commands.suffix(TerminalRuntimeCommandLedger.maximumProjectedCommands)),
-            reminderPolicy: reminderPolicy, outputGridSequence: journal.head(includingGrid: true).gridSequence)
+            reminderPolicy: reminderPolicy, outputGridSequence: journal.head(includingGrid: true).gridSequence,
+            executionSafety: executionSecurity.state, pendingInputBytes: pendingInput.count)
     }
 
     func refresh() {
         updateAgent { $0.expire(now: Date()) }
         if owner != nil && ProcessInfo.processInfo.systemUptime >= leaseDeadline { releaseControl() }
+        let uptime = ProcessInfo.processInfo.systemUptime
+        if uptime - lastExecutionPolicyCheck >= 0.25 {
+            lastExecutionPolicyCheck = uptime
+            revokeConflictingExecutionLease()
+        }
         if running {
             var result: Int32 = 0
             let status = museterm_pty_poll_exit(pid, &result)
@@ -161,6 +173,7 @@ final class RuntimeSession {
             guard request.owner == nil || owner == nil || request.owner == owner else { throw RuntimeFailure.controlOwned }
             releaseControl(); return
         }
+        try validateExecutionIdentity(request)
         guard let requested = request.owner, !requested.isEmpty, requested.utf8.count <= 128,
               requested.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value < 127 }) else {
             throw RuntimeFailure.invalidRequest
@@ -172,13 +185,66 @@ final class RuntimeSession {
             if owner == nil { releaseControl() }
         }
         owner = requested
+        leaseExecutionIdentity = request.executionIdentity
         leaseDeadline = ProcessInfo.processInfo.systemUptime + TerminalRuntimeLimits.leaseSeconds
         leaseExpiresAt = Date().addingTimeInterval(TerminalRuntimeLimits.leaseSeconds)
         revision += 1
     }
 
+    func changeExecutionContext(_ request: TerminalRuntimeRequest) throws {
+        try validate(request, control: true)
+        guard running else { throw RuntimeFailure.unavailable }
+        switch request.action {
+        case .addExecutionContexts:
+            guard let labels = request.assignedExecutionContexts else { throw RuntimeFailure.invalidRequest }
+            if request.executionIdentity != nil { try validateExecutionIdentity(request) }
+            else { guard request.source == .human else { throw RuntimeFailure.invalidRequest } }
+            try executionSecurity.addContexts(labels, identity: request.executionIdentity)
+        case .observeSSHConnection:
+            // Connection evidence can only be submitted by the native App's
+            // configured target path, never by an AI/MCP request body.
+            guard request.source == .human, request.executionIdentity == nil,
+                  let target = request.sshConnectionEvidence else { throw RuntimeFailure.invalidRequest }
+            try executionSecurity.observeSSH(target)
+        default: throw RuntimeFailure.invalidRequest
+        }
+        revision += 1
+        revokeConflictingExecutionLease()
+        events.publish(tabID: id, kind: .controlChanged)
+    }
+
+    func validateExecutionIdentity(_ request: TerminalRuntimeRequest) throws {
+        if let bound = leaseExecutionIdentity, request.executionIdentity != bound {
+            throw RuntimeFailure.contextDenied
+        }
+        if let identity = request.executionIdentity {
+            guard request.owner == identity.owner, executionSecurity.allows(identity) else {
+                throw RuntimeFailure.contextDenied
+            }
+        }
+    }
+
+    /// Protected operations need no terminal lease, but must still prove the
+    /// current token policy, purpose and unbound-or-matching lease identity.
+    func authorizeProtectedOperation(_ identity: TerminalRuntimeExecutionIdentity?) throws {
+        guard let identity, executionSecurity.allows(identity) else {
+            throw RuntimeFailure.contextDenied
+        }
+        if let bound = leaseExecutionIdentity, bound != identity {
+            throw RuntimeFailure.contextDenied
+        }
+    }
+
+    private func revokeConflictingExecutionLease() {
+        if let identity = leaseExecutionIdentity, !executionSecurity.allows(identity) {
+            releaseControl()
+            events.publish(tabID: id, kind: .controlChanged)
+        }
+    }
+
     func releaseControl() {
         owner = nil; leaseDeadline = 0; leaseExpiresAt = nil; controlEpoch = UUID()
+        leaseExecutionIdentity = nil
         nextInputSequence = 1
         revision += 1
         // Queued AI bytes must not outlive a human reclaim or expired lease.
@@ -198,6 +264,16 @@ final class RuntimeSession {
         case .protocolReply:
             guard TerminalRuntimeReplyPolicy.allows(data) else { throw RuntimeFailure.invalidRequest }
         case nil: throw RuntimeFailure.invalidRequest
+        }
+        if request.source != .protocolReply {
+            try validateExecutionIdentity(request)
+            let previousRevision = executionSecurity.state.revision
+            try executionSecurity.observeInput(data)
+            if previousRevision != executionSecurity.state.revision {
+                revision += 1
+                revokeConflictingExecutionLease()
+            }
+            try validateExecutionIdentity(request)
         }
         guard request.inputSequence == nextInputSequence, nextInputSequence < UInt64.max else {
             throw RuntimeFailure.controlChanged
@@ -227,6 +303,10 @@ final class RuntimeSession {
 
     func flushInput() throws {
         guard !pendingInput.isEmpty, fd >= 0 else { return }
+        if let identity = leaseExecutionIdentity, !executionSecurity.allows(identity) {
+            releaseControl()
+            throw RuntimeFailure.contextDenied
+        }
         let count = pendingInput.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, $0.count) }
         if count > 0 { pendingInput.removeFirst(count) }
         else if count < 0 && errno != EAGAIN && errno != EINTR { throw RuntimeFailure.writeFailed }
