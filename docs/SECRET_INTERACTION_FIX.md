@@ -1,6 +1,6 @@
 # 密钥查看与复制修复核对
 
-预备版本：1.271.0-rc2 / Build 425；日期：2026-12-08。
+预备版本：1.272.0-rc1 / Build 425；日期：2026-12-08。
 
 工作树：`/Users/rocky/Sites/museterm/.worktrees/ai-control-lease-ack`，分支 `feature/ai-control-lease-1271`。基线为正式版 `d7f0cf4`，在此前租约修复的同一隔离工作树完成；未改共享脏工作区，未提交、推送、安装、发布或重启。
 

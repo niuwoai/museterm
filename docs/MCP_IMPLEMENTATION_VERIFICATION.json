@@ -2,7 +2,7 @@
   "date": "2026-12-08",
   "baseCommit": "d7f0cf41a06f7b9e8db8114b7095516061478fcb",
   "branch": "feature/ai-control-lease-1271",
-  "version": "1.271.0-rc2",
+  "version": "1.272.0-rc1",
   "build": 425,
   "versionNote": "Placeholder until all three stages finish; repository SemVer rules require a feature-level bump at that point.",
   "stagesCompleted": ["1", "2"],
