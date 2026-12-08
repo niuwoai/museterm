@@ -10,3 +10,4 @@ museterm/GeneratedAssets/
 .qssh-fixture-*/
 node_modules/
 npm/museterm-plugin/dist/
+reports/release-ci/
