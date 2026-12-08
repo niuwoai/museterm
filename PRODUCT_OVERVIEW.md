@@ -24,7 +24,7 @@ MuseTerm 是一个轻快的 macOS 多标签终端应用，使用 SwiftUI 构建�
 
 - 受控密钥操作：Agent 只能提交注册模板 UUID 与密钥引用；MuseTerm 在本机确认后读取明文，经 runtime 受保护 stdin 通道交给模板，不回传原始输出。Kubernetes 单字段捕获当前 fail-closed，需等受控 tab 集群通道完成。
 
-- 侧栏 Agent 徽标识别 Claude Code、Codex、WillDeep 与 `agy`；`agy` 暂无品牌资源时显示本地化 AGY 文字，未知屏幕状态不猜测完成或空闲。
+- 侧栏 Agent 徽标识别 Claude Code、Codex、WillDeep 与 `agy`；`agy` 使用 Antigravity 官方品牌字形（取自本机安装的 Antigravity 资源），未知屏幕状态不猜测完成或空闲。
 
 - 标签右侧可展开一列窄图片缩略图。程序通过私有 OSC 7771 序列报出自己的图片后列才出现，点缩略图看大图，草稿图片带删除图标；列表为空或程序退出时列收起，终端恢复满宽。普通文本粘贴不触发图片错误；无缩略图时的图片粘贴错误以浮动提示展示，不额外占用列宽。往已接入该序列的程序（如 willdeep）粘贴图片时，缩略图立即出现；草稿缩略图的删除请求会通过运行时输入队列发送给程序，并由程序移除草稿后确认。协议见 [图片列协议](docs/GALLERY_PROTOCOL.md)。
 

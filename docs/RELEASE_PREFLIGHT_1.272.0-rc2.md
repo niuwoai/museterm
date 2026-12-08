@@ -24,4 +24,4 @@
 ## 版本一致性
 
 - `AppVersion.value`、`MARKETING_VERSION`、CHANGELOG、PRODUCT_OVERVIEW、ARCHITECTURE、密钥边界文档均为 `1.272.0-rc2` / Build `426`。
-- 最终版本号下的关键回归 **68/68 通过，0 失败／0 跳过**：`.derivedData/Logs/Test/Test-museterm-2026.12.08_17-54-43-+0800.xcresult`（Agent 徽标/状态/CLI＋受控密钥/principal/上下文/HTTP）。
+- 最终版本号下的关键回归 **68/68 通过，0 失败／0 跳过**：`.derivedData/Logs/Test/Test-museterm-2026.12.08_17-57-18-+0800.xcresult`（Agent 徽标/状态/CLI＋受控密钥/principal/上下文/HTTP；含 AGY 官方品牌字形）。

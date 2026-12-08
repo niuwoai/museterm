@@ -24,7 +24,7 @@
 ## agy 检测
 
 - `TerminalAgentKind` 新增 `agy`；按真实 basename 与绝对路径识别，`launchedKind` 继续排除 echo／help／version／管道／分号／ssh 嵌套。
-- 无合法本机品牌资源，使用本地化 AGY 文字徽标；CLI `bind_agent` schema 与移动端 MCP bind 白名单同步，避免运行时 Codable 失败。
+- 使用 Antigravity 官方品牌字形（取自本机安装的 Antigravity 资源）作为 `AgentBrandAgy`；CLI `bind_agent` schema 与移动端 MCP bind 白名单同步，避免运行时 Codable 失败。
 - 未添加 working／idle 屏幕规则；未知屏幕保持 unknown；观察型 CLI 离开前台即清除徽标。未运行 `agy` 交互或付费请求。
 
 ## 验证

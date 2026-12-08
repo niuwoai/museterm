@@ -6,13 +6,14 @@ import XCTest
 @MainActor
 final class TerminalAgentBadgeTests: XCTestCase {
     func testKnownBrandsHaveBundledImagesAndUnknownBrandFallsBack() {
-        for brand in TerminalAgentBrand.allCases where brand != .agy {
+        for brand in TerminalAgentBrand.allCases {
             XCTAssertNotNil(NSImage(named: brand.assetName), brand.rawValue)
             XCTAssertTrue(TerminalAgentBrandMark(identifier: brand.rawValue).hasLogo)
         }
-        // AGY has no bundled product mark; it must stay a localized text badge.
-        XCTAssertFalse(TerminalAgentBrandMark(identifier: "agy").hasLogo)
+        // AGY uses the official Antigravity glyph bundled from the local install.
+        XCTAssertTrue(TerminalAgentBrandMark(identifier: "agy").hasLogo)
         XCTAssertEqual(TerminalAgentBrand(identifier: "agy"), .agy)
+        XCTAssertEqual(TerminalAgentBrand(identifier: "agy-cli"), .agy)
         XCTAssertEqual(TerminalAgentBrand(identifier: "Claude Code"), .claude)
         XCTAssertEqual(TerminalAgentBrand(identifier: "willdeep-cli"), .willdeep)
         XCTAssertFalse(TerminalAgentBrandMark(identifier: "Other Agent").hasLogo)
@@ -35,7 +36,7 @@ final class TerminalAgentBadgeTests: XCTestCase {
         let cli = try render(TerminalAgentBrandMark(identifier: "codex"))
         let desktop = try render(TerminalAgentBrandMark(identifier: "codex", surface: .desktop))
         XCTAssertGreaterThan(cli.size.width, desktop.size.width)
-        for kind in [TerminalAgentKind.codex, .claude, .willdeep] {
+        for kind in [TerminalAgentKind.codex, .claude, .willdeep, .agy] {
             let badge = try render(TerminalAgentBadge(status: snapshot(kind, .exited)))
             XCTAssertLessThanOrEqual(badge.size.width, 40)
             XCTAssertGreaterThan(badge.size.height, 15)

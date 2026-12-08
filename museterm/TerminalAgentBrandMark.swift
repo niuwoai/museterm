@@ -19,7 +19,7 @@ nonisolated enum TerminalAgentBrand: String, CaseIterable {
         case .codex: "AgentBrandCodex"
         case .claude: "AgentBrandClaude"
         case .willdeep: "AboutAppWillDeepIcon"
-        case .agy: "AgentBrandAgy" // No bundled mark; the view falls back to a localized "AGY" label.
+        case .agy: "AgentBrandAgy"
         }
     }
 
