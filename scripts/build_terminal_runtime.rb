@@ -40,8 +40,10 @@ Dir.mktmpdir("museterm-runtime-build-", build_root) do |temporary|
     module_cache = File.join(build_root, "ModuleCache-#{architecture}")
     cache_existed = File.directory?(module_cache)
     commands << ["xcrun", "swiftc", "-target", "#{architecture}-apple-macosx13.0", "-O", "-parse-as-library",
-        "-module-cache-path", module_cache, *bridge,
-        *%w[AppVersion.swift TerminalRuntimeProtocol.swift TerminalRuntimeReplyPolicy.swift TerminalRuntimeOutputJournal.swift TerminalAgentState.swift
+        "-module-cache-path", module_cache, "-D", "MUSETERM_RUNTIME", *bridge,
+        *%w[AppVersion.swift TerminalRuntimeProtocol.swift TerminalExecutionSafety.swift TerminalExecutionSafetyStore.swift
+          TerminalExecutionContextHooks.swift TerminalToolPrivateWriter.swift
+          TerminalRuntimeReplyPolicy.swift TerminalRuntimeOutputJournal.swift TerminalAgentState.swift
           TerminalCommandLifecycleState.swift TerminalReminderPolicy.swift TerminalOutputInsights.swift TerminalRuntimeCommand.swift TerminalShellReportedContext.swift
           TerminalShellIntegrationParser.swift TerminalSessionEventJournal.swift TerminalAttentionContext.swift
           TerminalAttentionStore.swift TerminalNativeAgentContext.swift TerminalWaitTypes.swift TerminalWaitCoordinator.swift].map { |name| File.join(root, "museterm", name) },

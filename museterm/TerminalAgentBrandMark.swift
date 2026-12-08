@@ -2,13 +2,14 @@ import AppKit
 import SwiftUI
 
 nonisolated enum TerminalAgentBrand: String, CaseIterable {
-    case codex, claude, willdeep
+    case codex, claude, willdeep, agy
 
     init?(identifier: String) {
         switch identifier.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) {
         case "codex", "codex cli": self = .codex
         case "claude", "claude code", "claude-code": self = .claude
         case "willdeep", "willdeep-cli", "willdeep cli": self = .willdeep
+        case "agy", "agy-cli", "agy cli": self = .agy
         default: return nil
         }
     }
@@ -18,6 +19,7 @@ nonisolated enum TerminalAgentBrand: String, CaseIterable {
         case .codex: "AgentBrandCodex"
         case .claude: "AgentBrandClaude"
         case .willdeep: "AboutAppWillDeepIcon"
+        case .agy: "AgentBrandAgy" // No bundled mark; the view falls back to a localized "AGY" label.
         }
     }
 

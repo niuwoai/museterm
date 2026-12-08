@@ -97,6 +97,12 @@ def access_token
   nil
 end
 
+def environment_mcp_token
+  return nil if MOBILE_CONTROL_ONLY
+  token = ENV["MUSETERM_MCP_TOKEN"].to_s
+  token.empty? ? nil : token
+end
+
 def read_state
   raise "MuseTerm is not publishing tool state yet. Open MuseTerm first." unless File.file?(STATE)
   redact_tool_payload(JSON.parse(File.read(STATE)))
@@ -253,9 +259,9 @@ def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, column: nil
     "targetHost" => target_host,
     "targetPort" => target_port,
     "localPort" => local_port,
-    "clientID" => CLIENT_ID,
+    "clientID" => (environment_mcp_token ? nil : CLIENT_ID),
     "controlID" => CONTROL_ID,
-    "authToken" => (["report_agent_state", "wait_session", "list_attention"].include?(action) || (action == "project_layout" && project_request && project_request["operation"] == "list") ? nil : access_token),
+    "authToken" => (environment_mcp_token || (["report_agent_state", "wait_session", "list_attention"].include?(action) || (action == "project_layout" && project_request && project_request["operation"] == "list") ? nil : access_token)),
     "projectRequest" => project_request,
     "previewRequest" => preview_request,
     "secretName" => secret_name,

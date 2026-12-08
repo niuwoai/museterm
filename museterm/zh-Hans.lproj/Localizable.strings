@@ -1640,6 +1640,7 @@
 "attention.entry" = "待处理（%d）";
 "attention.title" = "待处理事项";
 "agent.kind.willdeep" = "WillDeep";
+"agent.kind.agy" = "AGY";
 "project.default" = "项目";
 "project.create" = "新建项目";
 "project.rename" = "重命名项目";

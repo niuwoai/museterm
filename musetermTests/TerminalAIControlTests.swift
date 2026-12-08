@@ -23,6 +23,141 @@ final class TerminalAIControlTests: XCTestCase {
         XCTAssertEqual(tab.aiLease?.expiresAt, start.addingTimeInterval(180))
     }
 
+    func testDelayedRuntimeSnapshotCannotRevokeAcknowledgedTakeover() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let tab = TerminalSession(sequence: 1)
+        defer { tab.releaseAIControl(reason: "test_finished") }
+        let generation = UUID()
+        let epoch = UUID()
+        let deadline = Date().addingTimeInterval(TerminalAILease.duration)
+        let beforeTakeover = runtimeSnapshot(tab: tab, generation: generation, epoch: UUID(), revision: 1)
+        let acknowledged = runtimeSnapshot(tab: tab, generation: generation, epoch: epoch,
+            revision: 3, owner: "first", deadline: deadline)
+        tab.applyRuntimeInfo(acknowledged)
+        tab.applyRuntimeInfo(beforeTakeover)
+
+        XCTAssertEqual(tab.runtimeInfo?.revision, 3)
+        XCTAssertEqual(tab.runtimeInfo?.controlEpoch, epoch)
+        XCTAssertEqual(tab.aiLease?.owner, "first")
+        XCTAssertEqual(tab.aiLease?.expiresAt, deadline)
+        try tab.authorizeAIInput(owner: "first", archiveDirectory: directory)
+        XCTAssertNoThrow(try tab.authorizeAIControlInput(owner: "first"))
+        XCTAssertThrowsError(try tab.authorizeAIControlInput(owner: "second"))
+    }
+
+    func testDelayedRuntimeSnapshotCannotRestoreReleasedLease() throws {
+        let tab = TerminalSession(sequence: 1)
+        let generation = UUID()
+        let acknowledged = runtimeSnapshot(tab: tab, generation: generation, epoch: UUID(),
+            revision: 3, owner: "first", deadline: Date().addingTimeInterval(TerminalAILease.duration))
+        tab.applyRuntimeInfo(acknowledged)
+        tab.applyRuntimeInfo(runtimeSnapshot(tab: tab, generation: generation, epoch: UUID(), revision: 4))
+        tab.applyRuntimeInfo(acknowledged)
+
+        XCTAssertEqual(tab.runtimeInfo?.revision, 4)
+        XCTAssertNil(tab.aiLease)
+        XCTAssertThrowsError(try tab.authorizeAIControlInput(owner: "first"))
+    }
+
+    func testRuntimeRenewalRejectsOlderDeadlineButAcceptsNewGeneration() throws {
+        let tab = TerminalSession(sequence: 1)
+        let generation = UUID()
+        let epoch = UUID()
+        let deadline = Date().addingTimeInterval(TerminalAILease.duration)
+        tab.applyRuntimeInfo(runtimeSnapshot(tab: tab, generation: generation, epoch: epoch,
+            revision: 8, owner: "first", deadline: deadline.addingTimeInterval(60)))
+        tab.applyRuntimeInfo(runtimeSnapshot(tab: tab, generation: generation, epoch: epoch,
+            revision: 7, owner: "first", deadline: deadline))
+        XCTAssertEqual(tab.aiLease?.expiresAt, deadline.addingTimeInterval(60))
+
+        let nextGeneration = UUID()
+        tab.applyRuntimeInfo(runtimeSnapshot(tab: tab, generation: nextGeneration, epoch: UUID(), revision: 1))
+        XCTAssertEqual(tab.runtimeInfo?.generation, nextGeneration)
+        XCTAssertNil(tab.aiLease)
+        XCTAssertThrowsError(try tab.authorizeAIControlInput(owner: "first"))
+    }
+
+    @MainActor
+    func testControlAcknowledgementRejectsAlreadyReleasedOrExpiredLease() throws {
+        let tab = TerminalSession(sequence: 1)
+        let handle = TerminalRuntimeSessionHandle(id: tab.id, root: temporaryDirectory())
+        let generation = UUID()
+        let now = Date()
+        func response(_ info: TerminalRuntimeSessionInfo) -> TerminalRuntimeResponse {
+            var response = TerminalRuntimeResponse(serviceEpoch: UUID(), id: UUID(), action: .acquireControl)
+            response.session = info
+            return response
+        }
+        let acknowledged = response(runtimeSnapshot(tab: tab, generation: generation, epoch: UUID(),
+            revision: 3, owner: "first", deadline: now.addingTimeInterval(TerminalAILease.duration)))
+        XCTAssertNoThrow(try handle.applyControlResponse(.success(acknowledged),
+            action: .acquireControl, owner: "first", now: now).get())
+        let released = response(runtimeSnapshot(tab: tab, generation: generation, epoch: UUID(), revision: 4))
+        XCTAssertNoThrow(try handle.applyControlResponse(.success(released),
+            action: .releaseControl, owner: "first", now: now).get())
+        XCTAssertThrowsError(try handle.applyControlResponse(.success(acknowledged),
+            action: .acquireControl, owner: "first", now: now).get())
+        XCTAssertEqual(handle.info?.revision, 4)
+        XCTAssertNil(handle.info?.controlOwner)
+
+        let expiredHandle = TerminalRuntimeSessionHandle(id: tab.id, root: temporaryDirectory())
+        XCTAssertThrowsError(try expiredHandle.applyControlResponse(.success(acknowledged),
+            action: .acquireControl, owner: "first", now: now.addingTimeInterval(TerminalAILease.duration)).get())
+    }
+
+    @MainActor
+    func testControlAcknowledgementKeepsNewerRenewalAndRejectsForeignOwner() throws {
+        let tab = TerminalSession(sequence: 1)
+        let handle = TerminalRuntimeSessionHandle(id: tab.id, root: temporaryDirectory())
+        let generation = UUID()
+        let epoch = UUID()
+        let now = Date()
+        func response(revision: UInt64, owner: String, epoch: UUID, deadline: Date) -> TerminalRuntimeResponse {
+            var response = TerminalRuntimeResponse(serviceEpoch: UUID(), id: UUID(), action: .renewControl)
+            response.session = runtimeSnapshot(tab: tab, generation: generation, epoch: epoch,
+                revision: revision, owner: owner, deadline: deadline)
+            return response
+        }
+        let original = response(revision: 3, owner: "first", epoch: epoch,
+            deadline: now.addingTimeInterval(TerminalAILease.duration))
+        let renewed = response(revision: 4, owner: "first", epoch: epoch,
+            deadline: now.addingTimeInterval(TerminalAILease.duration + 60))
+        XCTAssertNoThrow(try handle.applyControlResponse(.success(renewed),
+            action: .renewControl, owner: "first", now: now).get())
+        XCTAssertNoThrow(try handle.applyControlResponse(.success(original),
+            action: .acquireControl, owner: "first", now: now).get())
+        XCTAssertEqual(handle.info?.revision, 4)
+        let replaced = response(revision: 5, owner: "second", epoch: UUID(),
+            deadline: now.addingTimeInterval(TerminalAILease.duration))
+        XCTAssertNoThrow(try handle.applyControlResponse(.success(replaced),
+            action: .acquireControl, owner: "second", now: now).get())
+        XCTAssertThrowsError(try handle.applyControlResponse(.success(renewed),
+            action: .renewControl, owner: "first", now: now).get())
+        let retaken = response(revision: 6, owner: "first", epoch: UUID(),
+            deadline: now.addingTimeInterval(TerminalAILease.duration))
+        XCTAssertNoThrow(try handle.applyControlResponse(.success(retaken),
+            action: .acquireControl, owner: "first", now: now).get())
+        XCTAssertThrowsError(try handle.applyControlResponse(.success(original),
+            action: .acquireControl, owner: "first", now: now).get(), "An owner cannot reuse an earlier control epoch")
+
+        var exited = retaken
+        exited.session = runtimeSnapshot(tab: tab, generation: generation, epoch: UUID(), revision: 7, running: false)
+        XCTAssertNoThrow(try handle.applyControlResponse(.success(exited),
+            action: .releaseControl, owner: "first", now: now).get())
+        XCTAssertThrowsError(try handle.applyControlResponse(.success(retaken),
+            action: .acquireControl, owner: "first", now: now).get())
+    }
+
+    private func runtimeSnapshot(tab: TerminalSession, generation: UUID, epoch: UUID,
+                                 revision: UInt64, owner: String? = nil, deadline: Date? = nil,
+                                 running: Bool = true) -> TerminalRuntimeSessionInfo {
+        .init(id: tab.id, revision: revision, pid: 1, generation: generation, controlEpoch: epoch,
+            directory: "/private/tmp", running: running, exitStatus: running ? nil : 0, columns: 80, rows: 24,
+            outputOffset: 0, controlOwner: owner, nextInputSequence: 1, agent: nil,
+            controlExpiresAt: deadline)
+    }
+
     func testExpiredLeaseUnlocksAndRejectsDelayedWrites() throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -1,6 +1,6 @@
 import Foundation
 
-nonisolated enum TerminalAgentKind: String, Codable { case claude, codex, willdeep }
+nonisolated enum TerminalAgentKind: String, Codable { case claude, codex, willdeep, agy }
 nonisolated enum TerminalAgentActivity: String, Codable { case unknown, working, idle, blocked, exited }
 nonisolated enum TerminalAgentBlockReason: String, Codable { case approval, question, other }
 nonisolated enum TerminalAgentResult: String, Codable { case completed, failed, interrupted, unknown }
@@ -152,6 +152,12 @@ nonisolated struct TerminalAgentMonitor {
 
     mutating func foregroundLost(now: Date) {
         guard capability == nil, var current = snapshot, current.activity != .exited else { return }
+        // An observed CLI that is no longer in the foreground must not leave a
+        // stale badge behind. Bound reporters keep their explicit lifecycle.
+        if current.source == .foregroundProcess || current.source == .shellCommand {
+            snapshot = nil
+            return
+        }
         guard current.activity != .unknown || current.reason != .foregroundLost else { return }
         current.activity = .unknown
         current.blockReason = nil

@@ -12,6 +12,7 @@ nonisolated enum TerminalRuntimeLimits {
     static let terminalAttentionFeature = "terminal_attention_v1"
     static let outputGridFeature = "output_grid_v1"
     static let replayRedrawFeature = "replay_redraw_v1"
+    static let executionContextFeature = "execution_context_v1"
     static let maximumFrameBytes = 131_072
     // Requests stay small; 64 session projections include bounded command,
     // Agent and escaped path metadata, independently of PTY output chunks.
@@ -47,6 +48,7 @@ nonisolated enum TerminalRuntimeAction: String, Codable {
     case shutdownIfEmpty, diagnostics
     case bindAgent, bindAgentIfUnbound, reportAgent, getAgentState
     case configureReminders, redrawAfterReplayGap
+    case addExecutionContexts, observeSSHConnection
 }
 
 nonisolated enum TerminalRuntimeInputSource: String, Codable { case human, ai, protocolReply }
@@ -60,6 +62,7 @@ nonisolated struct TerminalRuntimeLaunch: Codable, Equatable {
     var columns: Int = TerminalRuntimeLimits.defaultColumns
     var rows: Int = TerminalRuntimeLimits.defaultRows
     var reminderPolicy: TerminalReminderPolicy? = nil
+    var sshConnectionEvidence: TerminalSSHConnectionEvidence? = nil
 }
 
 nonisolated struct TerminalRuntimeSessionInfo: Codable {
@@ -82,6 +85,23 @@ nonisolated struct TerminalRuntimeSessionInfo: Codable {
     var commands: [TerminalRuntimeCommandInfo]? = nil
     var reminderPolicy: TerminalReminderPolicy? = nil
     var outputGridSequence: UInt64? = nil
+    var executionSafety: TerminalExecutionSafetyState? = nil
+    var pendingInputBytes: Int? = nil
+}
+
+/// Minted only by the authenticated App bridge, never taken from a tool's raw
+/// arguments. The runtime reloads the referenced token policy at every write.
+nonisolated enum TerminalRuntimeExecutionTransport: String, Codable, Sendable { case stdio, http }
+
+nonisolated struct TerminalRuntimeExecutionIdentity: Codable, Equatable, Sendable {
+    let tokenID: UUID
+    let policyVersion: Int
+    let connectionID: UUID
+    var transport: TerminalRuntimeExecutionTransport = .stdio
+    var recordingID: UUID? = nil
+    var recordingDigest: String? = nil
+
+    var owner: String { "mcp-\(tokenID.uuidString.lowercased())-\(connectionID.uuidString.lowercased())" }
 }
 
 nonisolated struct TerminalRuntimeRequest: Codable {
@@ -112,6 +132,9 @@ nonisolated struct TerminalRuntimeRequest: Codable {
     var agentKind: TerminalAgentKind? = nil
     var agentReport: TerminalAgentReport? = nil
     var commandID: UUID? = nil
+    var executionIdentity: TerminalRuntimeExecutionIdentity? = nil
+    var assignedExecutionContexts: Set<String>? = nil
+    var sshConnectionEvidence: TerminalSSHConnectionEvidence? = nil
 }
 
 nonisolated struct TerminalRuntimeResponse: Codable {

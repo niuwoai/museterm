@@ -1640,6 +1640,7 @@
 "attention.entry" = "Needs attention (%d)";
 "attention.title" = "Pending items";
 "agent.kind.willdeep" = "WillDeep";
+"agent.kind.agy" = "AGY";
 "project.default" = "Project";
 "project.create" = "New project";
 "project.rename" = "Rename project";

@@ -78,15 +78,15 @@ struct MuseTermSecretsSettings: View {
         }
         .task { await reload() }
         .onReceive(NotificationCenter.default.publisher(for: .museTermSecretVaultDidChange)) { _ in
+            vault.invalidateReadApproval()
             conceal()
             Task { await reload() }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in conceal() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in conceal() }
-        .onDisappear {
-            action?.cancel()
-            conceal()
-        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in revokeReadApproval() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in revokeReadApproval() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.sessionDidResignActiveNotification)) { _ in revokeReadApproval() }
+        .onDisappear { revokeReadApproval() }
         .sheet(item: $editor) { choice in
             MuseTermSecretEditor(entry: choice.entry) { name, value, rotate in
                 run {
@@ -128,7 +128,7 @@ struct MuseTermSecretsSettings: View {
                     if revealed?.id == entry.id { conceal(); return }
                     run {
                         guard let window = NSApp.keyWindow else { return }
-                        let value = try await vault.read(entry, reason: L10n.format("secrets.auth.reveal", entry.name))
+                        let value = try await vault.readForSettings(entry, reason: L10n.format("secrets.auth.reveal", entry.name))
                         try Task.checkCancellation()
                         guard NSApp.isActive, NSApp.keyWindow === window else { return }
                         revealed = (entry.id, value)
@@ -144,7 +144,7 @@ struct MuseTermSecretsSettings: View {
                 Button {
                     run {
                         guard let window = NSApp.keyWindow else { return }
-                        let value = try await vault.read(entry, reason: L10n.format("secrets.auth.copy", entry.name))
+                        let value = try await vault.readForSettings(entry, reason: L10n.format("secrets.auth.copy", entry.name))
                         try Task.checkCancellation()
                         guard NSApp.isActive, NSApp.keyWindow === window else { return }
                         try MuseTermSecretClipboard.copy(value)
@@ -171,10 +171,17 @@ struct MuseTermSecretsSettings: View {
             }
             .disabled(requesting || listError != nil)
             if let revealed, revealed.id == entry.id {
-                Text(revealed.value)
-                    .font(.system(.callout, design: .monospaced))
-                    .textSelection(.disabled)
-                    .accessibilityLabel(L10n.string("secrets.revealed"))
+                MuseTermSecretSelectableText(value: revealed.value) { selected in
+                    do {
+                        try vault.copySettingsSelection(selected, entryID: entry.id, write: MuseTermSecretClipboard.copy)
+                        showStatus("secrets.copied")
+                        return true
+                    } catch {
+                        conceal()
+                        showError(error)
+                        return false
+                    }
+                }
             }
             HStack(spacing: 8) {
                 Text(L10n.string("secrets.source.\(entry.source.rawValue)"))
@@ -211,9 +218,15 @@ struct MuseTermSecretsSettings: View {
         action = Task {
             defer { requesting = false; action = nil }
             do { try await operation() }
-            catch is CancellationError { return }
-            catch { showError(error) }
+            catch is CancellationError { vault.invalidateReadApproval(); return }
+            catch { vault.invalidateReadApproval(); showError(error) }
         }
+    }
+
+    private func revokeReadApproval() {
+        vault.invalidateReadApproval()
+        action?.cancel()
+        conceal()
     }
 
     private func conceal() {
@@ -308,41 +321,5 @@ private struct MuseTermSecretEditor: View {
             name = entry?.name ?? ""
             mode = entry == nil ? .generate : .keep
         }
-    }
-}
-
-@MainActor
-private enum MuseTermSecretClipboard {
-    static func copy(_ value: String) throws {
-        let pasteboard = NSPasteboard.general
-        let item = NSPasteboardItem()
-        item.setString(value, forType: .string)
-        item.setString("", forType: .init("org.nspasteboard.ConcealedType"))
-        item.setString("", forType: .init("org.nspasteboard.TransientType"))
-        let changeCount = pasteboard.prepareForNewContents(with: .currentHostOnly)
-        guard pasteboard.writeObjects([item]) else { throw MuseTermSecretError.denied }
-        ownedChangeCount = changeCount
-        clearTask?.cancel()
-        clearTask = Task {
-            do { try await Task.sleep(for: MuseTermSecretVault.displayLifetime) }
-            catch { return }
-            clear()
-        }
-        _ = exitObserver
-    }
-
-    private static var ownedChangeCount: Int?
-    private static var clearTask: Task<Void, Never>?
-    private static let exitObserver = NotificationCenter.default.addObserver(
-        forName: NSApplication.willTerminateNotification, object: nil, queue: .main
-    ) { _ in
-        MainActor.assumeIsolated { clear() }
-    }
-
-    private static func clear() {
-        let pasteboard = NSPasteboard.general
-        if pasteboard.changeCount == ownedChangeCount { pasteboard.clearContents() }
-        ownedChangeCount = nil
-        clearTask = nil
     }
 }

@@ -1,0 +1,73 @@
+{
+  "date": "2026-12-08",
+  "baseCommit": "d7f0cf41a06f7b9e8db8114b7095516061478fcb",
+  "branch": "feature/ai-control-lease-1271",
+  "version": "1.271.0-rc2",
+  "build": 425,
+  "versionNote": "Placeholder until all three stages finish; repository SemVer rules require a feature-level bump at that point.",
+  "stagesCompleted": ["1", "2"],
+  "stage3Started": false,
+  "jointRegression": {
+    "result": "Passed",
+    "total": 138,
+    "passed": 138,
+    "failed": 0,
+    "skipped": 0,
+    "bundle": ".derivedData/Logs/Test/Test-museterm-2026.12.08_16-54-01-+0800.xcresult"
+  },
+  "stdioBearerRerun": {
+    "result": "Passed",
+    "total": 5,
+    "passed": 5,
+    "failed": 0,
+    "note": "TerminalMCPPrincipalTests rerun after adding the MUSETERM_MCP_TOKEN bridge assertion."
+  },
+  "runtimeSynthetic": {
+    "result": "Passed",
+    "checks": 11,
+    "script": "scripts/verify_runtime_execution_context.rb",
+    "scope": "Synthetic local runtime only; no real SSH host, credential, or remote terminal."
+  },
+  "firstFailures": [
+    "HTTP standalone tests: 6/7, GET/DELETE test requests carried a JSON body; fixed fixture, rerun 7/7, then 10/10 with SSE and background expiry.",
+    "Runtime synthetic: client disconnected because optional SSH evidence fields were not decoded with defaults; fixed custom Codable, rerun 9/9, 11/11 after queued-input revocation.",
+    "App integration compilation: missing Combine import, use of local respond before declaration, nonexistent readCommandsText/historyText, and optional binding on non-optional workspace; fixed and rebuilt.",
+    "Bridge regression: resolve initially returned a token for a mismatched scoped ID; tightened mismatch rejection before final runs."
+  ],
+  "http": {
+    "defaultEnabled": false,
+    "bind": "127.0.0.1 only",
+    "defaultPort": 8765,
+    "path": "/mcp",
+    "protocolVersion": "2025-11-25",
+    "post": "JSON or single text/event-stream message",
+    "get": "405 Allow: POST, DELETE",
+    "delete": "ends session",
+    "eventReplay": "rejected with 400; never re-executed",
+    "clientExample": "docs/MCP_HTTP_CLIENT_EXAMPLE.md"
+  },
+  "verifiedBoundaries": [
+    "token expiry, revocation, transport and policy version rechecked per request",
+    "recording UUID deny wins; context deny wins over recording allow",
+    "unknown or mismatched terminal context is denied for restricted tokens",
+    "production mark persists across reconnect and unverified shell transitions",
+    "new conflicting mark revokes the lease and clears real pending input bytes",
+    "delayed AI input and renewal after conflict are rejected",
+    "SSH target rules match literal host/port/user only; ProxyJump keeps unknown",
+    "agy detected by basename; echo/help/version/pipeline/ssh-nested rejected; unknown screen stays unknown",
+    "observed CLI leaving foreground clears the badge"
+  ],
+  "notVerified": [
+    "real SSH login and real remote host",
+    "real Touch ID and signed release interaction",
+    "real third-party MCP client interoperability",
+    "continuous SSE heartbeat/progress, GET event stream, resume replay",
+    "OAuth, TLS, LAN binding, browser CORS",
+    "scoped save_shortcut and secret_generate remain closed",
+    "non-runtime tabs denied for scoped tokens"
+  ],
+  "notDone": [
+    "stage 3 secret_use and secret_capture_kubernetes",
+    "publish, install, tag, push or restart the running MuseTerm"
+  ]
+}

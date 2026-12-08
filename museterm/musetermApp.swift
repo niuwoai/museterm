@@ -11,6 +11,10 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         PerformanceWatchdog.shared.start(isActive: NSApp.isActive)
+        // Opt-in HTTP transport: restore the user's saved choice on launch.
+        Task { @MainActor in
+            if MCPHTTPManager.shared.isEnabled { await MCPHTTPManager.shared.start() }
+        }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {

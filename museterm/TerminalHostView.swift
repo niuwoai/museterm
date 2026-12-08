@@ -1799,7 +1799,19 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                         rows: canStartProcess ? max(1, terminalRows) : TerminalRuntimeLimits.defaultRows),
                         root: runtimeLaunchContext?.1 ?? TerminalRuntimeService.rootDirectory,
                         executable: runtimeLaunchContext?.2 ?? TerminalRuntimeService.executableURL) { [weak self] in
-                            self?.drainSSHStartupCommands(for: profile, commands: descriptor.startupCommands)
+                            // Publish verified profile evidence before startup bytes;
+                            // opaque config options/ProxyJump never certify a safe chain.
+                            guard let self, let handle = self.runtimeHandle else { return }
+                            handle.observeSSHConnection(.init(host: profile.host, port: profile.port,
+                                user: profile.user.isEmpty ? nil : profile.user,
+                                hasUnknownInnerTarget: !profile.jumpHosts.isEmpty || !profile.extraOptions.isEmpty)) { [weak self] result in
+                                    guard let self else { return }
+                                    guard case .success = result else {
+                                        self.session?.runtimeConnectionIssue = .inputRejected
+                                        return
+                                    }
+                                    self.drainSSHStartupCommands(for: profile, commands: descriptor.startupCommands)
+                                }
                         }
                     return
                 }

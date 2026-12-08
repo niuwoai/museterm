@@ -6,10 +6,13 @@ import XCTest
 @MainActor
 final class TerminalAgentBadgeTests: XCTestCase {
     func testKnownBrandsHaveBundledImagesAndUnknownBrandFallsBack() {
-        for brand in TerminalAgentBrand.allCases {
+        for brand in TerminalAgentBrand.allCases where brand != .agy {
             XCTAssertNotNil(NSImage(named: brand.assetName), brand.rawValue)
             XCTAssertTrue(TerminalAgentBrandMark(identifier: brand.rawValue).hasLogo)
         }
+        // AGY has no bundled product mark; it must stay a localized text badge.
+        XCTAssertFalse(TerminalAgentBrandMark(identifier: "agy").hasLogo)
+        XCTAssertEqual(TerminalAgentBrand(identifier: "agy"), .agy)
         XCTAssertEqual(TerminalAgentBrand(identifier: "Claude Code"), .claude)
         XCTAssertEqual(TerminalAgentBrand(identifier: "willdeep-cli"), .willdeep)
         XCTAssertFalse(TerminalAgentBrandMark(identifier: "Other Agent").hasLogo)
