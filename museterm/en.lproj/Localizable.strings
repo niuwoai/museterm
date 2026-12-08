@@ -29,6 +29,7 @@
 "secrets.reference_copied" = "Reference copied.";
 "secrets.copied" = "Value copied. MuseTerm will try to clear it in 15 seconds.";
 "secrets.saved" = "Secret saved.";
+"secrets.not_foreground" = "Touch ID succeeded, but the window did not return to the foreground, so the value was not shown.";
 "secrets.deleted" = "Secret deleted.";
 "secrets.mode.keep" = "Keep current value";
 "secrets.mode.generate" = "Generate a new value";

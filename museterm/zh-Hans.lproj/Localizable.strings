@@ -32,6 +32,7 @@
 "secrets.reference_copied" = "已复制引用。";
 "secrets.copied" = "已复制密钥值；MuseTerm 将尝试在 15 秒后清除。";
 "secrets.saved" = "已保存密钥。";
+"secrets.not_foreground" = "指纹已通过，但窗口没有回到前台，已取消显示。";
 "secrets.deleted" = "已删除密钥。";
 "secrets.mode.keep" = "保留当前值";
 "secrets.mode.generate" = "生成新值";
