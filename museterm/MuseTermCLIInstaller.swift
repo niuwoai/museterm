@@ -136,9 +136,11 @@ def selected_tab(state, selector)
     return tabs.find { |tab| tab["index"] == index }
   end
 
+  downcased = selector.downcase
   tabs.find { |tab|
-    tab["id"] == selector ||
-      tab["id"].start_with?(selector) ||
+    tab_id = tab["id"].to_s.downcase
+    tab_id == downcased ||
+      tab_id.start_with?(downcased) ||
       tab["title"] == selector
   }
 end
@@ -1073,9 +1075,9 @@ def call_tool(name, args)
     response = send_request(action: name, tab: tab, timeout_seconds: args["timeout"] || 6.0)
     raise(response["error"] || "request failed") unless response["ok"]
     if name == "release_tab"
-      CONTROLLED_TABS.delete(tab)
+      CONTROLLED_TABS.delete_if { |id, _| id.downcase == tab.downcase }
     else
-      CONTROLLED_TABS[tab] = true
+      CONTROLLED_TABS[tab.upcase] = true
     end
     tool_result_text(JSON.pretty_generate(response))
   when "list_tabs"
