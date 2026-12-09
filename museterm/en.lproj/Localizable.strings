@@ -1604,6 +1604,8 @@
 "ai_control.error.input_queue_full" = "Input was not sent: the pending input queue is full or the payload exceeds the maximum size.";
 "ai_control.error.epoch_changed" = "Input was not sent: the tab control epoch changed while sending (lease released, renewed, or replaced). Inspect the lease and retry.";
 "ai_control.error.explicit_uuid_required" = "Input was not sent: use an explicit tab UUID from list_tabs instead of a positional tab index or 'selected'.";
+"ai_control.error.invalid_idempotency_key" = "Input was not sent: idempotency_key must be 1 to 128 printable ASCII characters.";
+"ai_control.error.idempotency_conflict" = "Input was not sent: idempotency_key was already used with a different input payload on this tab.";
 "ai_control.release_reason.lease_expired" = "lease expired after 120s without input or renewal";
 "ai_control.release_reason.human_unlock" = "unlocked by human in MuseTerm";
 "ai_control.release_reason.process_exited" = "terminal process exited (or SSH disconnected)";
@@ -1614,6 +1616,7 @@
 "ai_control.release_reason.released" = "explicitly released";
 "ai_control.release_reason.backend_released" = "released by runtime service";
 "tools.error.request_expired" = "Tool request expired before MuseTerm processed it and was discarded to prevent delayed replay.";
+"tools.error.screen_unavailable" = "screen_unavailable: terminal runtime is disconnected (%@).";
 "runtime.error.pty_backpressure" = "Input was not sent: the terminal PTY is backpressured (the underlying SSH session or process may be stalled). Aborted to prevent buffered replay.";
 "runtime.error.unavailable" = "The terminal runtime is not reachable.";
 "runtime.error.timed_out" = "The terminal runtime did not respond in time.";

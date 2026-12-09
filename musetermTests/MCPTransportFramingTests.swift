@@ -326,6 +326,117 @@ final class MCPTransportFramingTests: XCTestCase {
         XCTAssertTrue(written.isEmpty)
     }
 
+    func testMCPSendTextSubmitAndIdempotencyForwardingAndDisconnectedReadScreenError() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let tabID = UUID().uuidString
+        let toolsDir = fixture.root.appendingPathComponent("Library/Application Support/MuseTerm/Tools")
+        let state: [String: Any] = [
+            "schemaVersion": 1,
+            "app": "MuseTerm",
+            "version": "test",
+            "snapshotSequence": 9,
+            "selectedTabID": tabID,
+            "tabs": [[
+                "id": tabID,
+                "index": 1,
+                "title": "root@k8s-master-01",
+                "isSelected": true,
+                "state": "running",
+                "screen": "",
+                "history": "",
+                "runtime": ["connected": false, "errorCode": "unavailable"],
+                "commandDiagnostics": ["schemaVersion": 1, "failedCommandCount": 0],
+                "commandBlocks": []
+            ]]
+        ]
+        try JSONSerialization.data(withJSONObject: state).write(to: toolsDir.appendingPathComponent("state.json"))
+
+        var input = newlineFramed(initializeMessage)
+        input += newlineFramed(["jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": [:] as [String: Any]])
+        input += newlineFramed(["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "help", "arguments": [:] as [String: Any]]])
+        input += newlineFramed([
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": [
+                "name": "send_text",
+                "arguments": [
+                    "tab": tabID,
+                    "text": "kubectl get pods",
+                    "submit": true,
+                    "idempotency_key": "deploy-step-1",
+                    "metadata": true
+                ]
+            ]
+        ])
+        input += newlineFramed([
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": [
+                "name": "send_key",
+                "arguments": [
+                    "tab": tabID,
+                    "key": "enter",
+                    "idempotency_key": "enter-step-1",
+                    "metadata": true
+                ]
+            ]
+        ])
+        input += newlineFramed([
+            "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+            "params": ["name": "read_screen", "arguments": ["tab": tabID]]
+        ])
+
+        var capturedRequests: [[String: Any]] = []
+        let raw = try runMCPRaw(scriptURL: fixture.scriptURL, home: fixture.root, input: input) { request in
+            capturedRequests.append(request)
+            return [
+                "schemaVersion": 1,
+                "app": "MuseTerm",
+                "version": "test",
+                "id": request["id"] as? String ?? "",
+                "ok": true,
+                "snapshotSequence": 9,
+                "action": request["action"] as? String ?? "",
+                "tabID": tabID,
+                "submitted": (request["submit"] as? Bool) == true,
+                "deduplicated": false,
+                "message": "Sent input"
+            ]
+        }
+
+        let replies = try newlineFramedResponses(raw)
+        XCTAssertEqual(replies.count, 6)
+
+        let listed = try XCTUnwrap(replies[1]["result"] as? [String: Any])
+        let tools = try XCTUnwrap(listed["tools"] as? [[String: Any]])
+        let sendTextSchema = try XCTUnwrap(tools.first { ($0["name"] as? String) == "send_text" }?["inputSchema"] as? [String: Any])
+        let sendTextProps = try XCTUnwrap(sendTextSchema["properties"] as? [String: Any])
+        XCTAssertNotNil(sendTextProps["submit"])
+        XCTAssertNotNil(sendTextProps["idempotency_key"])
+        let sendKeySchema = try XCTUnwrap(tools.first { ($0["name"] as? String) == "send_key" }?["inputSchema"] as? [String: Any])
+        let sendKeyProps = try XCTUnwrap(sendKeySchema["properties"] as? [String: Any])
+        XCTAssertNotNil(sendKeyProps["idempotency_key"])
+
+        let helpPayload = try mobileToolPayload(replies[2])
+        let workflow = try XCTUnwrap(helpPayload["workflow"] as? [String])
+        XCTAssertTrue(workflow.joined(separator: "\n").contains("submit: true"))
+        XCTAssertTrue(workflow.joined(separator: "\n").contains("idempotency_key"))
+
+        XCTAssertEqual(capturedRequests.count, 2)
+        XCTAssertEqual(capturedRequests[0]["action"] as? String, "input")
+        XCTAssertEqual(capturedRequests[0]["submit"] as? Bool, true)
+        XCTAssertEqual(capturedRequests[0]["idempotencyKey"] as? String, "deploy-step-1")
+        XCTAssertEqual(capturedRequests[1]["action"] as? String, "send_key")
+        XCTAssertEqual(capturedRequests[1]["idempotencyKey"] as? String, "enter-step-1")
+
+        let sendTextReply = try mobileToolPayload(replies[3])
+        XCTAssertEqual(sendTextReply["submitted"] as? Bool, true)
+
+        let readScreenError = try XCTUnwrap(replies[5]["error"] as? [String: Any])
+        let readScreenMessage = try XCTUnwrap(readScreenError["message"] as? String)
+        XCTAssertTrue(readScreenMessage.contains("screen_unavailable"), "Expected screen_unavailable, got: \(readScreenMessage)")
+        XCTAssertTrue(readScreenMessage.contains("unavailable"), "Expected runtime errorCode, got: \(readScreenMessage)")
+    }
+
     private static let nonASCIITabTitle = "生产服务器 · 巡检"
 
     private var initializeMessage: [String: Any] {

@@ -1604,6 +1604,8 @@
 "ai_control.error.input_queue_full" = "输入未发送：待发送输入队列已满或单次输入超过大小限制。";
 "ai_control.error.epoch_changed" = "输入未发送：接管控制状态在发送期间发生变化（可能已被释放、续租或重新接管），请检查租约后重试。";
 "ai_control.error.explicit_uuid_required" = "输入未发送：请使用 list_tabs 返回的明确标签 UUID，不要使用会漂移的标签序号或 selected。";
+"ai_control.error.invalid_idempotency_key" = "输入未发送：idempotency_key 必须为 1 到 128 个可见 ASCII 字符。";
+"ai_control.error.idempotency_conflict" = "输入未发送：该 idempotency_key 已在此标签上用于不同的输入内容，已拒绝以避免误发。";
 "ai_control.release_reason.lease_expired" = "120 秒无输入或续租自动过期";
 "ai_control.release_reason.human_unlock" = "用户在 MuseTerm 中手动解锁";
 "ai_control.release_reason.process_exited" = "终端进程已退出（或 SSH 连接已断开）";
@@ -1614,6 +1616,7 @@
 "ai_control.release_reason.released" = "已主动释放";
 "ai_control.release_reason.backend_released" = "后端运行服务已释放";
 "tools.error.request_expired" = "请求在送达 MuseTerm 前已超时过期，为防止延迟重放已丢弃。";
+"tools.error.screen_unavailable" = "screen_unavailable：终端运行时已断开（%@），无法读取屏幕。";
 "runtime.error.pty_backpressure" = "输入未发送：终端 PTY 写入阻塞（底层 SSH 或进程可能已卡死/断连），已中止发送以免积压重放。";
 "runtime.error.unavailable" = "连不上终端运行时。";
 "runtime.error.timed_out" = "终端运行时没有在时限内响应。";

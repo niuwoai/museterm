@@ -233,7 +233,7 @@ end
 
 EXPIRING_TOOL_ACTIONS = %w[input send_text send_key send_mouse takeover_tab renew_tab_control release_tab].freeze
 
-def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, column: nil, row: nil, button: nil, directory: nil, profile: nil, shortcut: nil, steps: nil, replace: nil, requires_user_authentication: nil, allows_automation_playback: nil, tunnel_name: nil, target_host: nil, target_port: nil, local_port: nil, timeout_seconds: 3.0, agent_kind: nil, agent_report: nil, event_cursor: nil, event_limit: nil, wait_spec: nil, attention_id: nil, attention_version: nil, project_request: nil, preview_request: nil, secret_name: nil, profile_id: nil, operation_arguments: nil, secret_bindings: nil, capture_request: nil)
+def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, submit: nil, idempotency_key: nil, column: nil, row: nil, button: nil, directory: nil, profile: nil, shortcut: nil, steps: nil, replace: nil, requires_user_authentication: nil, allows_automation_playback: nil, tunnel_name: nil, target_host: nil, target_port: nil, local_port: nil, timeout_seconds: 3.0, agent_kind: nil, agent_report: nil, event_cursor: nil, event_limit: nil, wait_spec: nil, attention_id: nil, attention_version: nil, project_request: nil, preview_request: nil, secret_name: nil, profile_id: nil, operation_arguments: nil, secret_bindings: nil, capture_request: nil)
   received = false
   timeout_seconds = timeout_seconds.to_f
   raise "timeout must be positive." if timeout_seconds <= 0
@@ -247,6 +247,8 @@ def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, column: nil
     "text" => text,
     "key" => key,
     "bytes" => bytes,
+    "submit" => submit,
+    "idempotencyKey" => idempotency_key,
     "column" => column,
     "row" => row,
     "button" => button,
@@ -321,6 +323,17 @@ def require_tab(state, selector)
   tab = selected_tab(state, selector)
   raise "No MuseTerm tab matched #{selector.inspect}." unless tab
   tab
+end
+
+def check_empty_screen_error!(tab, selector)
+  raise "screen_unavailable: tab no longer exists (#{selector})." unless tab
+  runtime = tab["runtime"]
+  return unless runtime.is_a?(Hash)
+  error_code = runtime["errorCode"].to_s.strip
+  if runtime["connected"] == false || !error_code.empty?
+    code = error_code.empty? ? "disconnected" : error_code
+    raise "screen_unavailable: terminal runtime is disconnected (error=#{code})."
+  end
 end
 
 def command_tabs(args)
@@ -976,27 +989,30 @@ def mcp_tools
     },
     {
       "name" => "send_text",
-      "description" => "Send text to a MuseTerm tab.",
+      "description" => "Send text to a MuseTerm tab identified by explicit UUID. Set submit=true to atomically write text plus a single Enter (CR, normalizing any single trailing \\r\\n/\\n/\\r) in one PTY write instead of calling send_text followed by send_key(\"enter\"). On SSH tabs, atomic submit writes in a single PTY frame and fails immediately on PTY backpressure or SSH/context drop without buffering for delayed replay; multiline commands (such as heredocs) are sent as one atomic payload rather than split into multiple submissions (subject to the tab's multiline safety policy). Pass idempotency_key (1-128 printable ASCII chars) so retrying the same call returns deduplicated=true without writing duplicate input or Enter.",
       "inputSchema" => {
         "type" => "object",
         "required" => ["text"],
         "properties" => {
-          "tab" => { "type" => "string" },
-          "text" => { "type" => "string" },
+          "tab" => { "type" => "string", "description" => "explicit tab UUID from list_tabs" },
+          "text" => { "type" => "string", "description" => "UTF-8 text to write to the terminal" },
+          "submit" => { "type" => "boolean", "default" => false, "description" => "when true, atomically append a single Enter (CR) in the same PTY write so the command is submitted once" },
+          "idempotency_key" => { "type" => "string", "description" => "optional retry key (1-128 printable ASCII chars) scoped to this MCP connection and tab; retrying the same payload returns deduplicated=true without duplicate PTY writes" },
           "timeout" => { "type" => "number", "description" => "seconds to wait for MuseTerm to answer" },
-          "metadata" => { "type" => "boolean", "description" => "return JSON response metadata" }
+          "metadata" => { "type" => "boolean", "description" => "return JSON response metadata (including submitted/deduplicated)" }
         }
       }
     },
     {
       "name" => "send_key",
-      "description" => "Send a named key/control sequence such as enter, ctrl-c, tab, escape, up, down, left, right.",
+      "description" => "Send a named control or navigation key such as ctrl-c, tab, escape, up, down, left, right, or standalone enter. Prefer send_text with submit=true for running shell commands atomically instead of separate send_text + send_key(\"enter\") calls.",
       "inputSchema" => {
         "type" => "object",
         "required" => ["key"],
         "properties" => {
-          "tab" => { "type" => "string" },
-          "key" => { "type" => "string" },
+          "tab" => { "type" => "string", "description" => "explicit tab UUID from list_tabs" },
+          "key" => { "type" => "string", "description" => "named key such as enter, ctrl-c, tab, escape, up, down, left, right" },
+          "idempotency_key" => { "type" => "string", "description" => "optional retry key (1-128 printable ASCII chars) scoped to this MCP connection and tab; retrying the same key returns deduplicated=true without sending it twice" },
           "timeout" => { "type" => "number", "description" => "seconds to wait for MuseTerm to answer" },
           "metadata" => { "type" => "boolean", "description" => "return JSON response metadata" }
         }
@@ -1039,7 +1055,7 @@ def call_tool(name, args)
       "workflow" => [
         "Call list_tabs and read_screen/read_history/read_commands to inspect the target. Use its explicit UUID for every subsequent operation.",
         "Call takeover_tab(tab: UUID) before operating. Requires paired tool write access in MuseTerm Settings. Each MCP process has a separate owner identity; another process cannot write or release your lease.",
-        "Call send_text, send_key or send_mouse with the same tab UUID. send_mouse clicks a 1-based terminal cell only while the terminal program has mouse tracking enabled and MuseTerm's mouse-reporting preference is on; it does not move the macOS pointer. Input does not select the tab or bring MuseTerm forward.",
+        "Call send_text, send_key or send_mouse with the same tab UUID. For running shell commands (especially on SSH tabs), prefer send_text(tab: UUID, text: cmd, submit: true, idempotency_key: key): it writes text + one Enter (CR) atomically in a single PTY write, avoids text/Enter split and duplicate retries, and fails fast if the SSH/PTY is stalled or disconnected. Use send_text(submit: false) only for typing without executing, and send_key for control/navigation keys (ctrl-c, tab, escape, arrows). send_mouse clicks a 1-based terminal cell only while the terminal program has mouse tracking enabled and MuseTerm's mouse-reporting preference is on; it does not move the macOS pointer. Input does not select the tab or bring MuseTerm forward.",
         "The lease expires after 120 seconds without successful input or renew_tab_control. For long commands, renew every 60 seconds while monitoring output. Reads do not renew. Never resend commands just to renew.",
         "Call release_tab in your cleanup/finally path. Normal MCP EOF also attempts release. Terminal exit, tab close and lease expiry release automatically.",
         "Human unlock immediately releases the lease. Delayed input is rejected until explicit new takeover. Stop and coordinate with the human before retaking after unexpected loss of control.",
@@ -1068,6 +1084,10 @@ def call_tool(name, args)
     state = read_state
     tab = require_tab(state, args["tab"])
     if args["metadata"]
+      rendered = tail_chars(tab["screen"], args["chars"])
+      if rendered.strip.empty?
+        check_empty_screen_error!(tab, args["tab"])
+      end
       tool_result_text(JSON.pretty_generate(text_payload(state, tab, "screen", args["chars"])))
     else
       rendered = tail_chars(tab["screen"], args["chars"])
@@ -1075,7 +1095,9 @@ def call_tool(name, args)
         sleep 0.15
         retried_state = read_state
         retried_tab = selected_tab(retried_state, args["tab"])
-        rendered = tail_chars(retried_tab["screen"], args["chars"]) if retried_tab
+        check_empty_screen_error!(retried_tab, args["tab"])
+        rendered = tail_chars(retried_tab["screen"], args["chars"])
+        check_empty_screen_error!(retried_tab, args["tab"]) if rendered.strip.empty?
       end
       tool_result_text(rendered)
     end
@@ -1181,7 +1203,22 @@ def call_tool(name, args)
     if tab.empty? || tab == "selected" || tab.match?(/\A\d+\z/)
       raise "Use an explicit tab UUID from list_tabs for send_text; positional tab indexes shift when tabs open, close, or detach."
     end
-    response = send_request(action: "input", tab: tab, text: args.fetch("text"), timeout_seconds: args["timeout"] || 6.0)
+    submit = args["submit"]
+    if !submit.nil? && submit != true && submit != false
+      raise "send_text submit must be a boolean."
+    end
+    idempotency_key = args["idempotency_key"] || args["idempotencyKey"]
+    if !idempotency_key.nil? && !idempotency_key.is_a?(String)
+      raise "send_text idempotency_key must be a string."
+    end
+    response = send_request(
+      action: "input",
+      tab: tab,
+      text: args.fetch("text"),
+      submit: submit ? true : nil,
+      idempotency_key: idempotency_key,
+      timeout_seconds: args["timeout"] || 6.0
+    )
     raise(response["error"] || "request failed") unless response["ok"]
     tool_result_text(args["metadata"] ? JSON.pretty_generate(response) : (response["message"] || "ok"))
   when "send_key"
@@ -1189,7 +1226,17 @@ def call_tool(name, args)
     if tab.empty? || tab == "selected" || tab.match?(/\A\d+\z/)
       raise "Use an explicit tab UUID from list_tabs for send_key; positional tab indexes shift when tabs open, close, or detach."
     end
-    response = send_request(action: "send_key", tab: tab, key: args.fetch("key"), timeout_seconds: args["timeout"] || 6.0)
+    idempotency_key = args["idempotency_key"] || args["idempotencyKey"]
+    if !idempotency_key.nil? && !idempotency_key.is_a?(String)
+      raise "send_key idempotency_key must be a string."
+    end
+    response = send_request(
+      action: "send_key",
+      tab: tab,
+      key: args.fetch("key"),
+      idempotency_key: idempotency_key,
+      timeout_seconds: args["timeout"] || 6.0
+    )
     raise(response["error"] || "request failed") unless response["ok"]
     tool_result_text(args["metadata"] ? JSON.pretty_generate(response) : (response["message"] || "ok"))
   when "send_mouse"

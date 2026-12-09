@@ -135,7 +135,9 @@ def mobile_control_call(name, args)
       sleep 0.15
       retried_state = read_state
       retried_tab = selected_tab(retried_state, tab_id)
-      rendered = tail_chars(retried_tab["screen"], chars) if retried_tab
+      check_empty_screen_error!(retried_tab, tab_id)
+      rendered = tail_chars(retried_tab["screen"], chars)
+      check_empty_screen_error!(retried_tab, tab_id) if rendered.strip.empty?
     end
     tool_result_text(rendered)
   when "read_history"
@@ -172,23 +174,42 @@ def mobile_control_call(name, args)
     end
     tool_result_text(JSON.generate(response.slice("ok", "action", "tabID", "message", "aiControlled", "aiLeaseExpiresAt", "aiLastLeaseReleaseReason").compact))
   when "send_text"
-    raise "Invalid MuseTerm tool arguments." unless (args.keys - %w[tab text timeout]).empty?
+    raise "Invalid MuseTerm tool arguments." unless (args.keys - %w[tab text submit idempotency_key idempotencyKey timeout]).empty?
     tab = explicit_mobile_tab_uuid(args.fetch("tab"))
     text = args.fetch("text")
     raise "Invalid MuseTerm tool arguments." unless text.is_a?(String) && !text.empty?
+    submit = args["submit"]
+    raise "Invalid MuseTerm tool arguments." unless submit.nil? || submit == true || submit == false
+    idempotency_key = args["idempotency_key"] || args["idempotencyKey"]
+    raise "Invalid MuseTerm tool arguments." unless idempotency_key.nil? || (idempotency_key.is_a?(String) && !idempotency_key.strip.empty?)
     timeout = args["timeout"].is_a?(Numeric) ? [[args["timeout"].to_f, 1.0].max, 10.0].min : 6.0
-    response = send_request(action: "input", tab: tab, text: text, timeout_seconds: timeout)
+    response = send_request(
+      action: "input",
+      tab: tab,
+      text: text,
+      submit: submit ? true : nil,
+      idempotency_key: idempotency_key,
+      timeout_seconds: timeout
+    )
     raise(response["error"] || "request failed") unless response["ok"]
-    tool_result_text(JSON.generate(response.slice("ok", "action", "tabID", "message").compact))
+    tool_result_text(JSON.generate(response.slice("ok", "action", "tabID", "message", "submitted", "deduplicated").compact))
   when "send_key"
-    raise "Invalid MuseTerm tool arguments." unless (args.keys - %w[tab key timeout]).empty?
+    raise "Invalid MuseTerm tool arguments." unless (args.keys - %w[tab key idempotency_key idempotencyKey timeout]).empty?
     tab = explicit_mobile_tab_uuid(args.fetch("tab"))
     key = args.fetch("key")
     raise "Invalid MuseTerm tool arguments." unless key.is_a?(String) && !key.empty?
+    idempotency_key = args["idempotency_key"] || args["idempotencyKey"]
+    raise "Invalid MuseTerm tool arguments." unless idempotency_key.nil? || (idempotency_key.is_a?(String) && !idempotency_key.strip.empty?)
     timeout = args["timeout"].is_a?(Numeric) ? [[args["timeout"].to_f, 1.0].max, 10.0].min : 6.0
-    response = send_request(action: "send_key", tab: tab, key: key, timeout_seconds: timeout)
+    response = send_request(
+      action: "send_key",
+      tab: tab,
+      key: key,
+      idempotency_key: idempotency_key,
+      timeout_seconds: timeout
+    )
     raise(response["error"] || "request failed") unless response["ok"]
-    tool_result_text(JSON.generate(response.slice("ok", "action", "tabID", "message").compact))
+    tool_result_text(JSON.generate(response.slice("ok", "action", "tabID", "message", "deduplicated").compact))
   when "get_agent_state", "bind_agent"
     bind = name == "bind_agent"
     allowed_keys = bind ? %w[tab kind] : %w[tab]

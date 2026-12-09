@@ -91,8 +91,8 @@ final class MCPHTTPManager: ObservableObject {
             ("list_tabs", "List tab metadata visible to this token."),
             ("read_screen", "Read the visible screen of one tab."),
             ("read_history", "Read terminal history of one tab."),
-            ("send_text", "Send text to a tab under an owned lease."),
-            ("send_key", "Send a named key to a tab under an owned lease."),
+            ("send_text", "Send text to a tab under an owned lease. Set submit=true to atomically append a single Enter (CR) in one PTY write; pass idempotency_key for retry deduplication."),
+            ("send_key", "Send a named control or navigation key (e.g. ctrl-c, tab, escape, arrows, or standalone enter) to a tab under an owned lease. Prefer send_text(submit: true) for executing commands."),
             ("list_shortcuts", "List recordings this token may discover."),
             ("play_shortcut", "Play a permitted recording in a tab."),
             ("takeover_tab", "Take the AI lease of a tab."),
@@ -104,9 +104,37 @@ final class MCPHTTPManager: ObservableObject {
         let entries = tools.compactMap { name, description -> MCPHTTPJSON? in
             guard !principal.denies(action: name) else { return nil }
             return .object(["name": .string(name), "description": .string(description),
-                            "inputSchema": .object(["type": .string("object")])])
+                            "inputSchema": inputSchema(for: name)])
         }
         return .object(["tools": .array(entries)])
+    }
+
+    private func inputSchema(for name: String) -> MCPHTTPJSON {
+        switch name {
+        case "send_text":
+            return .object([
+                "type": .string("object"),
+                "required": .array([.string("tab"), .string("text")]),
+                "properties": .object([
+                    "tab": .object(["type": .string("string"), "description": .string("Explicit tab UUID from list_tabs.")]),
+                    "text": .object(["type": .string("string"), "description": .string("UTF-8 text to write to the terminal.")]),
+                    "submit": .object(["type": .string("boolean"), "default": .bool(false), "description": .string("Atomically append a single Enter (CR) in the same PTY write.")]),
+                    "idempotency_key": .object(["type": .string("string"), "description": .string("Optional retry key (1-128 printable ASCII chars) to prevent duplicate PTY writes.")])
+                ])
+            ])
+        case "send_key":
+            return .object([
+                "type": .string("object"),
+                "required": .array([.string("tab"), .string("key")]),
+                "properties": .object([
+                    "tab": .object(["type": .string("string"), "description": .string("Explicit tab UUID from list_tabs.")]),
+                    "key": .object(["type": .string("string"), "description": .string("Named key such as ctrl-c, tab, escape, arrows, or standalone enter.")]),
+                    "idempotency_key": .object(["type": .string("string"), "description": .string("Optional retry key (1-128 printable ASCII chars) to prevent duplicate key presses.")])
+                ])
+            ])
+        default:
+            return .object(["type": .string("object")])
+        }
     }
 
     private func dispatch(_ name: String, arguments: MCPHTTPJSON,
@@ -123,6 +151,10 @@ final class MCPHTTPManager: ObservableObject {
         body["tab"] = string("tab")
         body["text"] = string("text")
         body["key"] = string("key")
+        if case .bool(let submit) = arguments["submit"] {
+            body["submit"] = submit
+        }
+        body["idempotencyKey"] = string("idempotency_key") ?? string("idempotencyKey")
         body["shortcut"] = string("shortcut")
         body["controlID"] = string("controlID") ?? record.id.uuidString
         if ["input", "send_text", "send_key", "send_mouse", "takeover_tab", "renew_tab_control", "release_tab"].contains(name) {
@@ -143,6 +175,8 @@ final class MCPHTTPManager: ObservableObject {
                     var payload: [String: MCPHTTPJSON] = ["action": .string(name), "ok": .bool(response.ok)]
                     if let message = response.message { payload["text"] = .string(message) }
                     if let error = response.error { payload["error"] = .string(error) }
+                    if let submitted = response.submitted { payload["submitted"] = .bool(submitted) }
+                    if let deduplicated = response.deduplicated { payload["deduplicated"] = .bool(deduplicated) }
                     if let aiControlled = response.aiControlled { payload["aiControlled"] = .bool(aiControlled) }
                     if let expiresAt = response.aiLeaseExpiresAt {
                         let formatter = ISO8601DateFormatter()

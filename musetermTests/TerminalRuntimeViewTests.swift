@@ -2149,6 +2149,105 @@ final class TerminalRuntimeViewTests: XCTestCase {
         XCTAssertEqual(session.runtimeInfo?.pendingInputBytes ?? 0, 0)
     }
 
+    func testRuntimeBridgeSendTextSubmitIsAtomicAndIdempotent() async throws {
+        let (root, helper) = try await startService()
+        let defaultsName = "TerminalRuntimeSubmit.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        preferences.toolBridgeWritesEnabled = true
+        preferences.confirmMultilinePaste = false
+
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        workspace.preferences = preferences
+        let session = try XCTUnwrap(workspace.selectedTab)
+        attach(session, launch: .init(executable: "/bin/sh", arguments: ["-i"],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TERM": "xterm-256color"], directory: root.path), root: root, helper: helper)
+        try await waitUntil("Runtime submit test attached") { session.controller.runtimeHandle?.connected == true }
+
+        MuseTermKeychain._useTestStorage(true)
+        defer { MuseTermKeychain._useTestStorage(false) }
+        try MuseTermKeychain.save("rt-submit-token", account: "rt-submit-fixture", serviceName: TerminalToolAccess.keychainServiceName)
+
+        let toolRoot = root.appendingPathComponent("submit-bridge")
+        let bridge = TerminalToolBridge(rootDirectory: toolRoot)
+        bridge.attach(workspace: workspace)
+        defer { bridge.stop() }
+
+        func request(_ action: String, extra: [String: Any] = [:]) async throws -> [String: Any] {
+            let id = UUID().uuidString
+            var body: [String: Any] = [
+                "id": id,
+                "action": action,
+                "tab": session.id.uuidString,
+                "controlID": "rt-submit-owner",
+                "clientID": "rt-submit-fixture",
+                "authToken": "rt-submit-token",
+                "expiresAt": Date().addingTimeInterval(15).timeIntervalSince1970
+            ]
+            body.merge(extra) { _, new in new }
+            try TerminalToolPrivateWriter.write(
+                JSONSerialization.data(withJSONObject: body),
+                to: toolRoot.appendingPathComponent("requests/\(id).json")
+            )
+            let responseURL = toolRoot.appendingPathComponent("responses/\(id).json")
+            try await waitUntil("Runtime submit bridge response \(action)") {
+                FileManager.default.fileExists(atPath: responseURL.path)
+            }
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: responseURL)) as? [String: Any])
+        }
+
+        let acquired = try await request("takeover_tab")
+        XCTAssertEqual(acquired["ok"] as? Bool, true)
+
+        let counterFile = root.appendingPathComponent("rt-counter.txt")
+        let cmd = "printf 'Z' >> '\(counterFile.path)'"
+
+        let first = try await request("send_text", extra: [
+            "text": cmd,
+            "submit": true,
+            "idempotencyKey": "rt-step-1"
+        ])
+        XCTAssertEqual(first["ok"] as? Bool, true)
+        XCTAssertEqual(first["submitted"] as? Bool, true)
+        XCTAssertNil(first["deduplicated"])
+
+        let retry = try await request("send_text", extra: [
+            "text": cmd,
+            "submit": true,
+            "idempotencyKey": "rt-step-1"
+        ])
+        XCTAssertEqual(retry["ok"] as? Bool, true)
+        XCTAssertEqual(retry["submitted"] as? Bool, true)
+        XCTAssertEqual(retry["deduplicated"] as? Bool, true)
+
+        let conflict = try await request("send_text", extra: [
+            "text": "printf 'W' >> '\(counterFile.path)'",
+            "submit": true,
+            "idempotencyKey": "rt-step-1"
+        ])
+        XCTAssertEqual(conflict["ok"] as? Bool, false)
+        XCTAssertEqual(conflict["error"] as? String, TerminalAIControlError.idempotencyConflict.localizedDescription)
+
+        let heredocFile = root.appendingPathComponent("rt-heredoc.txt")
+        let heredocReply = try await request("send_text", extra: [
+            "text": "cat <<'EOF' > '\(heredocFile.path)'\nfirst-line\nsecond-line\nEOF",
+            "submit": true,
+            "idempotencyKey": "rt-heredoc-1"
+        ])
+        XCTAssertEqual(heredocReply["ok"] as? Bool, true)
+        XCTAssertEqual(heredocReply["submitted"] as? Bool, true)
+
+        try await waitUntil("Runtime submit files written") {
+            FileManager.default.fileExists(atPath: counterFile.path)
+                && FileManager.default.fileExists(atPath: heredocFile.path)
+        }
+        try await Task.sleep(for: .milliseconds(200))
+
+        XCTAssertEqual(try String(contentsOf: counterFile, encoding: .utf8), "Z")
+        XCTAssertEqual(try String(contentsOf: heredocFile, encoding: .utf8), "first-line\nsecond-line\n")
+    }
+
     func testAgentToolBridgeAndNativeReportsShareBackendAuthority() async throws {
         let (root, helper) = try await startService()
         let defaultsName = "TerminalRuntimeAgentBridge.\(UUID())"

@@ -449,6 +449,8 @@ struct TerminalToolRequest: Codable {
     var secretName: String? = nil
     var secretExpiresAt: TimeInterval? = nil
     var expiresAt: TimeInterval? = nil
+    var submit: Bool? = nil
+    var idempotencyKey: String? = nil
     var previewRequest: TerminalPreviewRequest? = nil
     var projectRequest: TerminalProjectToolRequest? = nil
     var nativeAgentToken: String? = nil
@@ -526,6 +528,8 @@ struct TerminalToolResponse: Codable {
     var aiControlled: Bool? = nil
     var aiLeaseExpiresAt: Date? = nil
     var aiLastLeaseReleaseReason: String? = nil
+    var deduplicated: Bool? = nil
+    var submitted: Bool? = nil
     let schemaVersion: Int
     let app: String
     let version: String
@@ -585,7 +589,7 @@ enum TerminalToolMouseButton: String {
 }
 
 enum TerminalToolInput {
-    static func bytes(text: String?, key: String?, rawBytes: [UInt8]?) -> [UInt8]? {
+    static func bytes(text: String?, key: String?, rawBytes: [UInt8]?, submit: Bool = false) -> [UInt8]? {
         if let rawBytes, !rawBytes.isEmpty {
             return rawBytes
         }
@@ -595,7 +599,20 @@ enum TerminalToolInput {
         }
 
         guard let text else { return nil }
-        return Array(text.utf8)
+        var bytes = Array(text.utf8)
+        if submit {
+            // Normalize a single trailing line ending to CR (0x0D) so submit: true
+            // executes once atomically even if the caller included a trailing \n or \r\n,
+            // while preserving internal newlines (e.g. heredocs) intact.
+            if bytes.count >= 2 && bytes[bytes.count - 2] == 0x0D && bytes[bytes.count - 1] == 0x0A {
+                bytes.removeLast()
+            } else if bytes.last == 0x0A {
+                bytes[bytes.count - 1] = 0x0D
+            } else if bytes.last != 0x0D {
+                bytes.append(0x0D)
+            }
+        }
+        return bytes.isEmpty ? nil : bytes
     }
 
     static func bytes(forKey key: String) -> [UInt8]? {
@@ -637,6 +654,131 @@ enum TerminalToolInput {
     }
 }
 
+/// Bounded TTL idempotency tracker for MCP terminal input calls.
+/// Coalesces concurrent in-flight retries and replays cached success for
+/// completed retries with the same (owner, tab, key, payload) without writing
+/// duplicate bytes or Enter to the PTY.
+final class TerminalToolInputIdempotencyStore {
+    struct Key: Hashable {
+        let owner: String
+        let tabID: String
+        let key: String
+    }
+
+    struct Fingerprint: Equatable {
+        let actionGroup: String
+        let bytes: [UInt8]
+    }
+
+    enum BeginOutcome {
+        case execute
+        case duplicateInFlight
+        case duplicateCompleted
+        case conflict
+    }
+
+    private struct Waiter {
+        let isDuplicate: Bool
+        let callback: (Result<Void, Error>, Bool) -> Void
+    }
+
+    private enum Entry {
+        case inFlight(fingerprint: Fingerprint, waiters: [Waiter])
+        case completed(fingerprint: Fingerprint, recordedAt: Date)
+    }
+
+    static let defaultTTL: TimeInterval = 300
+    static let maximumKeyBytes = 128
+
+    private let ttl: TimeInterval
+    private let maximumCompletedEntries: Int
+    private var entries: [Key: Entry] = [:]
+    private var completionOrder: [Key] = []
+
+    init(ttl: TimeInterval = defaultTTL, maximumCompletedEntries: Int = 256) {
+        self.ttl = ttl
+        self.maximumCompletedEntries = maximumCompletedEntries
+    }
+
+    static func normalizedKey(_ raw: String?) throws -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.utf8.count <= maximumKeyBytes,
+              trimmed.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value < 127 }) else {
+            throw TerminalAIControlError.invalidIdempotencyKey
+        }
+        return trimmed
+    }
+
+    static func actionGroup(for action: String) -> String {
+        switch action {
+        case "input", "send_text": return "input"
+        default: return action
+        }
+    }
+
+    func begin(
+        key: Key,
+        fingerprint: Fingerprint,
+        now: Date = Date(),
+        onSettled: @escaping (Result<Void, Error>, Bool) -> Void
+    ) -> BeginOutcome {
+        prune(now: now)
+        if let existing = entries[key] {
+            switch existing {
+            case .inFlight(let existingFingerprint, var waiters):
+                guard existingFingerprint == fingerprint else { return .conflict }
+                waiters.append(Waiter(isDuplicate: true, callback: onSettled))
+                entries[key] = .inFlight(fingerprint: existingFingerprint, waiters: waiters)
+                return .duplicateInFlight
+            case .completed(let existingFingerprint, _):
+                guard existingFingerprint == fingerprint else { return .conflict }
+                return .duplicateCompleted
+            }
+        }
+        entries[key] = .inFlight(
+            fingerprint: fingerprint,
+            waiters: [Waiter(isDuplicate: false, callback: onSettled)]
+        )
+        return .execute
+    }
+
+    func finish(key: Key, result: Result<Void, Error>, now: Date = Date()) {
+        guard case .inFlight(let fingerprint, let waiters) = entries[key] else { return }
+        switch result {
+        case .success:
+            entries[key] = .completed(fingerprint: fingerprint, recordedAt: now)
+            completionOrder.removeAll { $0 == key }
+            completionOrder.append(key)
+            prune(now: now)
+        case .failure:
+            entries.removeValue(forKey: key)
+        }
+        for waiter in waiters {
+            waiter.callback(result, waiter.isDuplicate)
+        }
+    }
+
+    private func prune(now: Date) {
+        let cutoff = now.addingTimeInterval(-ttl)
+        completionOrder.removeAll { key in
+            guard case .completed(_, let recordedAt) = entries[key] else { return true }
+            if recordedAt < cutoff {
+                entries.removeValue(forKey: key)
+                return true
+            }
+            return false
+        }
+        while completionOrder.count > maximumCompletedEntries {
+            let oldest = completionOrder.removeFirst()
+            if case .completed = entries[oldest] {
+                entries.removeValue(forKey: oldest)
+            }
+        }
+    }
+}
+
 @MainActor
 final class TerminalToolBridge {
     static let shared = TerminalToolBridge()
@@ -660,6 +802,7 @@ final class TerminalToolBridge {
     private var lastResponsePrune = Date.distantPast
     private var lastRuntimeWrite = Date.distantPast
     private var pendingSecretGeneration: (requestFile: URL, task: Task<Void, Never>)?
+    private let inputIdempotency = TerminalToolInputIdempotencyStore()
     // 状态发布同时做脏检查与合并：内容没变时跳过；持续输出时最多每 2 秒生成一次
     // “快照 + JSON + 写盘”。请求仍可强制立即刷新，文件 IO 继续放在后台队列。
     private var stateWriteThrottle = TerminalToolStateWriteThrottle(
@@ -1386,20 +1529,27 @@ final class TerminalToolBridge {
         let (ownerValue, _) = scopedOwner(request)
         let allowed = writeRequestAuthorized(request, workspace: workspace)
         TerminalToolAccess.recordAuthorization(clientID: request.clientID, action: request.action, allowed: allowed)
-        let respond: (Result<Void, Error>) -> Void = { [weak self] result in
+        let submittedFlag: Bool? = (request.submit == true && request.key == nil && request.bytes == nil) ? true : nil
+        let respondWithMeta: (Result<Void, Error>, Bool) -> Void = { [weak self] result, deduplicated in
             guard let self else { return }
             let error: String?
             if case .failure(let failure) = result { error = failure.localizedDescription } else { error = nil }
             var reply = TerminalToolResponse(id: request.id, ok: error == nil,
                 snapshotSequence: self.snapshotSequence, action: request.action, tabID: tab.id.uuidString,
                 message: error == nil ? L10n.format("tools.response.input_sent", tab.tabTitle) : nil, error: error)
-            if error != nil {
+            if error == nil {
+                if deduplicated { reply.deduplicated = true }
+                if let submittedFlag { reply.submitted = submittedFlag }
+            } else {
                 reply.aiControlled = tab.aiLease != nil
                 reply.aiLeaseExpiresAt = tab.aiLease?.expiresAt
                 reply.aiLastLeaseReleaseReason = tab.lastAILeaseReleaseReason
             }
             self.write(response: reply)
             self.writeStateIfNeeded(force: true)
+        }
+        let respond: (Result<Void, Error>) -> Void = { result in
+            respondWithMeta(result, false)
         }
         guard allowed else { respond(.failure(TerminalToolError.accessDenied)); return true }
         if request.controlID != nil, tab.aiLease != nil || tab.aiRequiresTakeover {
@@ -1417,10 +1567,42 @@ final class TerminalToolBridge {
             } catch { respond(.failure(error)) }
             return true
         }
-        guard let bytes = TerminalToolInput.bytes(text: request.text, key: request.key, rawBytes: request.bytes) else {
+        let normalizedIdempotencyKey: String?
+        do {
+            normalizedIdempotencyKey = try TerminalToolInputIdempotencyStore.normalizedKey(request.idempotencyKey)
+        } catch {
+            respond(.failure(error))
+            return true
+        }
+        guard let bytes = TerminalToolInput.bytes(
+            text: request.text,
+            key: request.key,
+            rawBytes: request.bytes,
+            submit: request.submit == true
+        ) else {
             respond(.failure(TerminalAIControlError.inputRejected)); return true
         }
-        tab.controller.sendToolInput(bytes: bytes, owner: ownerValue, completion: respond)
+        let dedupKey = TerminalToolInputIdempotencyStore.Key(
+            owner: ownerValue ?? request.clientID ?? "anonymous",
+            tabID: tab.id.uuidString,
+            key: normalizedIdempotencyKey ?? "req:\(request.id)"
+        )
+        let fingerprint = TerminalToolInputIdempotencyStore.Fingerprint(
+            actionGroup: TerminalToolInputIdempotencyStore.actionGroup(for: request.action),
+            bytes: bytes
+        )
+        switch inputIdempotency.begin(key: dedupKey, fingerprint: fingerprint, onSettled: respondWithMeta) {
+        case .conflict:
+            respond(.failure(TerminalAIControlError.idempotencyConflict))
+        case .duplicateCompleted:
+            respondWithMeta(.success(()), true)
+        case .duplicateInFlight:
+            break
+        case .execute:
+            tab.controller.sendToolInput(bytes: bytes, owner: ownerValue) { [weak self] result in
+                self?.inputIdempotency.finish(key: dedupKey, result: result)
+            }
+        }
         return true
     }
 
@@ -1601,7 +1783,15 @@ final class TerminalToolBridge {
             }
             let text: String
             switch request.action {
-            case "read_screen": text = TerminalSecretBoundary.redact(tab.controller.toolVisibleScreenText())
+            case "read_screen":
+                text = TerminalSecretBoundary.redact(tab.controller.toolVisibleScreenText())
+                if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   let handle = tab.controller.runtimeHandle, !handle.connected {
+                    let code = handle.lastError?.diagnosticCode ?? "disconnected"
+                    return TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
+                        action: request.action, tabID: tab.id.uuidString, message: nil,
+                        error: L10n.format("tools.error.screen_unavailable", code))
+                }
             case "read_commands": text = tab.commandBlocks.map(\.command).joined(separator: "\n")
             default: text = TerminalSecretBoundary.redact(tab.controller.latestHistoryText())
             }
@@ -1894,7 +2084,25 @@ final class TerminalToolBridge {
                 )
             }
         case "input", "send_text", "send_key":
-            guard let bytes = TerminalToolInput.bytes(text: request.text, key: request.key, rawBytes: request.bytes) else {
+            let normalizedIdempotencyKey: String?
+            do {
+                normalizedIdempotencyKey = try TerminalToolInputIdempotencyStore.normalizedKey(request.idempotencyKey)
+            } catch {
+                return TerminalToolResponse(
+                    id: request.id,
+                    ok: false,
+                    snapshotSequence: snapshotSequence,
+                    action: request.action,
+                    message: nil,
+                    error: error.localizedDescription
+                )
+            }
+            guard let bytes = TerminalToolInput.bytes(
+                text: request.text,
+                key: request.key,
+                rawBytes: request.bytes,
+                submit: request.submit == true
+            ) else {
                 return TerminalToolResponse(
                     id: request.id,
                     ok: false,
@@ -1905,17 +2113,60 @@ final class TerminalToolBridge {
                 )
             }
 
+            let submittedFlag: Bool? = (request.submit == true && request.key == nil && request.bytes == nil) ? true : nil
             do {
-                let tab = try workspace.sendToolInput(to: request.tab, bytes: bytes, owner: request.controlID)
-                return TerminalToolResponse(
-                    id: request.id,
-                    ok: true,
-                    snapshotSequence: snapshotSequence,
-                    action: request.action,
-                    tabID: tab.id.uuidString,
-                    message: L10n.format("tools.response.input_sent", tab.tabTitle),
-                    error: nil
+                let targetTab = try workspace.toolTab(matching: request.tab)
+                if request.controlID != nil, targetTab.aiLease != nil || targetTab.aiRequiresTakeover {
+                    let trimmed = request.tab?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    guard UUID(uuidString: trimmed) != nil else {
+                        throw TerminalAIControlError.explicitUUIDRequired
+                    }
+                }
+                let dedupKey = TerminalToolInputIdempotencyStore.Key(
+                    owner: request.controlID ?? request.clientID ?? "anonymous",
+                    tabID: targetTab.id.uuidString,
+                    key: normalizedIdempotencyKey ?? "req:\(request.id)"
                 )
+                let fingerprint = TerminalToolInputIdempotencyStore.Fingerprint(
+                    actionGroup: TerminalToolInputIdempotencyStore.actionGroup(for: request.action),
+                    bytes: bytes
+                )
+                switch inputIdempotency.begin(key: dedupKey, fingerprint: fingerprint, onSettled: { _, _ in }) {
+                case .conflict:
+                    throw TerminalAIControlError.idempotencyConflict
+                case .duplicateCompleted, .duplicateInFlight:
+                    var reply = TerminalToolResponse(
+                        id: request.id,
+                        ok: true,
+                        snapshotSequence: snapshotSequence,
+                        action: request.action,
+                        tabID: targetTab.id.uuidString,
+                        message: L10n.format("tools.response.input_sent", targetTab.tabTitle),
+                        error: nil
+                    )
+                    reply.deduplicated = true
+                    reply.submitted = submittedFlag
+                    return reply
+                case .execute:
+                    do {
+                        let tab = try workspace.sendToolInput(to: targetTab.id.uuidString, bytes: bytes, owner: request.controlID)
+                        inputIdempotency.finish(key: dedupKey, result: .success(()))
+                        var reply = TerminalToolResponse(
+                            id: request.id,
+                            ok: true,
+                            snapshotSequence: snapshotSequence,
+                            action: request.action,
+                            tabID: tab.id.uuidString,
+                            message: L10n.format("tools.response.input_sent", tab.tabTitle),
+                            error: nil
+                        )
+                        reply.submitted = submittedFlag
+                        return reply
+                    } catch {
+                        inputIdempotency.finish(key: dedupKey, result: .failure(error))
+                        throw error
+                    }
+                }
             } catch {
                 return TerminalToolResponse(
                     id: request.id,
