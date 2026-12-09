@@ -44,12 +44,238 @@ extension TerminalSession {
         updateAgent { $0.observe(kind: kind, runID: runID, source: .shellCommand, screen: nil, now: Date()) }
     }
 
-    func observeAgentForeground(kind: TerminalAgentKind?, processRunID: UUID, screen: String, now: Date) {
+    func observeAgentForeground(kind: TerminalAgentKind?, processRunID: UUID, screen: String,
+                                screenTitle: String? = nil, now: Date) {
         guard !runtimeOwnsAgent else { return }
         guard case .localShell = launchConfiguration else { return }
+        setObservedAgentScreenTitle(kind == nil ? nil : screenTitle)
         updateAgent {
             guard let kind else { $0.foregroundLost(now: now); return }
             $0.observe(kind: kind, runID: processRunID, source: .foregroundProcess, screen: screen, now: now)
         }
+    }
+}
+
+/// Extracts a concise, user-facing session title for known terminal agents
+/// (`agy`, `codex`, `claude`, `willdeep`) without turning ordinary shell window
+/// titles or chat body lines into spurious sidebar labels.
+nonisolated enum TerminalAgentSessionTitleParser {
+    private static let maximumLength = 120
+
+    private static let leadingGlyphScalars: Set<Unicode.Scalar> = [
+        "✳", "✦", "✶", "✢", "✽", "✻", "·", "•", "●", "○", "◆", "◇", "▸", "›", "❯", "★", "☆"
+    ]
+
+    private static let separators: [String] = [" — ", " – ", " - ", " · ", " | ", ": ", "： ", "：", ":"]
+
+    private static let trailingSeparators: [String] = [" — ", " – ", " - ", " · ", " | "]
+
+    private static let genericBrandTitles: Set<String> = [
+        "claude", "claude code", "claude-code",
+        "codex", "codex cli", "codex-cli",
+        "agy", "agy cli", "agy-cli", "antigravity", "antigravity cli",
+        "willdeep", "willdeep cli", "willdeep-cli"
+    ]
+
+    private static let genericShellTitles: Set<String> = [
+        "zsh", "bash", "sh", "fish", "ksh", "tcsh", "csh", "dash", "nu", "pwsh",
+        "ssh", "tmux", "screen", "login", "node", "python", "python3"
+    ]
+
+    private static let explicitScreenPrefixes: [String] = [
+        "session:", "conversation:", "thread:", "task:", "title:",
+        "会话:", "会话：", "标题:", "标题："
+    ]
+
+    static func resolve(
+        agentStatus: TerminalAgentSnapshot?,
+        terminalTitle: String,
+        observedScreenTitle: String?,
+        currentDirectoryLabel: String?
+    ) -> String? {
+        let activeAgent: TerminalAgentSnapshot? = {
+            guard let status = agentStatus, status.activity != .exited else { return nil }
+            return status
+        }()
+
+        if let reported = normalize(activeAgent?.context?.title),
+           !isGenericBrandTitle(reported) {
+            return reported
+        }
+
+        if let oscTitle = extractFromTerminalTitle(
+            terminalTitle,
+            activeKind: activeAgent?.kind,
+            currentDirectoryLabel: currentDirectoryLabel
+        ) {
+            return oscTitle
+        }
+
+        if activeAgent != nil,
+           let screenTitle = normalize(observedScreenTitle),
+           !isGenericBrandTitle(screenTitle),
+           !matchesDirectory(screenTitle, directoryLabel: currentDirectoryLabel) {
+            return screenTitle
+        }
+
+        return nil
+    }
+
+    static func extractFromTerminalTitle(
+        _ rawTitle: String,
+        activeKind: TerminalAgentKind?,
+        currentDirectoryLabel: String? = nil
+    ) -> String? {
+        guard var cleaned = normalize(rawTitle) else { return nil }
+        guard !looksLikeShellOrPathTitle(cleaned) else { return nil }
+
+        let strippedGlyph = stripLeadingStatusGlyphs(cleaned)
+        let hadStatusGlyph = strippedGlyph != cleaned
+        cleaned = strippedGlyph
+        guard !cleaned.isEmpty else { return nil }
+
+        if let stripped = stripExplicitBrandAffix(from: cleaned) {
+            guard !stripped.isEmpty,
+                  !isGenericBrandTitle(stripped),
+                  !looksLikeShellOrPathTitle(stripped),
+                  !matchesDirectory(stripped, directoryLabel: currentDirectoryLabel) else {
+                return nil
+            }
+            return stripped
+        }
+
+        // Without an explicit agent brand affix, only trust OSC titles when an
+        // agent process/integration is actively running in this tab (or Claude's
+        // spinner/sparkle prefix isn't mistaken for a plain shell window title).
+        guard activeKind != nil || (hadStatusGlyph && looksLikeClaudeSpinnerPrefix(rawTitle)) else {
+            return nil
+        }
+
+        guard !isGenericBrandTitle(cleaned),
+              !looksLikeShellOrPathTitle(cleaned),
+              !matchesDirectory(cleaned, directoryLabel: currentDirectoryLabel) else {
+            return nil
+        }
+        return cleaned
+    }
+
+    static func extractFromScreenTop(_ topText: String, kind: TerminalAgentKind) -> String? {
+        let boxChars = CharacterSet(charactersIn: "│┃─━╭╮╰╯┌┐└┘├┤┬┴┼═║╔╗╚╝ ")
+        let lines = topText.split(whereSeparator: \.isNewline)
+            .prefix(4)
+            .map { String($0).trimmingCharacters(in: boxChars) }
+            .filter { !$0.isEmpty }
+
+        for line in lines {
+            let lowered = line.lowercased()
+            for prefix in explicitScreenPrefixes {
+                if lowered.hasPrefix(prefix) {
+                    let remainder = String(line.dropFirst(prefix.count))
+                    if let title = normalize(remainder),
+                       !isGenericBrandTitle(title),
+                       !looksLikeShellOrPathTitle(title) {
+                        return title
+                    }
+                }
+            }
+            if let stripped = stripExplicitBrandAffix(from: stripLeadingStatusGlyphs(line)),
+               let title = normalize(stripped),
+               !isGenericBrandTitle(title),
+               !looksLikeShellOrPathTitle(title) {
+                return title
+            }
+        }
+        return nil
+    }
+
+    private static func normalize(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let singleLine = value
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !singleLine.isEmpty else { return nil }
+        if singleLine.count <= maximumLength { return singleLine }
+        return String(singleLine.prefix(maximumLength))
+    }
+
+    private static func stripLeadingStatusGlyphs(_ text: String) -> String {
+        var scalars = text.unicodeScalars[...]
+        var strippedAny = false
+        while let first = scalars.first {
+            let isBraille = (0x2800...0x28FF).contains(first.value)
+            if isBraille || leadingGlyphScalars.contains(first) {
+                scalars = scalars.dropFirst()
+                strippedAny = true
+            } else if strippedAny && CharacterSet.whitespaces.contains(first) {
+                scalars = scalars.dropFirst()
+            } else {
+                break
+            }
+        }
+        return String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func looksLikeClaudeSpinnerPrefix(_ rawTitle: String) -> Bool {
+        guard let first = rawTitle.trimmingCharacters(in: .whitespaces).unicodeScalars.first else {
+            return false
+        }
+        return first == "✳" || (0x2800...0x28FF).contains(first.value)
+    }
+
+    private static func stripExplicitBrandAffix(from text: String) -> String? {
+        let lower = text.lowercased()
+        let brands = [
+            "claude code", "claude-code", "claude",
+            "codex cli", "codex-cli", "codex",
+            "antigravity cli", "antigravity", "agy-cli", "agy cli", "agy",
+            "willdeep cli", "willdeep-cli", "willdeep"
+        ]
+        for brand in brands {
+            for sep in separators {
+                let prefix = brand + sep
+                if lower.hasPrefix(prefix) {
+                    return normalize(String(text.dropFirst(prefix.count)))
+                }
+            }
+            for sep in trailingSeparators {
+                let suffix = sep + brand
+                if lower.hasSuffix(suffix) {
+                    return normalize(String(text.dropLast(suffix.count)))
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func isGenericBrandTitle(_ text: String) -> Bool {
+        genericBrandTitles.contains(text.lowercased())
+    }
+
+    private static let remoteIdentityRegex = try? NSRegularExpression(
+        pattern: #"(?:^|\s)[A-Za-z0-9._-]+@[A-Za-z0-9.-]+(?::|$|\s)"#
+    )
+
+    private static func looksLikeShellOrPathTitle(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        if genericShellTitles.contains(lower) { return true }
+        if text.hasPrefix("/") || text.hasPrefix("~") || text.hasPrefix("./") || text.hasPrefix("../") {
+            return true
+        }
+        if let regex = remoteIdentityRegex {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            if regex.firstMatch(in: text, range: range) != nil { return true }
+        }
+        if lower.hasPrefix("terminal ") && Int(lower.dropFirst("terminal ".count)) != nil { return true }
+        if lower.hasPrefix("shell ") && Int(lower.dropFirst("shell ".count)) != nil { return true }
+        if text.hasPrefix("终端 ") && Int(text.dropFirst("终端 ".count)) != nil { return true }
+        if lower == "recovered terminal" || text == "已恢复终端" { return true }
+        return false
+    }
+
+    private static func matchesDirectory(_ title: String, directoryLabel: String?) -> Bool {
+        guard let directoryLabel, !directoryLabel.isEmpty, directoryLabel != "~" else { return false }
+        return title == directoryLabel
     }
 }

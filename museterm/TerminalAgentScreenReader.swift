@@ -41,6 +41,21 @@ enum TerminalAgentScreenReader {
             .joined(separator: "\n")
         return String(live.suffix(TerminalAgentScreenRules.maximumCharacters))
     }
+
+    /// Reads the top few rows of the live viewport so TUI header bars that show
+    /// an explicit session title can be observed without scanning scrollback.
+    static func liveTop(_ view: TerminalView, maxLines: Int = 4) -> String {
+        guard maxLines > 0,
+              let snapshot = view.terminalContentSnapshot(region: .history(maximumScrollbackRows: 0)) else {
+            return ""
+        }
+        let top = snapshot.rows
+            .filter { $0.absoluteRow >= snapshot.liveTopRow }
+            .prefix(maxLines)
+            .map { terminalReplacingNulls($0.text) }
+            .joined(separator: "\n")
+        return String(top.prefix(1_024))
+    }
 }
 
 /// The snapshot's row text keeps NUL placeholders for unwritten cells. The line translation the

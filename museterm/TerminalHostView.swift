@@ -113,8 +113,15 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         let executable = length > 0 ? String(cString: name) : ""
         let kind = TerminalAgentScreenRules.kind(executable: executable)
         let runID = kind.flatMap { session?.observedAgentCommandID(kind: $0) } ?? agentForegroundRunID
+        let screenTitle = kind.flatMap {
+            TerminalAgentSessionTitleParser.extractFromScreenTop(
+                TerminalAgentScreenReader.liveTop(terminalView),
+                kind: $0
+            )
+        }
         session?.observeAgentForeground(kind: kind, processRunID: runID,
-            screen: kind == nil ? "" : liveAgentScreenText(), now: now)
+            screen: kind == nil ? "" : liveAgentScreenText(),
+            screenTitle: screenTitle, now: now)
     }
 
     private func liveAgentScreenText() -> String {
