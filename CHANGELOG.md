@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.273.0] - 2026-12-10
+
+### Added
+- **项目下所有标签关闭时自动删除空项目**（#90）：关闭项目分组下最后一个标签页后自动从左侧列表移除空项目并切换焦点到存活项目，避免空项目堆积。
+- **MCP `send_text` 原子提交、重试幂等与断连错误码**（#81）：`send_text` 新增 `submit` 与 `idempotency_key`（`send_key` 同步支持 `idempotency_key`），单次 PTY 写入原子提交并兼容 heredoc 多行命令；`read_screen` 在运行时断连且屏幕为空时返回可区分的 `screen_unavailable` 错误码。
+- **移动端单标签中枢大脑控制与实时标签直推**（#78、#87）：支持每设备独立授权新建/对话操控终端标签、实时 `push_tabs` 推送与亚秒级状态刷新。
+- **侧栏展示上下文/快捷录制标签与 Agent 会话标题**（#83、#85）：合并展示快捷录制与执行安全上下文标签，并在标签行展示 Agent 会话标题。
+- **MCP 独立 Token、Streamable HTTP 与密钥管理交互增强**（#75、#77）：支持受控明文选中复制（`MuseTermSecretSelectableText`）与 60 秒 Touch ID 复用窗口，以及 MCP Streamable HTTP / 独立主体凭据。
+
+### Fixed
+- **根治移动端控制与 CLI 反复弹出 macOS 钥匙串密码框**（#91）：
+  - `museterm-mobile-control` 临时会话凭证改用内存持有 + `0600` 私有运行时文件 `control-token`（自动清理旧登录钥匙串残留），`museterm-control-mcp` 不再调用 `/usr/bin/security`。
+  - 加固 `museterm-cli` 的 Keychain 读取：进程内持久缓存、token 轮换自动刷新重试一次、用户拒绝后立即停止且进入冷却退避（不再二次触发 `qterm-cli`）、进程内互斥锁 + 跨进程 `flock` 防止并发叠窗，`get_agent_state` / `read_session_events` 免鉴权直读。
+- **增强与 WillDeep 的会话标题协作**（#89、#91）：放宽 `TerminalAgentReportedContext.title` 校验以接受中英文标点与符号，心跳缺失 `title`/`context` 时保留同 `sessionID` 已有标题，持久运行时模式下继续采样顶栏标题并按 `sessionID` 增量缓存读取 `~/.willdeep/sessions/<id>.json` 中的总结标题。
+- **多标签 `⌘W`、大段文本背压、隧道租约、前台 Agent 识别与移动端 UUID 匹配修复**（#82、#84、#85、#86、#87、#88）：并顺带修复 `TerminalToolBridge.start()` 未同步落盘初始 `runtime.json` 的冷启动竞态。
+
+### Changed
+- 正式发布版本 **1.273.0**（Build **433**）。
+
 ## [1.273.0-rc4] - 2026-12-09
 
 ### Fixed
