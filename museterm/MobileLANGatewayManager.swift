@@ -243,7 +243,12 @@ final class MobileLANGatewayManager: ObservableObject {
     }
 
     func restoreAccessAfterLaunch() {
-        guard accessRequested, !isShuttingDown else { return }
+        guard !isShuttingDown else { return }
+        if !accessRequested {
+            // Remove any stale ephemeral token file left behind after an unclean exit.
+            TerminalToolAccess.revoke(clientID: TerminalToolAccess.mobileControlClientID)
+            return
+        }
         updateIdleSleepAssertion()
         startIfRequested()
     }
@@ -463,11 +468,10 @@ final class MobileLANGatewayManager: ObservableObject {
         let control: (stateDirectory: URL, helper: URL)?
         if mode == .internet {
             do {
-                let root = TerminalToolPaths.rootDirectory.deletingLastPathComponent()
-                    .appendingPathComponent("Mobile Control", isDirectory: true)
+                let root = TerminalToolAccess.defaultMobileControlRoot
                 control = try MuseTermCLIInstaller.prepareMobileControl(at: root)
-                // The saved opt-in authorizes a process-local mobile tool identity on each start.
-                _ = try TerminalToolAccess.pair(clientID: TerminalToolAccess.mobileControlClientID)
+                // Ephemeral 0600 runtime token + in-memory grant avoids macOS Login Keychain ACL prompts.
+                _ = try TerminalToolAccess.pairMobileControl(at: root)
                 mobileToolAccessActive = true
             } catch {
                 revokeMobileToolAccess()

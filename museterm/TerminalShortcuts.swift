@@ -839,6 +839,10 @@ enum MuseTermKeychain {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
     }
 
+    nonisolated static var isUsingInMemoryTestStorage: Bool {
+        testStorage != nil || isRunningUnderXCTest
+    }
+
     static func _useTestStorage(_ enabled: Bool) {
         testStorage = enabled ? [:] : nil
         testSaveError = nil

@@ -4,25 +4,71 @@ import Security
 enum TerminalToolAccess {
     static let builtInClientID = "museterm-cli"
     static let mobileControlClientID = "museterm-mobile-control"
+    static let mobileControlTokenFileName = "control-token"
     static let keychainServiceName = "im.some.museterm.tool-access"
     static let auditFileName = "access-audit.jsonl"
 
+    private static let mobileTokenLock = NSLock()
+    nonisolated(unsafe) private static var mobileControlToken: String?
+    nonisolated(unsafe) private static var mobileControlTokenFile: URL?
+
     static var auditFile: URL {
         TerminalToolPaths.rootDirectory.appendingPathComponent(auditFileName)
+    }
+
+    static var defaultMobileControlRoot: URL {
+        TerminalToolPaths.rootDirectory
+            .deletingLastPathComponent()
+            .appendingPathComponent("Mobile Control", isDirectory: true)
+    }
+
+    static func mobileControlTokenURL(at root: URL = defaultMobileControlRoot) -> URL {
+        root.appendingPathComponent(mobileControlTokenFileName)
     }
 
     static func isPaired(clientID: String = builtInClientID) -> Bool {
         !storedToken(clientID: clientID).isEmpty
     }
 
+    /// Generates an ephemeral per-launch token for the MuseTerm-owned mobile
+    /// control MCP helper. Stored in memory and written atomically to a 0600
+    /// file inside the 0700 Mobile Control directory instead of the macOS
+    /// Login Keychain, avoiding repeated `/usr/bin/security` ACL password
+    /// prompts when the gateway starts or restarts.
+    @discardableResult
+    static func pairMobileControl(at root: URL = defaultMobileControlRoot) throws -> String {
+        let token = try generateRandomToken()
+        let manager = FileManager.default
+        try manager.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let values = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink != true else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+
+        let tokenURL = mobileControlTokenURL(at: root)
+        try TerminalToolPrivateWriter.write(Data(token.utf8), to: tokenURL)
+
+        let previousURL: URL? = mobileTokenLock.withLock {
+            let old = mobileControlTokenFile
+            mobileControlToken = token
+            mobileControlTokenFile = tokenURL
+            return old
+        }
+        if let previousURL, previousURL.standardizedFileURL != tokenURL.standardizedFileURL {
+            try? manager.removeItem(at: previousURL)
+        }
+        // Best-effort cleanup of any legacy Login Keychain item created by older builds.
+        MuseTermKeychain.delete(account: mobileControlClientID, serviceName: keychainServiceName)
+        return token
+    }
+
     @discardableResult
     static func pair(clientID: String = builtInClientID) throws -> String {
-        var bytes = [UInt8](repeating: 0, count: 32)
-        let randomStatus = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        guard randomStatus == errSecSuccess else {
-            throw MuseTermKeychainError(status: randomStatus)
+        if clientID == mobileControlClientID {
+            return try pairMobileControl()
         }
-        let token = bytes.map { String(format: "%02x", $0) }.joined()
+        let token = try generateRandomToken()
         let saved = try MuseTermKeychain.save(token, account: clientID, serviceName: keychainServiceName)
         if clientID == builtInClientID {
             MuseTermKeychain.delete(account: MuseTermLegacyCompatibility.legacyClientID, serviceName: keychainServiceName)
@@ -31,10 +77,36 @@ enum TerminalToolAccess {
     }
 
     static func revoke(clientID: String = builtInClientID) {
+        if clientID == mobileControlClientID {
+            let previousURL: URL? = mobileTokenLock.withLock {
+                let old = mobileControlTokenFile
+                mobileControlToken = nil
+                mobileControlTokenFile = nil
+                return old
+            }
+            if let previousURL {
+                try? FileManager.default.removeItem(at: previousURL)
+            }
+            let defaultURL = mobileControlTokenURL()
+            if previousURL?.standardizedFileURL != defaultURL.standardizedFileURL {
+                try? FileManager.default.removeItem(at: defaultURL)
+            }
+            MuseTermKeychain.delete(account: mobileControlClientID, serviceName: keychainServiceName)
+            return
+        }
         MuseTermKeychain.delete(account: clientID, serviceName: keychainServiceName)
         if clientID == builtInClientID {
             MuseTermKeychain.delete(account: MuseTermLegacyCompatibility.legacyClientID, serviceName: keychainServiceName)
         }
+    }
+
+    private static func generateRandomToken() throws -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let randomStatus = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        guard randomStatus == errSecSuccess else {
+            throw MuseTermKeychainError(status: randomStatus)
+        }
+        return bytes.map { String(format: "%02x", $0) }.joined()
     }
 
     static func allowsAction(clientID: String?, action: String) -> Bool {
@@ -70,6 +142,13 @@ enum TerminalToolAccess {
     }
 
     private static func storedToken(clientID: String) -> String {
+        if clientID == mobileControlClientID {
+            let active = mobileTokenLock.withLock { mobileControlToken } ?? ""
+            if !active.isEmpty { return active }
+            // In production, mobile control never reads the macOS Login Keychain.
+            guard MuseTermKeychain.isUsingInMemoryTestStorage else { return "" }
+            return MuseTermKeychain.load(account: clientID, serviceName: keychainServiceName)
+        }
         let token = MuseTermKeychain.load(account: clientID, serviceName: keychainServiceName)
         guard token.isEmpty, clientID == builtInClientID else { return token }
         return MuseTermKeychain.load(account: MuseTermLegacyCompatibility.legacyClientID, serviceName: keychainServiceName)

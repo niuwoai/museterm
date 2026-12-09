@@ -8,6 +8,7 @@ final class TerminalToolAccessTests: XCTestCase {
     }
 
     override func tearDown() {
+        TerminalToolAccess.revoke(clientID: TerminalToolAccess.mobileControlClientID)
         MuseTermKeychain._useTestStorage(false)
         super.tearDown()
     }
@@ -145,6 +146,47 @@ final class TerminalToolAccessTests: XCTestCase {
                 action: "refresh_state"
             )
         )
+    }
+
+    func testMobileControlPairingUsesPrivateTokenFileAndNeverStoresInKeychain() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("museterm-mobile-token-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            TerminalToolAccess.revoke(clientID: TerminalToolAccess.mobileControlClientID)
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        // Seed a legacy Keychain item to verify migration cleans it up.
+        try MuseTermKeychain.save(
+            "legacy-mobile-keychain-token",
+            account: TerminalToolAccess.mobileControlClientID,
+            serviceName: TerminalToolAccess.keychainServiceName
+        )
+
+        let token = try TerminalToolAccess.pairMobileControl(at: root)
+        XCTAssertEqual(token.count, 64)
+        XCTAssertTrue(TerminalToolAccess.isPaired(clientID: TerminalToolAccess.mobileControlClientID))
+        XCTAssertTrue(TerminalToolAccess.authorizes(clientID: TerminalToolAccess.mobileControlClientID, token: token))
+        XCTAssertFalse(TerminalToolAccess.authorizes(clientID: TerminalToolAccess.mobileControlClientID, token: "legacy-mobile-keychain-token"))
+
+        // Legacy Keychain item must be cleared and never re-populated.
+        XCTAssertEqual(
+            MuseTermKeychain.load(
+                account: TerminalToolAccess.mobileControlClientID,
+                serviceName: TerminalToolAccess.keychainServiceName
+            ),
+            ""
+        )
+
+        let tokenFile = TerminalToolAccess.mobileControlTokenURL(at: root)
+        let attrs = try FileManager.default.attributesOfItem(atPath: tokenFile.path)
+        XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        XCTAssertEqual(try String(contentsOf: tokenFile, encoding: .utf8), token)
+
+        TerminalToolAccess.revoke(clientID: TerminalToolAccess.mobileControlClientID)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tokenFile.path))
+        XCTAssertFalse(TerminalToolAccess.isPaired(clientID: TerminalToolAccess.mobileControlClientID))
+        XCTAssertFalse(TerminalToolAccess.authorizes(clientID: TerminalToolAccess.mobileControlClientID, token: token))
     }
 
     @MainActor
