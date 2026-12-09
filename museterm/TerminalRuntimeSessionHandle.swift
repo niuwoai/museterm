@@ -176,6 +176,7 @@ final class TerminalRuntimeSessionHandle {
 
     func sendPreparedWithError(_ data: Data, preparation: TerminalRuntimeInputPreparation, source: TerminalRuntimeInputSource,
                                owner: String?, expected: TerminalRuntimeSessionInfo? = nil,
+                               inputTimeout: TimeInterval? = nil,
                                completion: @escaping (Result<TerminalRuntimeResponse, Error>) -> Void) -> Error? {
         guard connected else { return TerminalAIControlError.runtimeDisconnected }
         guard let info, info.running else { return TerminalToolError.processUnavailable }
@@ -189,7 +190,8 @@ final class TerminalRuntimeSessionHandle {
               info.controlEpoch == pinned.controlEpoch else { return TerminalAIControlError.epochChanged }
         let identity = source == .ai && owner == activeExecutionIdentity?.owner ? activeExecutionIdentity : nil
         let queued = io.input(data, expected: pinned, source: source, owner: owner, executionIdentity: identity,
-            expectedEcho: preparation.echoEnabled, expectedForeground: preparation.foregroundPID) { result in
+            expectedEcho: preparation.echoEnabled, expectedForeground: preparation.foregroundPID,
+            inputTimeout: inputTimeout) { result in
                 DispatchQueue.main.async { completion(result) }
             }
         return queued ? nil : TerminalAIControlError.inputQueueFull
@@ -649,6 +651,7 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
     func input(_ data: Data, expected: TerminalRuntimeSessionInfo, source: TerminalRuntimeInputSource, owner: String?,
                executionIdentity: TerminalRuntimeExecutionIdentity? = nil,
                expectedEcho: Bool? = nil, expectedForeground: Int32? = nil,
+               inputTimeout: TimeInterval? = nil,
                completion: @escaping (Result<TerminalRuntimeResponse, Error>) -> Void) -> Bool {
         lock.lock()
         guard !stopped, !data.isEmpty, data.count <= TerminalRuntimeLimits.maximumOutputBytes,
@@ -667,9 +670,11 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
                 request.sessionID = id; request.generation = info.generation; request.controlEpoch = info.controlEpoch
                 request.inputSequence = info.nextInputSequence; request.data = data; request.source = source; request.owner = owner
                 request.expectedEchoEnabled = expectedEcho; request.expectedForegroundPID = expectedForeground
+                request.inputTimeout = inputTimeout
                 request.executionIdentity = executionIdentity
-                let response = try connection.request(request)
-                if let info = response.session { onState?(info) }
+                let response = try connection.request(request) { [self] info in
+                    onState?(info)
+                }
                 completion(.success(response))
             } catch {
                 completion(.failure(error))

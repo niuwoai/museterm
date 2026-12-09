@@ -1420,7 +1420,11 @@ final class TerminalToolBridge {
         guard let bytes = TerminalToolInput.bytes(text: request.text, key: request.key, rawBytes: request.bytes) else {
             respond(.failure(TerminalAIControlError.inputRejected)); return true
         }
-        tab.controller.sendToolInput(bytes: bytes, owner: ownerValue, completion: respond)
+        let inputTimeout: TimeInterval? = request.expiresAt.map { expiresAt in
+            let remaining = expiresAt - Date().timeIntervalSince1970
+            return min(TerminalRuntimeLimits.maximumAIInputTotalTimeout, max(1.0, remaining - 1.5))
+        }
+        tab.controller.sendToolInput(bytes: bytes, owner: ownerValue, inputTimeout: inputTimeout, completion: respond)
         return true
     }
 

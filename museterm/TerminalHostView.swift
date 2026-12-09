@@ -562,13 +562,14 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         }
     }
 
-    func sendToolInput(bytes: [UInt8], owner: String?, completion: @escaping (Result<Void, Error>) -> Void) {
+    func sendToolInput(bytes: [UInt8], owner: String?, inputTimeout: TimeInterval? = nil,
+                       completion: @escaping (Result<Void, Error>) -> Void) {
         do {
             guard runtimeHandle != nil else {
                 try sendToolInput(bytes: bytes, owner: owner)
                 completion(.success(())); return
             }
-            try enqueueRuntimeToolInput(bytes, owner: owner, completion: completion)
+            try enqueueRuntimeToolInput(bytes, owner: owner, inputTimeout: inputTimeout, completion: completion)
         } catch { completion(.failure(error)) }
     }
 
@@ -579,6 +580,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     /// `afterSettled` always runs once the write is acknowledged, so a lease taken
     /// only for this write can be released without swallowing the observer.
     func enqueueRuntimeToolInput(_ bytes: [UInt8], owner: String?,
+                                 inputTimeout: TimeInterval? = nil,
                                  completion: ((Result<Void, Error>) -> Void)? = nil,
                                  afterSettled: (() -> Void)? = nil) throws {
         guard let handle = runtimeHandle else { throw TerminalAIControlError.inputRejected }
@@ -589,7 +591,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         guard activeSessionTunnel == nil else { throw TerminalToolError.sessionTunnelActive }
         guard activeZModemTransfer == nil, !zModemRecovering else { throw TerminalAIControlError.zmodemActive }
         guard let queue = runtimeInputQueue else { throw TerminalAIControlError.runtimeDisconnected }
-        if let enqueueError = queue.enqueueWithError(bytes, source: .ai, owner: owner, completion: { [weak self] result in
+        if let enqueueError = queue.enqueueWithError(bytes, source: .ai, owner: owner, inputTimeout: inputTimeout, completion: { [weak self] result in
             let observer = self?.pendingRuntimeToolInputObserver
             self?.pendingRuntimeToolInputObserver = nil
             if let completion { completion(result) } else { observer?(result) }

@@ -23,6 +23,14 @@ nonisolated enum TerminalRuntimeLimits {
     static let maximumClients = 32
     static let maximumClientQueueBytes = maximumResponseBytes * 2
     static let requestDeadline: TimeInterval = 5
+    /// macOS PTY raw input queue accepts ~1022 bytes per non-blocking write;
+    /// writing AI payloads in 512-byte chunks lets the runtime interleave
+    /// PTY echo reads (POLLIN) and chunked writes (POLLOUT) without tripping
+    /// false backpressure or overflowing canonical line buffers.
+    static let aiInputChunkBytes = 512
+    static let aiInputStallTimeout: TimeInterval = 1.5
+    static let defaultAIInputTotalTimeout: TimeInterval = 4.0
+    static let maximumAIInputTotalTimeout: TimeInterval = 25.0
     static let leaseSeconds: TimeInterval = 120
     static let subscriptionHeartbeat: TimeInterval = 15
     // AppKit tracking and clipboard operations can temporarily pause the view.
@@ -205,6 +213,7 @@ nonisolated struct TerminalRuntimeRequest: Codable {
     var inputSequence: UInt64? = nil
     var expectedEchoEnabled: Bool? = nil
     var expectedForegroundPID: Int32? = nil
+    var inputTimeout: TimeInterval? = nil
     var expectedAgentRunID: UUID? = nil
     var attentionID: UUID? = nil
     var attentionVersion: Int? = nil
