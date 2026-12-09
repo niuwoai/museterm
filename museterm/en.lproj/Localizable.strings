@@ -1838,6 +1838,14 @@
 "settings.mobile_lan.mode.lan.help" = "Pair and connect over the same local network, as before.";
 "settings.mobile_lan.mode.stop_to_switch" = "Turn off mobile access to change the connection method.";
 "settings.mobile_lan.enable" = "Enable mobile access";
+"settings.mobile_lan.devices.terminal_create" = "Allow creating terminal tabs";
+"settings.mobile_lan.devices.terminal_create.help" = "This phone can open a plain local shell tab from New Chat.";
+"settings.mobile_lan.devices.terminal_control" = "Allow controlling terminal tabs";
+"settings.mobile_lan.devices.terminal_control.help" = "Lets the Mac WillDeep assistant read and send input to the active terminal tab when you chat from this phone. Vault secrets and SSH profile launchers stay blocked.";
+"settings.mobile_lan.keep_awake" = "Keep Mac awake for mobile access";
+"settings.mobile_lan.keep_awake.help" = "Prevents idle system sleep. The display can still turn off, and your lock screen and password settings do not change.";
+"settings.mobile_lan.keep_awake.failed" = "Could not prevent idle system sleep.";
+"settings.mobile_lan.status.recovering" = "Offline · Will retry automatically";
 "settings.mobile_lan.status.running" = "On";
 "settings.mobile_lan.status.starting" = "Starting gateway";
 "settings.mobile_lan.status.starting_daemon" = "Starting WillDeep Daemon";
@@ -1942,3 +1950,5 @@
 "settings.mobile_lan.error.probe_failed" = "Probing WillDeep failed. Check the executable and try again.";
 "settings.mobile_lan.error.invalid_request" = "The request is invalid. Choose the device and session again.";
 "settings.mobile_lan.error.remote" = "Gateway error: %@";
+"settings.mobile_lan.error.access_uncertain" = "The permission change could not be confirmed as saved. Check the refreshed device permissions before trying again.";
+"settings.mobile_lan.error.access_not_saved" = "The permission change was not saved. Check available disk space and try again.";

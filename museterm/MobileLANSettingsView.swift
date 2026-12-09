@@ -14,6 +14,7 @@ struct MobileLANSettingsView: View {
             header
             connectionHelp
             enableRow
+            keepAwakeRow
             if shouldShowGuidance {
                 Divider()
                 guidanceSection
@@ -110,14 +111,32 @@ struct MobileLANSettingsView: View {
     private var enableRow: some View {
         HStack(spacing: 10) {
             Toggle(isOn: Binding(
-                get: { manager.isEnabled },
+                get: { manager.accessRequested },
                 set: { manager.setEnabled($0) }
             )) {
                 Text(L10n.string("settings.mobile_lan.enable"))
             }
-            .disabled(manager.isChangingProcess)
+            .disabled(!manager.canToggleAccess)
             Spacer()
             statusBadge
+        }
+    }
+
+    private var keepAwakeRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle(L10n.string("settings.mobile_lan.keep_awake"), isOn: Binding(
+                get: { manager.preventIdleSleep },
+                set: { manager.setPreventIdleSleep($0) }
+            ))
+            Text(L10n.string("settings.mobile_lan.keep_awake.help"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if manager.idleSleepAssertionFailed {
+                Text(L10n.string("settings.mobile_lan.keep_awake.failed"))
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
         }
     }
 
@@ -151,7 +170,8 @@ struct MobileLANSettingsView: View {
         case .starting: return L10n.string("settings.mobile_lan.status.starting")
         case .startingDaemon: return L10n.string("settings.mobile_lan.status.starting_daemon")
         case .probing: return L10n.string("settings.mobile_lan.status.probing")
-        case .failed: return L10n.string("settings.mobile_lan.status.failed")
+        case .failed:
+            return L10n.string(manager.accessRequested ? "settings.mobile_lan.status.recovering" : "settings.mobile_lan.status.failed")
         case .ready: return L10n.string("settings.mobile_lan.status.ready")
         case .disabled: return L10n.string("settings.mobile_lan.status.disabled")
         }
@@ -539,6 +559,25 @@ struct MobileLANSettingsView: View {
             }
             if manager.mode == .lan {
                 localDeviceGrants(device)
+            } else {
+                if device.supportsTerminalCreate {
+                    Toggle(L10n.string("settings.mobile_lan.devices.terminal_create"), isOn: Binding(
+                        get: { device.canCreateTerminalTab },
+                        set: { manager.setTerminalCreationAllowed($0, deviceID: device.id) }
+                    ))
+                    Text(L10n.string("settings.mobile_lan.devices.terminal_create.help"))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if device.supportsTerminalControl {
+                    Toggle(L10n.string("settings.mobile_lan.devices.terminal_control"), isOn: Binding(
+                        get: { device.canControlTerminal },
+                        set: { manager.setTerminalControlAllowed($0, deviceID: device.id) }
+                    ))
+                    Text(L10n.string("settings.mobile_lan.devices.terminal_control.help"))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .font(.caption)
@@ -687,7 +726,14 @@ struct MobileLANSettingsView: View {
                 return L10n.string("settings.mobile_lan.error.invalid_request")
             }
         case .remote(let code):
-            return L10n.format("settings.mobile_lan.error.remote", code)
+            switch code {
+            case "access_state_commit_uncertain":
+                return L10n.string("settings.mobile_lan.error.access_uncertain")
+            case "access_state_not_saved":
+                return L10n.string("settings.mobile_lan.error.access_not_saved")
+            default:
+                return L10n.format("settings.mobile_lan.error.remote", code)
+            }
         case .malformedReply:
             return L10n.string("settings.mobile_lan.error.malformed")
         case .timedOut:

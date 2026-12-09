@@ -11,6 +11,9 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         PerformanceWatchdog.shared.start(isActive: NSApp.isActive)
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            MobileLANGatewayManager.shared.restoreAccessAfterLaunch()
+        }
         // Opt-in HTTP transport: restore the user's saved choice on launch.
         Task { @MainActor in
             if MCPHTTPManager.shared.isEnabled { await MCPHTTPManager.shared.start() }
@@ -25,9 +28,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PerformanceWatchdog.shared.setActive(false)
     }
 
-    // 用户明确关闭所有窗口后退出 App；Cmd+W 在终端窗口内只关闭当前标签。
+    // 移动端接入启用时，即使没有窗口也留在后台；用户仍可用 Cmd+Q 退出。
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        !MobileLANGatewayManager.shared.accessRequested
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

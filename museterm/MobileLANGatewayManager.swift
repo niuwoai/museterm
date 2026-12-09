@@ -1,9 +1,10 @@
 import Combine
 import Foundation
+import IOKit.pwr_mgt
+import OSLog
 
-/// Owns the settings-level state for mobile access. Pairing tokens
-/// and certificate DER stay in memory only; they are never persisted, printed
-/// or included in error messages.
+/// Owns the app-level state for mobile access. The Mac UI keeps temporary
+/// pairing material in memory only and never includes it in diagnostics.
 @MainActor
 final class MobileLANGatewayManager: ObservableObject {
     enum Phase: Equatable {
@@ -19,6 +20,9 @@ final class MobileLANGatewayManager: ObservableObject {
     static let shared = MobileLANGatewayManager()
 
     @Published private(set) var phase: Phase = .disabled
+    @Published private(set) var accessRequested: Bool
+    @Published private(set) var preventIdleSleep: Bool
+    @Published private(set) var idleSleepAssertionFailed = false
     @Published private(set) var mode: MobileLANAccessMode
     @Published private(set) var probe: MobileLANProbe?
     @Published private(set) var addresses: [MobileLANInterfaceAddress] = []
@@ -47,6 +51,7 @@ final class MobileLANGatewayManager: ObservableObject {
                 probeToken = UUID()
                 probe = nil
                 phase = .disabled
+                scheduleRecovery()
             }
         }
     }
@@ -63,27 +68,40 @@ final class MobileLANGatewayManager: ObservableObject {
         static let willdeepPath = "mobileLAN.willdeepPath"
         static let bindAddress = "mobileLAN.bindAddress"
         static let port = "mobileLAN.port"
+        static let accessRequested = "mobileLAN.accessRequested"
+        static let mode = "mobileLAN.mode"
+        static let preventIdleSleep = "mobileLAN.preventIdleSleep"
+        static let accessEpoch = "mobileLAN.accessEpoch"
     }
+
+    private var recoveryBackoff = MobileLANRecoveryBackoff()
 
     private let defaults: UserDefaults
     private let probeService: MobileLANProbeService
     private let listAddresses: () -> [MobileLANInterfaceAddress]
+    private let setIdleSleepAssertion: (Bool) -> Bool
     private let worker = DispatchQueue(label: "im.some.museterm.mobile-lan.probe", qos: .userInitiated)
     private var gateway: MobileLANGatewayProcess?
     private var mobileToolAccessActive = false
     private var probeToken = UUID()
+    private var recoveryTask: Task<Void, Never>?
+    private var isShuttingDown = false
     @Published private var isStopping = false
 
     init(
         defaults: UserDefaults = .standard,
         probeService: MobileLANProbeService? = nil,
         initialMode: MobileLANAccessMode = .internet,
-        listAddresses: @escaping () -> [MobileLANInterfaceAddress] = MobileLANNetworkInterfaces.systemPrivateIPv4Addresses
+        listAddresses: @escaping () -> [MobileLANInterfaceAddress] = MobileLANNetworkInterfaces.systemPrivateIPv4Addresses,
+        setIdleSleepAssertion: ((Bool) -> Bool)? = nil
     ) {
         self.defaults = defaults
-        mode = initialMode
+        mode = defaults.string(forKey: Keys.mode).flatMap(MobileLANAccessMode.init(rawValue:)) ?? initialMode
+        accessRequested = defaults.bool(forKey: Keys.accessRequested)
+        preventIdleSleep = defaults.bool(forKey: Keys.preventIdleSleep)
         self.probeService = probeService ?? MobileLANProbeService()
         self.listAddresses = listAddresses
+        self.setIdleSleepAssertion = setIdleSleepAssertion ?? MobileLANIdleSleepAssertion().setActive
         willdeepPath = defaults.string(forKey: Keys.willdeepPath) ?? ""
         bindAddress = defaults.string(forKey: Keys.bindAddress) ?? ""
         port = defaults.object(forKey: Keys.port) as? Int ?? MobileLANProtocol.defaultPort
@@ -102,11 +120,15 @@ final class MobileLANGatewayManager: ObservableObject {
 
     var isBusy: Bool { isChangingProcess || isManaging }
 
-    var canChangeMode: Bool { gateway == nil && !isChangingProcess }
+    var canChangeMode: Bool { !accessRequested && gateway == nil && !isChangingProcess }
+    var canToggleAccess: Bool {
+        !isShuttingDown && !isStopping && phase != .startingDaemon && (accessRequested || !isChangingProcess)
+    }
 
     func selectMode(_ mode: MobileLANAccessMode) {
         guard mode != self.mode, canChangeMode else { return }
         self.mode = mode
+        defaults.set(mode.rawValue, forKey: Keys.mode)
         refreshProbe()
     }
 
@@ -130,7 +152,7 @@ final class MobileLANGatewayManager: ObservableObject {
 
     /// Read-only. Never launches the gateway or the Daemon.
     func refreshProbe(completion: (() -> Void)? = nil) {
-        guard !isEnabled, !isChangingProcess else {
+        guard !accessRequested, !isEnabled, !isChangingProcess else {
             completion?()
             return
         }
@@ -178,10 +200,12 @@ final class MobileLANGatewayManager: ObservableObject {
                 }
                 if let refreshedProbe {
                     self.applyProbe(refreshedProbe)
+                    self.startIfRequested()
                 } else if case .failure(let error) = start {
                     self.probe = nil
-                    self.phase = .disabled
+                    self.phase = .failed
                     self.error = error
+                    self.scheduleRecovery()
                 }
             }
         }
@@ -195,24 +219,55 @@ final class MobileLANGatewayManager: ObservableObject {
 
     // MARK: - Enable / disable
 
-    /// The toggle is the explicit consent. Enabling probes first and only then
-    /// starts the gateway; a failed probe leaves the gateway stopped.
+    /// User consent is saved independently of the gateway's current phase.
     func setEnabled(_ enabled: Bool) {
+        guard canToggleAccess, accessRequested != enabled else { return }
+        accessRequested = enabled
+        defaults.set(enabled, forKey: Keys.accessRequested)
+        updateIdleSleepAssertion()
         if enabled {
-            enable()
+            recoveryBackoff = MobileLANRecoveryBackoff()
+            startIfRequested()
         } else {
-            disable()
+            // A later opt-in must not restore previously authorized phones.
+            defaults.removeObject(forKey: Keys.accessEpoch)
+            cancelRecovery()
+            probeToken = UUID()
+            error = nil
+            clearSensitiveState()
+            revokeMobileToolAccess()
+            phase = .disabled
+            stopGateway()
         }
     }
 
-    func enable() {
-        guard !isEnabled, !isChangingProcess else { return }
+    func restoreAccessAfterLaunch() {
+        guard accessRequested, !isShuttingDown else { return }
+        updateIdleSleepAssertion()
+        startIfRequested()
+    }
+
+    func setPreventIdleSleep(_ enabled: Bool) {
+        preventIdleSleep = enabled
+        defaults.set(enabled, forKey: Keys.preventIdleSleep)
+        updateIdleSleepAssertion()
+    }
+
+    private func updateIdleSleepAssertion() {
+        let requested = accessRequested && preventIdleSleep && !isShuttingDown
+        idleSleepAssertionFailed = !setIdleSleepAssertion(requested) && requested
+    }
+
+    private func startIfRequested() {
+        guard accessRequested, !isShuttingDown, gateway == nil, !isChangingProcess else { return }
+        cancelRecovery()
         error = nil
         refreshEnvironment()
 
         if let validationError = launchValidationError {
             error = validationError
-            phase = .disabled
+            phase = .failed
+            scheduleRecovery()
             return
         }
 
@@ -224,27 +279,42 @@ final class MobileLANGatewayManager: ObservableObject {
         let service = probeService
         worker.async { [weak self] in
             let result = service.probe(userPath: path, mode: mode)
+            let accessEpochSupported: Bool? = mode == .internet && result.isReady
+                ? result.executablePath.flatMap(service.supportsAccessEpoch) : false
             DispatchQueue.main.async {
-                guard let self, self.probeToken == token else { return }
+                guard let self, self.probeToken == token, self.accessRequested else { return }
                 self.probe = result
                 guard result.isReady, let executablePath = result.executablePath else {
                     self.error = self.probeError(for: result) ?? .local(.probeFailed)
-                    self.phase = .disabled
+                    self.phase = .failed
+                    self.scheduleRecovery()
                     return
                 }
-                self.startGateway(executablePath: executablePath)
+                guard let accessEpochSupported else {
+                    self.error = .local(.probeFailed)
+                    self.phase = .failed
+                    self.scheduleRecovery()
+                    return
+                }
+                self.startGateway(executablePath: executablePath, accessEpochSupported: accessEpochSupported)
             }
         }
     }
 
-    func disable() {
-        guard phase != .startingDaemon, !isStopping else { return }
-        probeToken = UUID()
-        error = nil
-        clearSensitiveState()
-        revokeMobileToolAccess()
-        phase = .disabled
-        stopGateway()
+    private func cancelRecovery() {
+        recoveryTask?.cancel()
+        recoveryTask = nil
+    }
+
+    private func scheduleRecovery() {
+        guard accessRequested, !isShuttingDown, recoveryTask == nil, gateway == nil else { return }
+        let delay = recoveryBackoff.nextDelay(now: ProcessInfo.processInfo.systemUptime)
+        recoveryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
+            self.recoveryTask = nil
+            self.startIfRequested()
+        }
     }
 
     private func stopGateway() {
@@ -255,15 +325,18 @@ final class MobileLANGatewayManager: ObservableObject {
                 guard let self, self.gateway === gateway else { return }
                 self.gateway = nil
                 self.isStopping = false
+                self.scheduleRecovery()
             }
         }
     }
 
-    /// Called from application termination. Closing stdin makes the gateway
-    /// invalidate all temporary pairings immediately.
+    /// Quit ends this process and its temporary pairing code, not the user's opt-in.
     func shutdown() {
+        isShuttingDown = true
         isStopping = true
+        cancelRecovery()
         probeToken = UUID()
+        updateIdleSleepAssertion()
         revokeMobileToolAccess()
         gateway?.shutdown()
         gateway = nil
@@ -315,6 +388,22 @@ final class MobileLANGatewayManager: ObservableObject {
         changeDeviceAccess(MobileLANGatewayRequest(action: .revokeCreate, deviceID: deviceID))
     }
 
+    func setTerminalCreationAllowed(_ allowed: Bool, deviceID: String) {
+        guard mode == .internet,
+              devices.contains(where: { $0.id == deviceID && $0.supportsTerminalCreate }) else { return }
+        changeDeviceAccess(MobileLANGatewayRequest(
+            action: allowed ? .grantTerminalCreate : .revokeTerminalCreate, deviceID: deviceID
+        ))
+    }
+
+    func setTerminalControlAllowed(_ allowed: Bool, deviceID: String) {
+        guard mode == .internet,
+              devices.contains(where: { $0.id == deviceID && $0.supportsTerminalControl }) else { return }
+        changeDeviceAccess(MobileLANGatewayRequest(
+            action: allowed ? .grantTerminalControl : .revokeTerminalControl, deviceID: deviceID
+        ))
+    }
+
     func unshare(deviceID: String, sessionID: String) {
         guard !sessionID.isEmpty else { return }
         changeDeviceAccess(MobileLANGatewayRequest(action: .unshare, deviceID: deviceID, sessionID: sessionID))
@@ -347,20 +436,30 @@ final class MobileLANGatewayManager: ObservableObject {
             ?? (selectedAddressIsAvailable ? nil : .local(.bindAddressNotPrivate))
     }
 
-    private func startGateway(executablePath: String) {
+    private func gatewayAccessEpoch() -> UUID {
+        if let rawValue = defaults.string(forKey: Keys.accessEpoch), let epoch = UUID(uuidString: rawValue) {
+            return epoch
+        }
+        let epoch = UUID()
+        defaults.set(epoch.uuidString, forKey: Keys.accessEpoch)
+        return epoch
+    }
+
+    private func startGateway(executablePath: String, accessEpochSupported: Bool) {
         let control: (stateDirectory: URL, helper: URL)?
         if mode == .internet {
             do {
                 let root = TerminalToolPaths.rootDirectory.deletingLastPathComponent()
                     .appendingPathComponent("Mobile Control", isDirectory: true)
                 control = try MuseTermCLIInstaller.prepareMobileControl(at: root)
-                // An explicit enable is the only action that creates this separate keychain identity.
+                // The saved opt-in authorizes a process-local mobile tool identity on each start.
                 _ = try TerminalToolAccess.pair(clientID: TerminalToolAccess.mobileControlClientID)
                 mobileToolAccessActive = true
             } catch {
                 revokeMobileToolAccess()
                 self.error = .local(.launchFailed)
                 phase = .failed
+                scheduleRecovery()
                 return
             }
         } else {
@@ -372,12 +471,14 @@ final class MobileLANGatewayManager: ObservableObject {
             port: port,
             mode: mode,
             controlStateDirectory: control?.stateDirectory,
-            controlMCPHelper: control?.helper
+            controlMCPHelper: control?.helper,
+            accessEpoch: accessEpochSupported ? gatewayAccessEpoch() : nil
         )
         if let validationError = launchValidationError ?? configuration.validationError {
             revokeMobileToolAccess()
             error = validationError
-            phase = .disabled
+            phase = .failed
+            scheduleRecovery()
             return
         }
         launch(configuration: configuration)
@@ -419,6 +520,7 @@ final class MobileLANGatewayManager: ObservableObject {
         switch result {
         case .success(let baseURL):
             self.baseURL = baseURL
+            recoveryBackoff.recordStarted(now: ProcessInfo.processInfo.systemUptime)
             phase = .running
             guard beginManagement() else { return }
             refreshCatalog {
@@ -439,10 +541,11 @@ final class MobileLANGatewayManager: ObservableObject {
         clearSensitiveState()
         let wasStopping = isStopping
         isStopping = false
-        if phase != .failed { phase = .disabled }
+        phase = accessRequested ? .failed : .disabled
         if !wasStopping, error == nil {
             error = .local(.gatewayStopped)
         }
+        scheduleRecovery()
     }
 
     private func clearSensitiveState() {
@@ -584,5 +687,42 @@ final class MobileLANGatewayManager: ObservableObject {
         case .probeFailed:
             return .local(.probeFailed)
         }
+    }
+}
+
+/// Prevents idle system sleep without affecting the display or authentication.
+private final class MobileLANIdleSleepAssertion {
+    private static let reason = "MuseTerm mobile access"
+    private static let logger = Logger(subsystem: "im.some.museterm", category: "MobileAccessPower")
+    private var assertion: IOPMAssertionID?
+
+    func setActive(_ active: Bool) -> Bool {
+        if active {
+            guard assertion == nil else { return true }
+            var id: IOPMAssertionID = 0
+            let result = IOPMAssertionCreateWithName(
+                kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+                IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                Self.reason as CFString,
+                &id
+            )
+            guard result == kIOReturnSuccess else {
+                Self.logger.error("Could not prevent idle sleep: \(result)")
+                return false
+            }
+            assertion = id
+        } else if let assertion {
+            let result = IOPMAssertionRelease(assertion)
+            guard result == kIOReturnSuccess else {
+                Self.logger.error("Could not release idle sleep assertion: \(result)")
+                return false
+            }
+            self.assertion = nil
+        }
+        return true
+    }
+
+    deinit {
+        if let assertion { IOPMAssertionRelease(assertion) }
     }
 }

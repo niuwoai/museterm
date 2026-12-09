@@ -1838,6 +1838,14 @@
 "settings.mobile_lan.mode.lan.help" = "仍在同一局域网内配对和连接，原有使用方式不变。";
 "settings.mobile_lan.mode.stop_to_switch" = "关闭移动端接入后即可切换连接方式。";
 "settings.mobile_lan.enable" = "开启移动端接入";
+"settings.mobile_lan.devices.terminal_create" = "允许新建终端标签";
+"settings.mobile_lan.devices.terminal_create.help" = "允许这台手机通过「新建对话」直接打开本地 Shell 标签。";
+"settings.mobile_lan.devices.terminal_control" = "允许对话操控终端标签";
+"settings.mobile_lan.devices.terminal_control.help" = "允许 Mac 侧 WillDeep 中枢大脑在手机对话中读取并向当前标签发送输入（如切换目录、启动 agy/codex 等）。密钥库、快捷方式与 SSH 配置启动仍受隔离。";
+"settings.mobile_lan.keep_awake" = "移动接入时保持 Mac 唤醒";
+"settings.mobile_lan.keep_awake.help" = "防止 Mac 因闲置进入睡眠。屏幕仍可熄灭，锁屏和解锁验证不受影响。";
+"settings.mobile_lan.keep_awake.failed" = "暂时无法防止 Mac 闲置睡眠。";
+"settings.mobile_lan.status.recovering" = "暂未连接 · 将自动重试";
 "settings.mobile_lan.status.running" = "已开启";
 "settings.mobile_lan.status.starting" = "正在启动网关";
 "settings.mobile_lan.status.starting_daemon" = "正在启动 WillDeep Daemon";
@@ -1942,3 +1950,5 @@
 "settings.mobile_lan.error.probe_failed" = "探测 WillDeep 失败，请检查可执行文件后重试。";
 "settings.mobile_lan.error.invalid_request" = "请求无效，请重新选择设备和会话。";
 "settings.mobile_lan.error.remote" = "网关返回错误：%@";
+"settings.mobile_lan.error.access_uncertain" = "尚未确认权限变更已保存。请先核对已刷新的设备权限，再决定是否重试。";
+"settings.mobile_lan.error.access_not_saved" = "权限变更未能保存。请检查可用磁盘空间后重试。";

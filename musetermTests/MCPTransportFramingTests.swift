@@ -169,16 +169,22 @@ final class MCPTransportFramingTests: XCTestCase {
         var input = newlineFramed(initializeMessage)
         input += newlineFramed(["jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": [:] as [String: Any]])
         input += newlineFramed(call(3, "list_tabs", ["metadata": true]))
-        input += newlineFramed(call(4, "send_text", ["tab": "00000000-0000-0000-0000-000000000000", "text": "pwd\r"]))
+        input += newlineFramed(call(4, "send_text", ["tab": "selected", "text": "pwd\r"]))
         input += newlineFramed(call(5, "bind_agent", ["tab": "../../secret", "kind": "claude"]))
         let newTab = UUID().uuidString
         let existingTab = UUID().uuidString
         let legacyTab = UUID().uuidString
+        let createdTab = UUID().uuidString
         input += newlineFramed(call(6, "bind_agent", ["tab": newTab, "kind": "claude"]))
         input += newlineFramed(call(7, "bind_agent", ["tab": existingTab, "kind": "claude"]))
         input += newlineFramed(call(8, "bind_agent", ["tab": legacyTab, "kind": "claude"]))
         input += newlineFramed(call(9, "get_agent_state", ["tab": existingTab]))
         input += newlineFramed(call(10, "secret_generate", ["name": "desktop only"]))
+        input += newlineFramed(call(11, "create_mobile_tab", ["tab": createdTab]))
+        input += newlineFramed(call(12, "open_ssh_profile", ["profile": "prod"]))
+        input += newlineFramed(call(13, "takeover_tab", ["tab": existingTab]))
+        input += newlineFramed(call(14, "send_text", ["tab": existingTab, "text": "pwd\r"]))
+        input += newlineFramed(call(15, "release_tab", ["tab": existingTab]))
         let privateValue = UUID().uuidString
         let sessionID = UUID().uuidString
         var actions: [String] = []
@@ -200,16 +206,28 @@ final class MCPTransportFramingTests: XCTestCase {
                 return ["ok": true, "action": action, "tabID": tab,
                     "agent": ["kind": "claude", "activity": "idle", "lastResult": "completed", "instanceID": privateValue,
                         "context": ["sessionID": sessionID, "title": privateValue]]]
+            case ("create_mobile_tab", createdTab):
+                return ["ok": true, "action": action, "tabID": tab]
+            case ("takeover_tab", existingTab):
+                return ["ok": true, "action": action, "tabID": tab, "aiControlled": true]
+            case ("input", existingTab):
+                return ["ok": true, "action": action, "tabID": tab, "message": "sent"]
+            case ("release_tab", existingTab):
+                return ["ok": true, "action": action, "tabID": tab, "aiControlled": false, "aiLastLeaseReleaseReason": "released"]
             default:
                 XCTFail("Unexpected mobile tool action: \(action)")
                 return ["ok": false]
             }
         }
         let replies = try newlineFramedResponses(raw)
-        guard replies.count == 10 else { return XCTFail("Expected 10 MCP replies, received \(replies.count)") }
+        guard replies.count == 15 else { return XCTFail("Expected 15 MCP replies, received \(replies.count)") }
         let errors = replies.compactMap { ($0["error"] as? [String: Any])?["message"] as? String }
-        XCTAssertEqual(actions, Array(repeating: TerminalAgentToolService.mobileBindAction, count: 3) + ["get_agent_state"],
-            errors.joined(separator: " | "))
+        XCTAssertEqual(
+            actions,
+            Array(repeating: TerminalAgentToolService.mobileBindAction, count: 3)
+                + ["get_agent_state", "create_mobile_tab", "takeover_tab", "input", "release_tab"],
+            errors.joined(separator: " | ")
+        )
         XCTAssertFalse(raw.contains(privateValue))
         XCTAssertFalse(raw.contains("bindingFile"))
         XCTAssertFalse(raw.contains("report-fixture"))
@@ -227,19 +245,39 @@ final class MCPTransportFramingTests: XCTestCase {
         XCTAssertEqual(status["agent"] as? [String: String],
             ["kind": "claude", "activity": "idle", "lastResult": "completed", "sessionID": sessionID])
 
+        let initialized = try XCTUnwrap(replies[0]["result"] as? [String: Any])
+        let caps = try XCTUnwrap(initialized["capabilities"] as? [String: Any])
+        let experimental = try XCTUnwrap(caps["experimental"] as? [String: Any])
+        XCTAssertEqual(experimental["museterm_terminal_tabs"] as? Bool, true)
+        XCTAssertEqual(experimental["museterm_terminal_control"] as? Bool, true)
+
         let listed = try XCTUnwrap(replies[1]["result"] as? [String: Any])
         let tools = try XCTUnwrap(listed["tools"] as? [[String: Any]])
-        XCTAssertEqual(Set(tools.compactMap { $0["name"] as? String }),
-                       ["list_tabs", "get_agent_state", "bind_agent"])
+        XCTAssertEqual(
+            Set(tools.compactMap { $0["name"] as? String }),
+            [
+                "list_tabs", "read_screen", "read_history", "read_commands", "wait_tab",
+                "get_agent_state", "bind_agent",
+                "takeover_tab", "renew_tab_control", "release_tab", "send_text", "send_key"
+            ]
+        )
 
         let tabResult = try XCTUnwrap(replies[2]["result"] as? [String: Any])
         let tabContent = try XCTUnwrap(tabResult["content"] as? [[String: Any]])
         let tabText = try XCTUnwrap(tabContent.first?["text"] as? String)
         XCTAssertTrue(tabText.contains(Self.nonASCIITabTitle))
-        XCTAssertFalse(tabText.contains("aiControlled"))
-        XCTAssertNotNil(replies[3]["error"], "terminal writes must not be exposed by the control helper")
+        XCTAssertNotNil(replies[3]["error"], "send_text must reject non-UUID tab selectors")
         XCTAssertNotNil(replies[4]["error"], "bind_agent must reject non-UUID selectors")
         XCTAssertNotNil(replies[9]["error"], "mobile tools must not be able to generate vault secrets")
+        let created = try mobileToolPayload(replies[10])
+        XCTAssertEqual(created["tabID"] as? String, createdTab)
+        XCTAssertNotNil(replies[11]["error"], "mobile tools must not expose SSH profile launching")
+        let taken = try mobileToolPayload(replies[12])
+        XCTAssertEqual(taken["aiControlled"] as? Bool, true)
+        let sent = try mobileToolPayload(replies[13])
+        XCTAssertEqual(sent["ok"] as? Bool, true)
+        let released = try mobileToolPayload(replies[14])
+        XCTAssertEqual(released["aiControlled"] as? Bool, false)
     }
 
     func testMCPTimeoutRemovesPendingWriteRequestFileSoItCannotReplay() throws {

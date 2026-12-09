@@ -36,16 +36,19 @@ final class TerminalWindowCloseCoordinator: NSObject, NSWindowDelegate {
         }
     }
 
-    // 最后一个标签关闭后关掉宿主窗口；App 配置了 last-window-closed 即退出，
-    // 因此关闭最后一个窗口等价于退出 App，多窗口时只影响当前窗口。
+    // 最后一个标签关闭后关掉宿主窗口；移动端接入启用时保留 App。
     private func closeWindowAfterLastTabClosed() {
         guard let window = configuredWindow else {
-            NSApp.terminate(nil)
+            if !MobileLANGatewayManager.shared.accessRequested { NSApp.terminate(nil) }
             return
         }
         // 关闭请求可能来自 windowShouldClose 委托内部，异步执行避免重入。
         DispatchQueue.main.async {
-            window.close()
+            if MobileLANGatewayManager.shared.accessRequested {
+                window.orderOut(nil)
+            } else {
+                window.close()
+            }
         }
     }
 
@@ -68,7 +71,11 @@ final class TerminalWindowCloseCoordinator: NSObject, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        handleWindowCloseRequest(eventTimestamp: NSApp.currentEvent?.timestamp)
+        if !TerminalWindowCloseState.isAppTerminating && MobileLANGatewayManager.shared.accessRequested {
+            sender.orderOut(nil)
+            return false
+        }
+        return handleWindowCloseRequest(eventTimestamp: NSApp.currentEvent?.timestamp)
     }
 
     @discardableResult

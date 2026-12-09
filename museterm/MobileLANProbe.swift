@@ -324,6 +324,15 @@ nonisolated struct MobileLANProbeService {
         )
     }
 
+    /// Called only after the executable advertises mobile-control. Older
+    /// gateways can still start but cannot retain phone pairings across restarts.
+    func supportsAccessEpoch(at executablePath: String) -> Bool? {
+        guard let executable = executableURL(at: executablePath) else { return nil }
+        let output = runner.run(executable: executable, arguments: [MobileLANAccessMode.internet.rawValue, "--help"], timeout: 5)
+        guard output.succeeded else { return nil }
+        return (output.stdout + "\n" + output.stderr).contains(MobileLANProtocol.accessEpochOption)
+    }
+
     /// Run only on explicit user action. Recheck the probed executable and its
     /// current Daemon state before invoking the CLI's lock-protected start.
     func startDaemon(from probe: MobileLANProbe, userPath: String) -> Result<Void, MobileLANGatewayError> {

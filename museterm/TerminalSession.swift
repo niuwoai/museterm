@@ -1732,6 +1732,29 @@ final class TerminalWorkspace: ObservableObject {
         return tab
     }
 
+    /// A mobile request can create only a plain system shell at home. Its stable
+    /// ID makes a repeated request return the existing terminal without selecting it.
+    @discardableResult
+    func newMobileTab(id: UUID) -> TerminalSession {
+        if let existing = sessionRegistry.sessions[id] { return existing }
+        let tab = makeTab(
+            launchConfiguration: .localShell(startDirectory: FileManager.default.homeDirectoryForCurrentUser.path),
+            id: id
+        )
+        let previousFocus = projectLayout.focusedTerminalID
+        tabs.append(tab)
+        // Reconciliation adds a layout tab and selects it. Restore the actual
+        // canvas focus as well as leaving selectedID unchanged.
+        if let previousFocus { selectProjectTerminal(previousFocus) }
+        else if selectedID == nil { selectedID = tab.id }
+        sessionRegistry.register(tab)
+        trackQuickPaths(for: tab)
+        if automaticallyStartProcesses {
+            DispatchQueue.main.async { tab.startProcessIfNeeded() }
+        }
+        return tab
+    }
+
     private func resolvedNewLocalTabStartDirectory(
         explicitStartDirectory: String?,
         profile: TerminalProfile?
@@ -1839,8 +1862,18 @@ final class TerminalWorkspace: ObservableObject {
     private func installRuntimeRecord(_ record: TerminalRuntimeWorkspaceRecord) {
         let ids = record.snapshot.tabs.compactMap(\.terminalID)
         guard let layout = try? record.snapshot.restoredProjectLayout(terminalIDs: ids, defaultName: L10n.string("project.default")) else { return }
+        let restored = restoredSessions(from: record)
+        tabs = restored
+        projectLayout = layout
+        restored.forEach { sessionRegistry.register($0); trackQuickPaths(for: $0) }
+        pendingRestoredDetachedIDs = record.detachedIDs
+        selectedID = layout.focusedTerminalID ?? restored.first?.id
+    }
+
+    private func restoredSessions(from record: TerminalRuntimeWorkspaceRecord) -> [TerminalSession] {
+        let ids = record.snapshot.tabs.compactMap(\.terminalID)
         let sshProfiles = SSHConnectionStore().profiles
-        let restored = zip(record.snapshot.tabs, ids).map { saved, id -> TerminalSession in
+        return zip(record.snapshot.tabs, ids).map { saved, id -> TerminalSession in
             let configuration: TerminalLaunchConfiguration
             var missingProfile = false
             if let profile = saved.sshProfile, saved.kind == .ssh {
@@ -1863,11 +1896,40 @@ final class TerminalWorkspace: ObservableObject {
                 && configuration.localProfile?.shell != .custom
             return session
         }
-        tabs = restored
-        projectLayout = layout
-        restored.forEach { sessionRegistry.register($0); trackQuickPaths(for: $0) }
-        pendingRestoredDetachedIDs = record.detachedIDs
-        selectedID = layout.focusedTerminalID ?? restored.first?.id
+    }
+
+    /// A second saved workspace can outlive the single window that owned it. Fold
+    /// its terminals and layout into this workspace so they stay visible in the
+    /// app and in the phone's terminal directory instead of being reserved
+    /// forever by a record no window will ever open.
+    @discardableResult
+    func mergeRuntimeRecord(_ record: TerminalRuntimeWorkspaceRecord, root: URL) -> Bool {
+        let ids = record.snapshot.tabs.compactMap(\.terminalID)
+        guard ids.count == record.snapshot.tabs.count,
+              Set(ids).count == ids.count,
+              ids.allSatisfy({ sessionRegistry.sessions[$0] == nil }),
+              let foreign = try? record.snapshot.restoredProjectLayout(
+                terminalIDs: ids, defaultName: L10n.string("project.default"))
+        else { return false }
+        let restored = restoredSessions(from: record)
+        var merged = projectLayout
+        merged.projects.append(contentsOf: foreign.projects)
+        do { try merged.validate() } catch {
+            restored.forEach { $0.terminate() }
+            return false
+        }
+        restored.forEach {
+            $0.runtimeRecoveryRoot = root
+            sessionRegistry.register($0)
+            trackQuickPaths(for: $0)
+        }
+        tabs.append(contentsOf: restored)
+        projectLayout = merged
+        onRuntimePersistenceNeeded?()
+        if automaticallyStartProcesses {
+            restored.forEach { session in DispatchQueue.main.async { session.startProcessIfNeeded() } }
+        }
+        return true
     }
 
     /// Lost layout/configuration cannot be reconstructed from a PTY PID. Keep

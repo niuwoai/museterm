@@ -33,6 +33,7 @@ nonisolated enum MobileLANProtocol {
     static let controlReadyTimeout: TimeInterval = 30
     static let requestTimeout: TimeInterval = 10
     static let stopGracePeriod: TimeInterval = 3
+    static let accessEpochOption = "--access-epoch"
 
     nonisolated enum Action: String, Codable {
         case workspaces
@@ -43,6 +44,10 @@ nonisolated enum MobileLANProtocol {
         case grant
         case grantCreate = "grant_create"
         case revokeCreate = "revoke_create"
+        case grantTerminalCreate = "grant_terminal_create"
+        case revokeTerminalCreate = "revoke_terminal_create"
+        case grantTerminalControl = "grant_terminal_control"
+        case revokeTerminalControl = "revoke_terminal_control"
         case unshare
         case revoke
         case stop
@@ -143,12 +148,18 @@ nonisolated struct MobileLANDevice: Decodable, Equatable, Identifiable {
     let name: String
     let grants: [MobileLANSessionGrant]
     let createWorkspaceID: String
+    let canCreateTerminalTab: Bool
+    let supportsTerminalCreate: Bool
+    let canControlTerminal: Bool
+    let supportsTerminalControl: Bool
 
     enum CodingKeys: String, CodingKey {
         case id
         case name
         case grants
         case createWorkspaceID = "create_workspace_id"
+        case canCreateTerminalTab = "can_create_terminal_tab"
+        case canControlTerminal = "can_control_terminal"
         case sessionID = "session_id"
         case canSend = "can_send"
     }
@@ -158,6 +169,10 @@ nonisolated struct MobileLANDevice: Decodable, Equatable, Identifiable {
         id = try container.decode(String.self, forKey: .id)
         name = try container.decode(String.self, forKey: .name)
         createWorkspaceID = try container.decodeIfPresent(String.self, forKey: .createWorkspaceID) ?? ""
+        supportsTerminalCreate = container.contains(.canCreateTerminalTab)
+        canCreateTerminalTab = try container.decodeIfPresent(Bool.self, forKey: .canCreateTerminalTab) ?? false
+        supportsTerminalControl = container.contains(.canControlTerminal)
+        canControlTerminal = try container.decodeIfPresent(Bool.self, forKey: .canControlTerminal) ?? false
 
         if let explicitGrants = try container.decodeIfPresent([MobileLANSessionGrant].self, forKey: .grants) {
             grants = explicitGrants

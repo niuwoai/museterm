@@ -1327,6 +1327,15 @@ final class TerminalToolBridge {
         return true
     }
 
+    private func writeRequestAuthorized(_ request: TerminalToolRequest, workspace: TerminalWorkspace) -> Bool {
+        if request.clientID?.trimmingCharacters(in: .whitespacesAndNewlines) == TerminalToolAccess.mobileControlClientID {
+            return MobileLANGatewayManager.shared.accessRequested
+                && TerminalToolAccess.authorizes(clientID: request.clientID, token: request.authToken)
+        }
+        return workspace.preferences?.toolBridgeWritesEnabled == true
+            && requestAuthorized(request)
+    }
+
     private func handleRuntimeControlRequest(_ request: TerminalToolRequest) -> Bool {
         let actions: [String: TerminalRuntimeAction] = ["takeover_tab": .acquireControl,
             "renew_tab_control": .renewControl, "release_tab": .releaseControl]
@@ -1340,8 +1349,7 @@ final class TerminalToolBridge {
                 error: TerminalToolError.accessDenied.localizedDescription)
             write(response: denied); return true
         }
-        let allowed = workspace.preferences?.toolBridgeWritesEnabled == true
-            && requestAuthorized(request)
+        let allowed = writeRequestAuthorized(request, workspace: workspace)
         TerminalToolAccess.recordAuthorization(clientID: request.clientID, action: request.action, allowed: allowed)
         let respond: (Result<Void, Error>) -> Void = { [weak self] result in
             guard let self else { return }
@@ -1376,8 +1384,7 @@ final class TerminalToolBridge {
             return true
         }
         let (ownerValue, _) = scopedOwner(request)
-        let allowed = workspace.preferences?.toolBridgeWritesEnabled == true
-            && requestAuthorized(request)
+        let allowed = writeRequestAuthorized(request, workspace: workspace)
         TerminalToolAccess.recordAuthorization(clientID: request.clientID, action: request.action, allowed: allowed)
         let respond: (Result<Void, Error>) -> Void = { [weak self] result in
             guard let self else { return }
@@ -1506,9 +1513,25 @@ final class TerminalToolBridge {
                 })
         }
 
+        if request.action == "create_mobile_tab" {
+            let allowed = request.clientID == TerminalToolAccess.mobileControlClientID
+                && MobileLANGatewayManager.shared.accessRequested
+                && TerminalToolAccess.authorizes(clientID: request.clientID, token: request.authToken)
+            TerminalToolAccess.recordAuthorization(clientID: request.clientID, action: request.action, allowed: allowed)
+            guard allowed, let selector = request.tab, let tabID = UUID(uuidString: selector),
+                  request.directory == nil, request.profile == nil, request.text == nil,
+                  request.key == nil, request.bytes == nil, request.steps == nil,
+                  request.shortcut == nil else {
+                return TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
+                    action: request.action, message: nil, error: L10n.string("tools.error.access_denied"))
+            }
+            let tab = workspace.newMobileTab(id: tabID)
+            return TerminalToolResponse(id: request.id, ok: true, snapshotSequence: snapshotSequence,
+                action: request.action, tabID: tab.id.uuidString, message: nil, error: nil)
+        }
+
         if Self.writeActions.contains(request.action) {
-            let allowed = workspace.preferences?.toolBridgeWritesEnabled == true
-                && requestAuthorized(request)
+            let allowed = writeRequestAuthorized(request, workspace: workspace)
             TerminalToolAccess.recordAuthorization(
                 clientID: request.clientID,
                 action: request.action,
