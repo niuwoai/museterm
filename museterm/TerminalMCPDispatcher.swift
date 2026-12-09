@@ -180,9 +180,9 @@ def mobile_control_call(name, args)
     response = send_request(action: name, tab: tab, timeout_seconds: timeout)
     raise(response["error"] || "request failed") unless response["ok"]
     if name == "release_tab"
-      CONTROLLED_TABS.delete(tab)
+      CONTROLLED_TABS.delete_if { |id, _| id.downcase == tab.downcase }
     else
-      CONTROLLED_TABS[tab] = true
+      CONTROLLED_TABS[tab.upcase] = true
     end
     tool_result_text(JSON.generate(response.slice("ok", "action", "tabID", "message", "aiControlled", "aiLeaseExpiresAt", "aiLastLeaseReleaseReason").compact))
   when "send_text"
@@ -234,6 +234,33 @@ def mobile_control_call(name, args)
   end
 end
 
+def mobile_control_tool_schema(tool)
+  name = tool.fetch("name")
+  updated = tool.dup
+  if name == "bind_agent"
+    updated["description"] = "Bind a status-only reporter to a MuseTerm tab UUID with no prior Agent state. Use get_agent_state to inspect an existing Agent. Reporter credentials stay local."
+  end
+  schema = updated["inputSchema"]
+  return updated unless schema.is_a?(Hash)
+
+  schema = schema.dup
+  properties = schema["properties"].is_a?(Hash) ? schema["properties"].dup : {}
+  if %w[read_screen read_history send_text send_key].include?(name)
+    properties.delete("metadata")
+  end
+  if %w[read_screen read_history read_commands send_text send_key].include?(name)
+    tab_prop = properties["tab"].is_a?(Hash) ? properties["tab"].dup : { "type" => "string" }
+    tab_prop["description"] = "Explicit tab UUID from list_tabs."
+    properties["tab"] = tab_prop
+    required = schema["required"].is_a?(Array) ? schema["required"].dup : []
+    required.unshift("tab") unless required.include?("tab")
+    schema["required"] = required
+  end
+  schema["properties"] = properties
+  updated["inputSchema"] = schema
+  updated
+end
+
 def mcp_result(method, params)
   case method
   when "initialize"
@@ -250,11 +277,7 @@ def mcp_result(method, params)
     tools = mcp_tools
     if MOBILE_CONTROL_ONLY
       tools = tools.select { |tool| MOBILE_CONTROL_TOOLS.include?(tool.fetch("name")) }.map do |tool|
-        if tool.fetch("name") == "bind_agent"
-          tool.merge("description" => "Bind a status-only reporter to a MuseTerm tab UUID with no prior Agent state. Use get_agent_state to inspect an existing Agent. Reporter credentials stay local.")
-        else
-          tool
-        end
+        mobile_control_tool_schema(tool)
       end
       tools << mobile_wait_tab_tool_schema
     end
