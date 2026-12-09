@@ -276,4 +276,164 @@ final class TerminalAIControlTests: XCTestCase {
         XCTAssertFalse(text.contains("private-body-value"))
         XCTAssertTrue(text.contains("private_key_input_omitted"))
     }
+
+    func testLeaseReleaseReasonIsPreservedInRetakeError() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let tab = TerminalSession(sequence: 1)
+        let start = Date()
+        try tab.takeAIControl(owner: "first", now: start, archiveDirectory: directory)
+        tab.expireAIControlIfNeeded(now: start.addingTimeInterval(120))
+        XCTAssertEqual(tab.lastAILeaseReleaseReason, "lease_expired")
+        XCTAssertThrowsError(try tab.authorizeAIInput(owner: "first")) { error in
+            XCTAssertEqual(error as? TerminalAIControlError, .retakeWithReason("lease_expired"))
+            XCTAssertTrue(error.localizedDescription.contains(
+                TerminalAIControlError.localizedReleaseReason("lease_expired")
+            ))
+        }
+
+        try tab.takeAIControl(owner: "second", now: start.addingTimeInterval(130), archiveDirectory: directory)
+        XCTAssertNil(tab.lastAILeaseReleaseReason)
+        tab.releaseAIControl(reason: "human_unlock")
+        XCTAssertEqual(tab.lastAILeaseReleaseReason, "human_unlock")
+        XCTAssertThrowsError(try tab.authorizeAIInput(owner: "second")) { error in
+            XCTAssertEqual(error as? TerminalAIControlError, .retakeWithReason("human_unlock"))
+        }
+    }
+
+    func testSSHRemoteIdentityDropInvalidatesActiveLease() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let tab = TerminalSession(sequence: 1)
+        tab.title = "root@k8s-c-master-01: ~"
+        try tab.takeAIControl(owner: "first", archiveDirectory: directory)
+        XCTAssertNotNil(tab.aiLease)
+
+        tab.title = "muchtoken"
+        XCTAssertNil(tab.aiLease)
+        XCTAssertEqual(tab.lastAILeaseReleaseReason, "ssh_context_changed")
+        XCTAssertThrowsError(try tab.authorizeAIInput(owner: "first")) { error in
+            XCTAssertEqual(error as? TerminalAIControlError, .retakeWithReason("ssh_context_changed"))
+        }
+    }
+
+    func testAgentAttachmentInvalidatesActiveLease() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let tab = TerminalSession(sequence: 1)
+        try tab.takeAIControl(owner: "first", archiveDirectory: directory)
+        XCTAssertNotNil(tab.aiLease)
+
+        _ = try tab.updateAgent { try $0.bind(kind: .willdeep, now: Date()) }
+        XCTAssertNil(tab.aiLease)
+        XCTAssertEqual(tab.lastAILeaseReleaseReason, "agent_attached")
+        XCTAssertThrowsError(try tab.authorizeAIInput(owner: "first")) { error in
+            XCTAssertEqual(error as? TerminalAIControlError, .retakeWithReason("agent_attached"))
+        }
+    }
+
+    @MainActor
+    func testNonModalToolSafetyRejectsMultilineAndDangerousCommandWithoutBlocking() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let defaultsName = "TerminalAIControlTests.safety.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        preferences.confirmMultilinePaste = true
+        preferences.confirmDangerousCommands = true
+
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false)
+        workspace.preferences = preferences
+        let tab = workspace.newTab(profile: TerminalProfile(shell: .custom, customShellPath: "/bin/sh"))
+        defer { tab.terminate() }
+        tab.prewarm(preferences: preferences)
+        let deadline = Date().addingTimeInterval(10)
+        while !tab.hasRunningProcess && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertTrue(tab.hasRunningProcess)
+        try tab.takeAIControl(owner: "first", archiveDirectory: directory)
+
+        XCTAssertThrowsError(try tab.controller.sendToolInput(bytes: Array("echo one\necho two\n".utf8), owner: "first")) { error in
+            XCTAssertEqual(error as? TerminalAIControlError, .safetyMultilineRejected(2))
+        }
+        XCTAssertThrowsError(try tab.controller.sendToolInput(bytes: Array("kubectl delete pod api\r".utf8), owner: "first")) { error in
+            guard case .safetyDangerousCommandRejected = error as? TerminalAIControlError else {
+                return XCTFail("Expected safetyDangerousCommandRejected, got \(error)")
+            }
+        }
+    }
+
+    @MainActor
+    func testToolBridgeDiscardsExpiredRequestsAndPublishesLeaseMetadata() throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let defaultsName = "TerminalAIControlTests.bridge.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        preferences.toolBridgeWritesEnabled = true
+
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false)
+        workspace.preferences = preferences
+        let tab = workspace.newTab(profile: TerminalProfile(shell: .custom, customShellPath: "/bin/sh"))
+        defer { tab.terminate() }
+        tab.prewarm(preferences: preferences)
+        let startDeadline = Date().addingTimeInterval(10)
+        while !tab.hasRunningProcess && Date() < startDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertTrue(tab.hasRunningProcess)
+
+        MuseTermKeychain._useTestStorage(true)
+        defer { MuseTermKeychain._useTestStorage(false) }
+        try MuseTermKeychain.save("bridge-fixture-token", account: "bridge-fixture", serviceName: TerminalToolAccess.keychainServiceName)
+
+        let bridge = TerminalToolBridge(rootDirectory: root)
+        bridge.attach(workspace: workspace)
+        defer { bridge.stop() }
+
+        func sendBridgeRequest(_ body: [String: Any]) throws -> [String: Any] {
+            let id = try XCTUnwrap(body["id"] as? String)
+            try TerminalToolPrivateWriter.write(
+                JSONSerialization.data(withJSONObject: body),
+                to: root.appendingPathComponent("requests/\(id).json")
+            )
+            let responseURL = root.appendingPathComponent("responses/\(id).json")
+            let deadline = Date().addingTimeInterval(5)
+            while !FileManager.default.fileExists(atPath: responseURL.path) && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
+            XCTAssertTrue(FileManager.default.fileExists(atPath: responseURL.path))
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: responseURL)) as? [String: Any])
+        }
+
+        let takeover = try sendBridgeRequest([
+            "id": UUID().uuidString,
+            "action": "takeover_tab",
+            "tab": tab.id.uuidString,
+            "controlID": "owner-1",
+            "clientID": "bridge-fixture",
+            "authToken": "bridge-fixture-token",
+            "expiresAt": Date().addingTimeInterval(10).timeIntervalSince1970
+        ])
+        XCTAssertEqual(takeover["ok"] as? Bool, true)
+        XCTAssertEqual(takeover["aiControlled"] as? Bool, true)
+        XCTAssertNotNil(takeover["aiLeaseExpiresAt"] as? String)
+
+        let expired = try sendBridgeRequest([
+            "id": UUID().uuidString,
+            "action": "input",
+            "tab": tab.id.uuidString,
+            "text": "printf '__MUST_NOT_REPLAY__'\r",
+            "controlID": "owner-1",
+            "clientID": "bridge-fixture",
+            "authToken": "bridge-fixture-token",
+            "expiresAt": Date().addingTimeInterval(-5).timeIntervalSince1970
+        ])
+        XCTAssertEqual(expired["ok"] as? Bool, false)
+        XCTAssertEqual(expired["error"] as? String, L10n.string("tools.error.request_expired"))
+        XCTAssertFalse(tab.controller.toolVisibleScreenText().contains("__MUST_NOT_REPLAY__"))
+    }
 }

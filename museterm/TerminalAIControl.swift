@@ -2,15 +2,52 @@ import AppKit
 import Foundation
 import SwiftUI
 
-enum TerminalAIControlError: LocalizedError {
-    case owned, retake, busy, inputRejected
+enum TerminalAIControlError: LocalizedError, Equatable {
+    case owned
+    case retake
+    case retakeWithReason(String)
+    case busy
+    case inputRejected
+    case runtimeDisconnected
+    case safetyMultilineRejected(Int)
+    case safetyDangerousCommandRejected(String)
+    case zmodemActive
+    case inputQueueFull
+    case epochChanged
+    case explicitUUIDRequired
+
+    static func localizedReleaseReason(_ reason: String) -> String {
+        switch reason {
+        case "lease_expired": return L10n.string("ai_control.release_reason.lease_expired")
+        case "human_unlock": return L10n.string("ai_control.release_reason.human_unlock")
+        case "process_exited": return L10n.string("ai_control.release_reason.process_exited")
+        case "agent_attached": return L10n.string("ai_control.release_reason.agent_attached")
+        case "ssh_context_changed": return L10n.string("ai_control.release_reason.ssh_context_changed")
+        case "context_revoked": return L10n.string("ai_control.release_reason.context_revoked")
+        case "tab_closed": return L10n.string("ai_control.release_reason.tab_closed")
+        case "released": return L10n.string("ai_control.release_reason.released")
+        case "backend_released": return L10n.string("ai_control.release_reason.backend_released")
+        default: return reason
+        }
+    }
 
     var errorDescription: String? {
         switch self {
         case .owned: return L10n.string("ai_control.error.owned")
         case .retake: return L10n.string("ai_control.error.retake")
+        case .retakeWithReason(let reason):
+            return L10n.format("ai_control.error.retake_with_reason", Self.localizedReleaseReason(reason))
         case .busy: return L10n.string("ai_control.error.busy")
         case .inputRejected: return L10n.string("ai_control.error.input_rejected")
+        case .runtimeDisconnected: return L10n.string("ai_control.error.runtime_disconnected")
+        case .safetyMultilineRejected(let lines):
+            return L10n.format("ai_control.error.safety_multiline", lines)
+        case .safetyDangerousCommandRejected(let ruleName):
+            return L10n.format("ai_control.error.safety_dangerous", ruleName)
+        case .zmodemActive: return L10n.string("ai_control.error.zmodem_active")
+        case .inputQueueFull: return L10n.string("ai_control.error.input_queue_full")
+        case .epochChanged: return L10n.string("ai_control.error.epoch_changed")
+        case .explicitUUIDRequired: return L10n.string("ai_control.error.explicit_uuid_required")
         }
     }
 }

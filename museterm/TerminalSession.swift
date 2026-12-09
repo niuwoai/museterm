@@ -297,7 +297,12 @@ final class TerminalSession: ObservableObject, Identifiable {
     let launchConfiguration: TerminalLaunchConfiguration
 
     @Published var title: String {
-        didSet { if title != oldValue { updateSidebarLabels() } }
+        didSet {
+            if title != oldValue {
+                updateSidebarLabels()
+                invalidateLeaseIfSSHContextChanged()
+            }
+        }
     }
     @Published var currentDirectory: String? {
         didSet { if currentDirectory != oldValue { updateSidebarLabels() } }
@@ -385,10 +390,12 @@ final class TerminalSession: ObservableObject, Identifiable {
     @Published private(set) var aiLease: TerminalAILease? {
         didSet { sidebarRow.update(\.isAIControlled, to: aiLease != nil) }
     }
+    @Published private(set) var lastAILeaseReleaseReason: String?
     @Published private(set) var agentStatus: TerminalAgentSnapshot? {
         didSet {
             if agentStatus != oldValue {
                 sidebarRow.update(\.agent, to: agentStatus.map(TerminalAgentBadge.Presentation.init))
+                invalidateLeaseIfAgentAttached(previous: oldValue, current: agentStatus)
             }
         }
     }
@@ -425,6 +432,30 @@ final class TerminalSession: ObservableObject, Identifiable {
     /// before that confirmation lands, so the next fill must replace it instead
     /// of writing under an owner the service has already dropped.
     private var assistantLeaseOwner: String?
+    private var leaseRemoteIdentity: String?
+    private var pendingLocalReleaseReason: String?
+
+    private func invalidateLeaseIfSSHContextChanged() {
+        guard let aiLease, aiLease.owner != assistantLeaseOwner,
+              let pinnedRemote = leaseRemoteIdentity,
+              remoteIdentity != pinnedRemote else { return }
+        releaseAIControl(reason: "ssh_context_changed")
+    }
+
+    private func invalidateLeaseIfAgentAttached(previous: TerminalAgentSnapshot?, current: TerminalAgentSnapshot?) {
+        guard let aiLease, aiLease.owner != assistantLeaseOwner else { return }
+        let wasActive = previous != nil && previous?.activity != .exited
+        let isActive = current != nil && current?.activity != .exited
+        guard !wasActive && isActive else { return }
+        releaseAIControl(reason: "agent_attached")
+    }
+
+    private func retakeError() -> TerminalAIControlError {
+        if let reason = lastAILeaseReleaseReason ?? runtimeInfo?.lastControlReleaseReason {
+            return .retakeWithReason(reason)
+        }
+        return .retake
+    }
 
     func takeAIControl(owner: String, now: Date = Date(), archiveDirectory: URL = TerminalAIArchive.directory) throws {
         guard runtimeInfo == nil, !didCreateController || controller.runtimeHandle == nil else { throw TerminalAIControlError.busy }
@@ -437,6 +468,9 @@ final class TerminalSession: ObservableObject, Identifiable {
               fileTransferStatus?.isActive != true else { throw TerminalAIControlError.busy }
         if aiArchive == nil { aiArchive = try TerminalAIArchive(tabID: id, directory: archiveDirectory) }
         aiRequiresTakeover = true
+        lastAILeaseReleaseReason = nil
+        pendingLocalReleaseReason = nil
+        if aiLease?.owner != owner { leaseRemoteIdentity = remoteIdentity }
         aiLease = TerminalAILease(owner: owner, expiresAt: now.addingTimeInterval(TerminalAILease.duration))
         eventStore?.publish(tabID: id, kind: .controlChanged)
         scheduleAIExpiry()
@@ -445,7 +479,7 @@ final class TerminalSession: ObservableObject, Identifiable {
     func renewAIControl(owner: String, now: Date = Date()) throws {
         guard runtimeInfo == nil, !didCreateController || controller.runtimeHandle == nil else { throw TerminalAIControlError.busy }
         expireAIControlIfNeeded(now: now)
-        guard aiLease?.owner == owner else { throw TerminalAIControlError.retake }
+        guard aiLease?.owner == owner else { throw retakeError() }
         aiLease?.expiresAt = now.addingTimeInterval(TerminalAILease.duration)
         scheduleAIExpiry()
     }
@@ -487,7 +521,7 @@ final class TerminalSession: ObservableObject, Identifiable {
         if let aiLease {
             guard aiLease.owner == owner else { throw TerminalAIControlError.owned }
         } else if aiRequiresTakeover {
-            throw TerminalAIControlError.retake
+            throw retakeError()
         }
         if runtimeInfo != nil, aiLease != nil, aiArchive == nil {
             let archive = try TerminalAIArchive(tabID: id, directory: archiveDirectory)
@@ -498,7 +532,7 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     func authorizeAIControlInput(owner: String?) throws {
         try authorizeAIInput(owner: owner)
-        guard let owner, aiLease?.owner == owner else { throw TerminalAIControlError.retake }
+        guard let owner, aiLease?.owner == owner else { throw retakeError() }
     }
 
     func archiveAIInput(_ bytes: [UInt8], echoEnabled: Bool) throws {
@@ -508,8 +542,12 @@ final class TerminalSession: ObservableObject, Identifiable {
     func releaseAIControl(reason: String) {
         if runtimeInfo != nil, didCreateController, controller.runtimeHandle != nil,
            !["terminal_closed", "process_exited", "tab_closed"].contains(reason) {
+            pendingLocalReleaseReason = reason
             changeAIControl(action: .releaseControl, owner: nil) { [weak self] result in
-                if case .failure = result { self?.runtimeConnectionIssue = .inputRejected }
+                if case .failure = result {
+                    self?.pendingLocalReleaseReason = nil
+                    self?.runtimeConnectionIssue = .inputRejected
+                }
             }
             return
         }
@@ -529,6 +567,11 @@ final class TerminalSession: ObservableObject, Identifiable {
         aiArchive = nil
         aiLease = nil
         assistantLeaseOwner = nil
+        leaseRemoteIdentity = nil
+        pendingLocalReleaseReason = nil
+        if hadLease || lastAILeaseReleaseReason == nil {
+            lastAILeaseReleaseReason = reason
+        }
         if hadLease { eventStore?.publish(tabID: id, kind: .controlChanged) }
     }
 
@@ -541,6 +584,9 @@ final class TerminalSession: ObservableObject, Identifiable {
         aiExpiryTask?.cancel(); aiExpiryTask = nil
         if let owner = info.controlOwner, let expiresAt = info.controlExpiresAt {
             let previousOwner = aiLease?.owner
+            lastAILeaseReleaseReason = nil
+            pendingLocalReleaseReason = nil
+            if previousOwner != owner { leaseRemoteIdentity = remoteIdentity }
             aiLease = TerminalAILease(owner: owner, expiresAt: expiresAt)
             // A lease the fill took for itself is released once the write lands.
             // The subscription reports it before that release is confirmed, and
@@ -548,7 +594,10 @@ final class TerminalSession: ObservableObject, Identifiable {
             if owner != assistantLeaseOwner { aiRequiresTakeover = true }
             if previousOwner != owner { eventStore?.publish(tabID: id, kind: .controlChanged) }
         } else if aiLease != nil {
-            finishAIControl(reason: "backend_released")
+            let reason = pendingLocalReleaseReason ?? info.lastControlReleaseReason ?? "backend_released"
+            finishAIControl(reason: reason)
+        } else if let backendReason = info.lastControlReleaseReason, lastAILeaseReleaseReason == nil {
+            lastAILeaseReleaseReason = backendReason
         }
     }
 

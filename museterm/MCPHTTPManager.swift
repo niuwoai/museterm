@@ -125,6 +125,9 @@ final class MCPHTTPManager: ObservableObject {
         body["key"] = string("key")
         body["shortcut"] = string("shortcut")
         body["controlID"] = string("controlID") ?? record.id.uuidString
+        if ["input", "send_text", "send_key", "send_mouse", "takeover_tab", "renew_tab_control", "release_tab"].contains(name) {
+            body["expiresAt"] = Date().addingTimeInterval(30).timeIntervalSince1970
+        }
         let requestFile = bridge.rootDirectory.appendingPathComponent("requests/\(requestID.uuidString).json")
         let responseFile = bridge.rootDirectory.appendingPathComponent("responses/\(requestID.uuidString).json")
         do {
@@ -140,9 +143,20 @@ final class MCPHTTPManager: ObservableObject {
                     var payload: [String: MCPHTTPJSON] = ["action": .string(name), "ok": .bool(response.ok)]
                     if let message = response.message { payload["text"] = .string(message) }
                     if let error = response.error { payload["error"] = .string(error) }
-                    if let tabs = response.tabs, let encoded = try? JSONEncoder().encode(tabs),
+                    if let aiControlled = response.aiControlled { payload["aiControlled"] = .bool(aiControlled) }
+                    if let expiresAt = response.aiLeaseExpiresAt {
+                        let formatter = ISO8601DateFormatter()
+                        payload["aiLeaseExpiresAt"] = .string(formatter.string(from: expiresAt))
+                    }
+                    if let releaseReason = response.aiLastLeaseReleaseReason {
+                        payload["aiLastLeaseReleaseReason"] = .string(releaseReason)
+                    }
+                    let isoEncoder = JSONEncoder()
+                    isoEncoder.dateEncodingStrategy = .iso8601
+                    isoEncoder.outputFormatting = [.sortedKeys]
+                    if let tabs = response.tabs, let encoded = try? isoEncoder.encode(tabs),
                        let text = String(data: encoded, encoding: .utf8) { payload["tabs"] = .string(text) }
-                    if let shortcuts = response.shortcuts, let encoded = try? JSONEncoder().encode(shortcuts),
+                    if let shortcuts = response.shortcuts, let encoded = try? isoEncoder.encode(shortcuts),
                        let text = String(data: encoded, encoding: .utf8) { payload["shortcuts"] = .string(text) }
                     return .object(["content": .array([.object(["type": .string("text"),
                         "text": .string(String(data: try JSONEncoder().encode(payload), encoding: .utf8) ?? "{}")])]),

@@ -188,7 +188,7 @@ def text_payload(state, tab, field, chars)
 end
 
 def tab_summary_keys
-  ["id", "index", "title", "subtitle", "currentDirectory", "shellName", "sessionTunnelStatus", "aiControlled", "aiLeaseExpiresAt", "aiRequiresTakeover", "agent", "runtime", "isSelected", "state", "columns", "rows", "updatedAt"]
+  ["id", "index", "title", "subtitle", "currentDirectory", "shellName", "sessionTunnelStatus", "aiControlled", "aiLeaseExpiresAt", "aiRequiresTakeover", "aiLastLeaseReleaseReason", "agent", "runtime", "isSelected", "state", "columns", "rows", "updatedAt"]
 end
 
 def tab_summaries(state)
@@ -231,6 +231,8 @@ def session_tunnels_payload(state)
   }
 end
 
+EXPIRING_TOOL_ACTIONS = %w[input send_text send_key send_mouse takeover_tab renew_tab_control release_tab].freeze
+
 def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, column: nil, row: nil, button: nil, directory: nil, profile: nil, shortcut: nil, steps: nil, replace: nil, requires_user_authentication: nil, allows_automation_playback: nil, tunnel_name: nil, target_host: nil, target_port: nil, local_port: nil, timeout_seconds: 3.0, agent_kind: nil, agent_report: nil, event_cursor: nil, event_limit: nil, wait_spec: nil, attention_id: nil, attention_version: nil, project_request: nil, preview_request: nil, secret_name: nil, profile_id: nil, operation_arguments: nil, secret_bindings: nil, capture_request: nil)
   received = false
   timeout_seconds = timeout_seconds.to_f
@@ -270,6 +272,7 @@ def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, column: nil
     "secretBindings" => secret_bindings,
     "captureRequest" => capture_request,
     "secretExpiresAt" => (Time.now.to_f + timeout_seconds if action == "secret_generate"),
+    "expiresAt" => (Time.now.to_f + timeout_seconds if EXPIRING_TOOL_ACTIONS.include?(action)),
     "waitSpec" => wait_spec, "attentionID" => attention_id, "attentionVersion" => attention_version,
     "agentKind" => agent_kind, "agentReport" => agent_report,
     "eventCursor" => event_cursor, "eventLimit" => event_limit
@@ -303,7 +306,7 @@ def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, column: nil
 rescue Timeout::Error
   raise "MuseTerm did not answer the tool request in time."
 ensure
-  if ["project_layout", "secret_generate"].include?(action) && !received
+  if (EXPIRING_TOOL_ACTIONS + ["project_layout", "secret_generate"]).include?(action) && !received
     FileUtils.rm_f(request_path) if request_path
     FileUtils.rm_f(response_path) if response_path
   end
@@ -1049,7 +1052,7 @@ def call_tool(name, args)
   when "takeover_tab", "renew_tab_control", "release_tab"
     tab = args.fetch("tab")
     raise "Use an explicit tab UUID from list_tabs." unless tab.match?(/\A[0-9a-fA-F-]{36}\z/)
-    response = send_request(action: name, tab: tab, timeout_seconds: args["timeout"] || 3.0)
+    response = send_request(action: name, tab: tab, timeout_seconds: args["timeout"] || 6.0)
     raise(response["error"] || "request failed") unless response["ok"]
     if name == "release_tab"
       CONTROLLED_TABS.delete(tab)
@@ -1067,7 +1070,14 @@ def call_tool(name, args)
     if args["metadata"]
       tool_result_text(JSON.pretty_generate(text_payload(state, tab, "screen", args["chars"])))
     else
-      tool_result_text(tail_chars(tab["screen"], args["chars"]))
+      rendered = tail_chars(tab["screen"], args["chars"])
+      if rendered.strip.empty?
+        sleep 0.15
+        retried_state = read_state
+        retried_tab = selected_tab(retried_state, args["tab"])
+        rendered = tail_chars(retried_tab["screen"], args["chars"]) if retried_tab
+      end
+      tool_result_text(rendered)
     end
   when "read_history"
     state = read_state
@@ -1167,11 +1177,19 @@ def call_tool(name, args)
   when "secret_capture_kubernetes"
     tool_result_text(JSON.generate(secret_capture_tool(args)))
   when "send_text"
-    response = send_request(action: "input", tab: args["tab"], text: args.fetch("text"), timeout_seconds: args["timeout"] || 3.0)
+    tab = args["tab"].to_s.strip
+    if tab.empty? || tab == "selected" || tab.match?(/\A\d+\z/)
+      raise "Use an explicit tab UUID from list_tabs for send_text; positional tab indexes shift when tabs open, close, or detach."
+    end
+    response = send_request(action: "input", tab: tab, text: args.fetch("text"), timeout_seconds: args["timeout"] || 6.0)
     raise(response["error"] || "request failed") unless response["ok"]
     tool_result_text(args["metadata"] ? JSON.pretty_generate(response) : (response["message"] || "ok"))
   when "send_key"
-    response = send_request(action: "send_key", tab: args["tab"], key: args.fetch("key"), timeout_seconds: args["timeout"] || 3.0)
+    tab = args["tab"].to_s.strip
+    if tab.empty? || tab == "selected" || tab.match?(/\A\d+\z/)
+      raise "Use an explicit tab UUID from list_tabs for send_key; positional tab indexes shift when tabs open, close, or detach."
+    end
+    response = send_request(action: "send_key", tab: tab, key: args.fetch("key"), timeout_seconds: args["timeout"] || 6.0)
     raise(response["error"] || "request failed") unless response["ok"]
     tool_result_text(args["metadata"] ? JSON.pretty_generate(response) : (response["message"] || "ok"))
   when "send_mouse"
@@ -1184,7 +1202,7 @@ def call_tool(name, args)
       column: args.fetch("column"),
       row: args.fetch("row"),
       button: args["button"] || "left",
-      timeout_seconds: args["timeout"] || 3.0
+      timeout_seconds: args["timeout"] || 6.0
     )
     raise(response["error"] || "request failed") unless response["ok"]
     tool_result_text(args["metadata"] ? JSON.pretty_generate(response) : (response["message"] || "ok"))

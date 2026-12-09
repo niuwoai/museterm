@@ -242,6 +242,52 @@ final class MCPTransportFramingTests: XCTestCase {
         XCTAssertNotNil(replies[9]["error"], "mobile tools must not be able to generate vault secrets")
     }
 
+    func testMCPTimeoutRemovesPendingWriteRequestFileSoItCannotReplay() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let tabID = UUID().uuidString
+        var input = newlineFramed(initializeMessage)
+        input += newlineFramed([
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": [
+                "name": "send_text",
+                "arguments": ["tab": tabID, "text": "echo should_not_replay\r", "timeout": 0.2]
+            ]
+        ])
+        let raw = try runMCPRaw(scriptURL: fixture.scriptURL, home: fixture.root, input: input)
+        let replies = try newlineFramedResponses(raw)
+        XCTAssertEqual(replies.count, 2)
+        let error = try XCTUnwrap(replies[1]["error"] as? [String: Any])
+        XCTAssertEqual(error["message"] as? String, "MuseTerm did not answer the tool request in time.")
+        let requestsDir = fixture.root.appendingPathComponent("Library/Application Support/MuseTerm/Tools/requests")
+        let remaining = (try? FileManager.default.contentsOfDirectory(at: requestsDir, includingPropertiesForKeys: nil)) ?? []
+        XCTAssertTrue(remaining.isEmpty, "Timed-out write request must be unlinked, found: \(remaining)")
+    }
+
+    func testMCPSendTextAndSendKeyRejectPositionalIndexAndSelected() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        var input = newlineFramed(initializeMessage)
+        input += newlineFramed([
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": ["name": "send_text", "arguments": ["tab": "7", "text": "pwd\r"]]
+        ])
+        input += newlineFramed([
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": ["name": "send_key", "arguments": ["tab": "selected", "key": "enter"]]
+        ])
+        let raw = try runMCPRaw(scriptURL: fixture.scriptURL, home: fixture.root, input: input)
+        let replies = try newlineFramedResponses(raw)
+        XCTAssertEqual(replies.count, 3)
+        XCTAssertNotNil(replies[1]["error"])
+        XCTAssertNotNil(replies[2]["error"])
+        let requestsDir = fixture.root.appendingPathComponent("Library/Application Support/MuseTerm/Tools/requests")
+        let written = (try? FileManager.default.contentsOfDirectory(at: requestsDir, includingPropertiesForKeys: nil)) ?? []
+        XCTAssertTrue(written.isEmpty)
+    }
+
     private static let nonASCIITabTitle = "生产服务器 · 巡检"
 
     private var initializeMessage: [String: Any] {

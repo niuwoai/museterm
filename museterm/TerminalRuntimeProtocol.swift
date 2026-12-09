@@ -89,6 +89,7 @@ nonisolated struct TerminalRuntimeSessionInfo: Codable {
     var outputGridSequence: UInt64? = nil
     var executionSafety: TerminalExecutionSafetyState? = nil
     var pendingInputBytes: Int? = nil
+    var lastControlReleaseReason: String? = nil
 }
 
 /// Minted only by the authenticated App bridge, never taken from a tool's raw
