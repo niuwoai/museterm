@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 
 struct TerminalToolPaths {
@@ -95,6 +96,7 @@ struct TerminalToolTabSnapshot: Codable, Equatable {
     var aiControlled: Bool? = nil
     var aiLeaseExpiresAt: Date? = nil
     var aiRequiresTakeover: Bool? = nil
+    var aiLastLeaseReleaseReason: String? = nil
     let id: String
     let index: Int
     let title: String
@@ -123,6 +125,7 @@ struct TerminalToolRuntimeSnapshot: Codable, Equatable {
     var eventCursor: TerminalEventCursor? = nil
     var outputRevision: Int? = nil
     var commands: [TerminalRuntimeCommandInfo]? = nil
+    var pendingInputBytes: Int? = nil
 }
 
 struct TerminalToolSessionTunnelSnapshot: Codable, Equatable {
@@ -445,6 +448,7 @@ struct TerminalToolRequest: Codable {
     var captureRequest: TerminalSecretCaptureRequest? = nil
     var secretName: String? = nil
     var secretExpiresAt: TimeInterval? = nil
+    var expiresAt: TimeInterval? = nil
     var previewRequest: TerminalPreviewRequest? = nil
     var projectRequest: TerminalProjectToolRequest? = nil
     var nativeAgentToken: String? = nil
@@ -519,6 +523,9 @@ struct TerminalToolResponse: Codable {
     var agentReportRoot: String? = nil
     var agent: TerminalAgentSnapshot? = nil
     var eventBatch: TerminalEventBatch? = nil
+    var aiControlled: Bool? = nil
+    var aiLeaseExpiresAt: Date? = nil
+    var aiLastLeaseReleaseReason: String? = nil
     let schemaVersion: Int
     let app: String
     let version: String
@@ -640,6 +647,12 @@ final class TerminalToolBridge {
 
     private weak var workspace: TerminalWorkspace?
     private var timer: Timer?
+    private var bridgeActivity: NSObjectProtocol?
+    private var requestDirectoryWatcher: DispatchSourceFileSystemObject?
+    private let requestWatchQueue = DispatchQueue(
+        label: "im.some.museterm.toolbridge.request-watch",
+        qos: .userInitiated
+    )
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
     private let maxHistoryCharacters = 240_000
@@ -766,9 +779,16 @@ final class TerminalToolBridge {
             NSLog("MuseTerm tool bridge failed to prepare directories: \(error.localizedDescription)")
         }
 
+        if bridgeActivity == nil {
+            bridgeActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+                reason: "MuseTerm MCP tool bridge request processing"
+            )
+        }
+        startRequestDirectoryWatcherIfNeeded()
         guard timer == nil else { return }
-        timer = Timer.scheduledTimer(
-            withTimeInterval: Self.requestPollingInterval,
+        let timer = Timer(
+            timeInterval: Self.requestPollingInterval,
             repeats: true
         ) { [weak self] _ in
             guard let bridge = self else { return }
@@ -776,12 +796,47 @@ final class TerminalToolBridge {
                 bridge.tick()
             }
         }
+        timer.tolerance = 0.05
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 
     func stop() {
         timer?.invalidate()
         timer = nil
+        requestDirectoryWatcher?.cancel()
+        requestDirectoryWatcher = nil
+        if let bridgeActivity {
+            ProcessInfo.processInfo.endActivity(bridgeActivity)
+            self.bridgeActivity = nil
+        }
         pendingSecretGeneration?.task.cancel()
+    }
+
+    private func startRequestDirectoryWatcherIfNeeded() {
+        guard requestDirectoryWatcher == nil else { return }
+        let fd = Darwin.open(location.requestDirectory.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .rename],
+            queue: requestWatchQueue
+        )
+        source.setEventHandler { [weak self] in
+            guard let bridge = self else { return }
+            Task { @MainActor in
+                let handled = bridge.processRequests()
+                bridge.flushWaitResponses()
+                if handled > 0 {
+                    bridge.writeStateIfNeeded(force: true)
+                }
+            }
+        }
+        source.setCancelHandler {
+            Darwin.close(fd)
+        }
+        requestDirectoryWatcher = source
+        source.resume()
     }
 
     private func tick() {
@@ -853,7 +908,9 @@ final class TerminalToolBridge {
             tab.expireAIControlIfNeeded()
             hasher.combine(tab.aiLease?.expiresAt)
             hasher.combine(tab.aiRequiresTakeover)
+            hasher.combine(tab.lastAILeaseReleaseReason)
             hasher.combine(tab.runtimeInfo?.generation)
+            hasher.combine(tab.runtimeInfo?.pendingInputBytes)
             hasher.combine(tab.controller.runtimeHandle?.connected)
             hasher.combine(tab.controller.runtimeHandle?.lastError?.diagnosticCode)
             hasher.combine(tab.controller.runtimeHandle?.lastErrorStage)
@@ -909,16 +966,25 @@ final class TerminalToolBridge {
     private func processRequests() -> Int {
         let manager = FileManager.default
         guard
-            let files = try? manager.contentsOfDirectory(
+            let rawFiles = try? manager.contentsOfDirectory(
                 at: location.requestDirectory,
-                includingPropertiesForKeys: nil
+                includingPropertiesForKeys: [.creationDateKey, .contentModificationDateKey]
             )
         else { return 0 }
+        let files = rawFiles.sorted { lhs, rhs in
+            let lDate = (try? lhs.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey]))
+                .flatMap { $0.creationDate ?? $0.contentModificationDate } ?? .distantPast
+            let rDate = (try? rhs.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey]))
+                .flatMap { $0.creationDate ?? $0.contentModificationDate } ?? .distantPast
+            if lDate != rDate { return lDate < rDate }
+            return lhs.lastPathComponent < rhs.lastPathComponent
+        }
 
         if let pending = pendingSecretGeneration, !manager.fileExists(atPath: pending.requestFile.path) {
             pending.task.cancel()
         }
         var handledCount = 0
+        let nowTimestamp = Date().timeIntervalSince1970
         for file in files where file.pathExtension == "json" {
             if file == pendingSecretGeneration?.requestFile { continue }
             var response: TerminalToolResponse?
@@ -927,7 +993,18 @@ final class TerminalToolBridge {
                 let data = try Data(contentsOf: file)
                 let request = try decoder.decode(TerminalToolRequest.self, from: data)
                 suppressResponse = request.noResponse == true && ["cancel_wait", "cancel_all_waits"].contains(request.action)
-                if let policy = policyDenial(for: request) {
+                if let expiresAt = request.expiresAt, request.action != "secret_generate", nowTimestamp > expiresAt {
+                    response = TerminalToolResponse(
+                        id: request.id,
+                        ok: false,
+                        snapshotSequence: snapshotSequence,
+                        action: request.action,
+                        tabID: request.tab,
+                        message: nil,
+                        error: L10n.string("tools.error.request_expired")
+                    )
+                    suppressResponse = false
+                } else if let policy = policyDenial(for: request) {
                     response = policy
                     suppressResponse = false
                 } else if !TerminalToolAccess.allowsAction(clientID: request.clientID, action: request.action) {
@@ -1250,6 +1327,15 @@ final class TerminalToolBridge {
         return true
     }
 
+    private func writeRequestAuthorized(_ request: TerminalToolRequest, workspace: TerminalWorkspace) -> Bool {
+        if request.clientID?.trimmingCharacters(in: .whitespacesAndNewlines) == TerminalToolAccess.mobileControlClientID {
+            return MobileLANGatewayManager.shared.accessRequested
+                && TerminalToolAccess.authorizes(clientID: request.clientID, token: request.authToken)
+        }
+        return workspace.preferences?.toolBridgeWritesEnabled == true
+            && requestAuthorized(request)
+    }
+
     private func handleRuntimeControlRequest(_ request: TerminalToolRequest) -> Bool {
         let actions: [String: TerminalRuntimeAction] = ["takeover_tab": .acquireControl,
             "renew_tab_control": .renewControl, "release_tab": .releaseControl]
@@ -1263,16 +1349,20 @@ final class TerminalToolBridge {
                 error: TerminalToolError.accessDenied.localizedDescription)
             write(response: denied); return true
         }
-        let allowed = workspace.preferences?.toolBridgeWritesEnabled == true
-            && requestAuthorized(request)
+        let allowed = writeRequestAuthorized(request, workspace: workspace)
         TerminalToolAccess.recordAuthorization(clientID: request.clientID, action: request.action, allowed: allowed)
         let respond: (Result<Void, Error>) -> Void = { [weak self] result in
             guard let self else { return }
             let error: String?
             if case .failure(let failure) = result { error = failure.localizedDescription } else { error = nil }
-            self.write(response: TerminalToolResponse(id: request.id, ok: error == nil,
+            var reply = TerminalToolResponse(id: request.id, ok: error == nil,
                 snapshotSequence: self.snapshotSequence, action: request.action, tabID: tab.id.uuidString,
-                message: error == nil ? L10n.string("ai_control.updated") : nil, error: error))
+                message: error == nil ? L10n.string("ai_control.updated") : nil, error: error)
+            reply.aiControlled = tab.aiLease != nil
+            reply.aiLeaseExpiresAt = tab.aiLease?.expiresAt
+            reply.aiLastLeaseReleaseReason = tab.lastAILeaseReleaseReason
+            self.write(response: reply)
+            self.writeStateIfNeeded(force: true)
         }
         do {
             guard allowed else { throw TerminalToolError.accessDenied }
@@ -1294,18 +1384,31 @@ final class TerminalToolBridge {
             return true
         }
         let (ownerValue, _) = scopedOwner(request)
-        let allowed = workspace.preferences?.toolBridgeWritesEnabled == true
-            && requestAuthorized(request)
+        let allowed = writeRequestAuthorized(request, workspace: workspace)
         TerminalToolAccess.recordAuthorization(clientID: request.clientID, action: request.action, allowed: allowed)
         let respond: (Result<Void, Error>) -> Void = { [weak self] result in
             guard let self else { return }
             let error: String?
             if case .failure(let failure) = result { error = failure.localizedDescription } else { error = nil }
-            self.write(response: TerminalToolResponse(id: request.id, ok: error == nil,
+            var reply = TerminalToolResponse(id: request.id, ok: error == nil,
                 snapshotSequence: self.snapshotSequence, action: request.action, tabID: tab.id.uuidString,
-                message: error == nil ? L10n.format("tools.response.input_sent", tab.tabTitle) : nil, error: error))
+                message: error == nil ? L10n.format("tools.response.input_sent", tab.tabTitle) : nil, error: error)
+            if error != nil {
+                reply.aiControlled = tab.aiLease != nil
+                reply.aiLeaseExpiresAt = tab.aiLease?.expiresAt
+                reply.aiLastLeaseReleaseReason = tab.lastAILeaseReleaseReason
+            }
+            self.write(response: reply)
+            self.writeStateIfNeeded(force: true)
         }
         guard allowed else { respond(.failure(TerminalToolError.accessDenied)); return true }
+        if request.controlID != nil, tab.aiLease != nil || tab.aiRequiresTakeover {
+            let trimmed = request.tab?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard UUID(uuidString: trimmed) != nil else {
+                respond(.failure(TerminalAIControlError.explicitUUIDRequired))
+                return true
+            }
+        }
         if request.action == "send_mouse" {
             do {
                 try tab.authorizeAIControlInput(owner: ownerValue)
@@ -1410,9 +1513,25 @@ final class TerminalToolBridge {
                 })
         }
 
+        if request.action == "create_mobile_tab" {
+            let allowed = request.clientID == TerminalToolAccess.mobileControlClientID
+                && MobileLANGatewayManager.shared.accessRequested
+                && TerminalToolAccess.authorizes(clientID: request.clientID, token: request.authToken)
+            TerminalToolAccess.recordAuthorization(clientID: request.clientID, action: request.action, allowed: allowed)
+            guard allowed, let selector = request.tab, let tabID = UUID(uuidString: selector),
+                  request.directory == nil, request.profile == nil, request.text == nil,
+                  request.key == nil, request.bytes == nil, request.steps == nil,
+                  request.shortcut == nil else {
+                return TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
+                    action: request.action, message: nil, error: L10n.string("tools.error.access_denied"))
+            }
+            let tab = workspace.newMobileTab(id: tabID)
+            return TerminalToolResponse(id: request.id, ok: true, snapshotSequence: snapshotSequence,
+                action: request.action, tabID: tab.id.uuidString, message: nil, error: nil)
+        }
+
         if Self.writeActions.contains(request.action) {
-            let allowed = workspace.preferences?.toolBridgeWritesEnabled == true
-                && requestAuthorized(request)
+            let allowed = writeRequestAuthorized(request, workspace: workspace)
             TerminalToolAccess.recordAuthorization(
                 clientID: request.clientID,
                 action: request.action,
@@ -1450,9 +1569,13 @@ final class TerminalToolBridge {
                         tab.releaseAIControl(reason: "released")
                     }
                 }
-                return TerminalToolResponse(id: request.id, ok: true, snapshotSequence: snapshotSequence,
+                var reply = TerminalToolResponse(id: request.id, ok: true, snapshotSequence: snapshotSequence,
                     action: request.action, tabID: tab.id.uuidString,
                     message: L10n.string("ai_control.updated"), error: nil)
+                reply.aiControlled = tab.aiLease != nil
+                reply.aiLeaseExpiresAt = tab.aiLease?.expiresAt
+                reply.aiLastLeaseReleaseReason = tab.lastAILeaseReleaseReason
+                return reply
             } catch {
                 return TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
                     action: request.action, message: nil, error: error.localizedDescription)
@@ -1478,7 +1601,7 @@ final class TerminalToolBridge {
             }
             let text: String
             switch request.action {
-            case "read_screen": text = TerminalSecretBoundary.redact(tab.controller.visibleScreenText())
+            case "read_screen": text = TerminalSecretBoundary.redact(tab.controller.toolVisibleScreenText())
             case "read_commands": text = tab.commandBlocks.map(\.command).joined(separator: "\n")
             default: text = TerminalSecretBoundary.redact(tab.controller.latestHistoryText())
             }

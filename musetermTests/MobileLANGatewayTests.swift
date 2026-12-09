@@ -861,8 +861,10 @@ final class MobileLANGatewayTests: XCTestCase {
         manager.setEnabled(true)
 
         XCTAssertEqual(manager.error, .local(.bindAddressRequired))
-        XCTAssertEqual(manager.phase, .disabled)
+        XCTAssertEqual(manager.phase, .failed)
+        XCTAssertTrue(manager.accessRequested)
         XCTAssertFalse(manager.isEnabled)
+        manager.shutdown()
     }
 
     @MainActor
@@ -884,8 +886,10 @@ final class MobileLANGatewayTests: XCTestCase {
         manager.setEnabled(true)
 
         XCTAssertEqual(manager.error, .local(.bindAddressNotPrivate))
-        XCTAssertEqual(manager.phase, .disabled)
+        XCTAssertEqual(manager.phase, .failed)
+        XCTAssertTrue(manager.accessRequested)
         XCTAssertFalse(manager.isEnabled)
+        manager.shutdown()
     }
 
     @MainActor
@@ -924,6 +928,63 @@ final class MobileLANGatewayTests: XCTestCase {
 
         manager.selectMode(.lan)
         XCTAssertEqual(manager.mode, .lan)
+    }
+
+    @MainActor
+    func testManagerRestoresSavedAccessWithoutOpeningSettingsAndCanStopIt() async throws {
+        let executable = try makeFakeGateway()
+        defer { try? FileManager.default.removeItem(at: executable.deletingLastPathComponent()) }
+        let suite = "MobileLANGatewayTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "mobileLAN.accessRequested")
+        defaults.set(MobileLANAccessMode.lan.rawValue, forKey: "mobileLAN.mode")
+        defaults.set(executable.path, forKey: "mobileLAN.willdeepPath")
+        defaults.set("192.168.1.5", forKey: "mobileLAN.bindAddress")
+        let service = MobileLANProbeService(runner: makeRunner(help: help(withGateway: true)), searchPaths: [])
+        let manager = MobileLANGatewayManager(defaults: defaults, probeService: service,
+            listAddresses: { [.init(address: "192.168.1.5", interfaceName: "fixture")] },
+            setIdleSleepAssertion: { _ in true })
+        defer { manager.shutdown() }
+        XCTAssertEqual(manager.phase, .disabled)
+        manager.restoreAccessAfterLaunch()
+        let startDeadline = Date().addingTimeInterval(8)
+        while manager.phase != .running, Date() < startDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(manager.phase, .running)
+        XCTAssertTrue(manager.accessRequested)
+        manager.setEnabled(false)
+        let stopDeadline = Date().addingTimeInterval(5)
+        while !manager.canChangeMode, Date() < stopDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(manager.phase, .disabled)
+        XCTAssertTrue(manager.canChangeMode)
+        XCTAssertFalse(defaults.bool(forKey: "mobileLAN.accessRequested"))
+    }
+
+    @MainActor
+    func testFailedEpochProbeDoesNotStartLegacyGateway() async throws {
+        let suite = "MobileLANGatewayTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let runner = makeRunner(help: help(withGateway: true, publicGateway: true))
+        let service = MobileLANProbeService(runner: runner, searchPaths: [])
+        defaults.set("/usr/bin/true", forKey: "mobileLAN.willdeepPath")
+        let manager = MobileLANGatewayManager(defaults: defaults, probeService: service,
+            setIdleSleepAssertion: { _ in true })
+        defer { manager.shutdown() }
+        manager.setEnabled(true)
+        let deadline = Date().addingTimeInterval(2)
+        while manager.phase == .probing, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(manager.probe?.isReady == true)
+        XCTAssertEqual(manager.phase, .failed)
+        XCTAssertEqual(manager.error, .local(.probeFailed))
+        XCTAssertNil(defaults.string(forKey: "mobileLAN.accessEpoch"))
+        XCTAssertTrue(manager.accessRequested)
     }
 
     // MARK: - Helpers

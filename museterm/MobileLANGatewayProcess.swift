@@ -124,6 +124,7 @@ nonisolated final class MobileLANGatewayProcess {
         let mode: MobileLANAccessMode
         let controlStateDirectory: URL?
         let controlMCPHelper: URL?
+        let accessEpoch: UUID?
 
         init(
             executableURL: URL,
@@ -131,7 +132,8 @@ nonisolated final class MobileLANGatewayProcess {
             port: Int,
             mode: MobileLANAccessMode = .lan,
             controlStateDirectory: URL? = nil,
-            controlMCPHelper: URL? = nil
+            controlMCPHelper: URL? = nil,
+            accessEpoch: UUID? = nil
         ) {
             self.executableURL = executableURL
             self.bindAddress = bindAddress
@@ -139,6 +141,7 @@ nonisolated final class MobileLANGatewayProcess {
             self.mode = mode
             self.controlStateDirectory = controlStateDirectory
             self.controlMCPHelper = controlMCPHelper
+            self.accessEpoch = accessEpoch
         }
 
         var arguments: [String] {
@@ -147,7 +150,9 @@ nonisolated final class MobileLANGatewayProcess {
                 return [mode.rawValue, "--bind", MobileLANLaunchValidation.bindArgument(address: bindAddress, port: port)]
             case .internet:
                 guard let controlStateDirectory, let controlMCPHelper else { return [] }
-                return [mode.rawValue, "--state-dir", controlStateDirectory.path, "--mcp-helper", controlMCPHelper.path]
+                var args = [mode.rawValue, "--state-dir", controlStateDirectory.path, "--mcp-helper", controlMCPHelper.path]
+                if let accessEpoch { args += [MobileLANProtocol.accessEpochOption, accessEpoch.uuidString] }
+                return args
             }
         }
 

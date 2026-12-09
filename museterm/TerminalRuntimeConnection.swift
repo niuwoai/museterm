@@ -37,6 +37,7 @@ nonisolated enum TerminalRuntimeConnectionError: Error, LocalizedError {
         case "frame_too_large": return L10n.string("runtime.error.frame_too_large")
         case "control_changed": return L10n.string("runtime.error.control_changed")
         case "control_owned": return L10n.string("runtime.error.control_owned")
+        case "pty_backpressure": return L10n.string("runtime.error.pty_backpressure")
         default: return L10n.format("runtime.error.rejected", diagnosticCode)
         }
     }

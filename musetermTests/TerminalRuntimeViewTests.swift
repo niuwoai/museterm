@@ -2037,6 +2037,118 @@ final class TerminalRuntimeViewTests: XCTestCase {
         XCTAssertFalse(session.controller.visibleScreenText().contains("__STALE_BRIDGE_INPUT"))
     }
 
+    func testRuntimeBindAgentReleasesActiveAILeaseWithReason() async throws {
+        let (root, helper) = try await startService()
+        let defaultsName = "TerminalRuntimeBindAgentLease.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        preferences.toolBridgeWritesEnabled = true
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        workspace.preferences = preferences
+        let session = try XCTUnwrap(workspace.selectedTab)
+        attach(session, launch: .init(executable: "/bin/sh", arguments: ["-i"],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TERM": "xterm-256color"], directory: root.path), root: root, helper: helper)
+        try await waitUntil("runtime connected for bindAgent lease test") { session.controller.runtimeHandle?.connected == true }
+        MuseTermKeychain._useTestStorage(true)
+        defer { MuseTermKeychain._useTestStorage(false) }
+        try MuseTermKeychain.save("bind-lease-token", account: "bind-lease-fixture", serviceName: TerminalToolAccess.keychainServiceName)
+        let toolRoot = root.appendingPathComponent("bind-lease-bridge")
+        let bridge = TerminalToolBridge(rootDirectory: toolRoot)
+        bridge.attach(workspace: workspace)
+        defer { bridge.stop() }
+
+        func request(_ action: String, extra: [String: Any] = [:]) async throws -> [String: Any] {
+            let id = UUID().uuidString
+            var body: [String: Any] = [
+                "id": id, "action": action, "tab": session.id.uuidString,
+                "controlID": "owner-agent-test", "clientID": "bind-lease-fixture", "authToken": "bind-lease-token"
+            ]
+            for (k, v) in extra { body[k] = v }
+            try TerminalToolPrivateWriter.write(JSONSerialization.data(withJSONObject: body),
+                to: toolRoot.appendingPathComponent("requests/\(id).json"))
+            let result = toolRoot.appendingPathComponent("responses/\(id).json")
+            try await waitUntil("tool response \(action)") { FileManager.default.fileExists(atPath: result.path) }
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: result)) as? [String: Any])
+        }
+
+        let acquired = try await request("takeover_tab")
+        XCTAssertEqual(acquired["ok"] as? Bool, true)
+        XCTAssertEqual(acquired["aiControlled"] as? Bool, true)
+        XCTAssertNotNil(acquired["aiLeaseExpiresAt"] as? String)
+
+        let bound = try await request("bind_agent", extra: ["agentKind": "willdeep"])
+        XCTAssertEqual(bound["ok"] as? Bool, true)
+        try await waitUntil("agent attachment released lease") {
+            session.aiLease == nil && session.lastAILeaseReleaseReason == "agent_attached"
+        }
+
+        let blocked = try await request("send_text", extra: ["text": "echo should_not_enter_agent\r"])
+        XCTAssertEqual(blocked["ok"] as? Bool, false)
+        XCTAssertEqual(blocked["aiLastLeaseReleaseReason"] as? String, "agent_attached")
+        let errorText = try XCTUnwrap(blocked["error"] as? String)
+        XCTAssertTrue(errorText.contains(TerminalAIControlError.localizedReleaseReason("agent_attached")),
+            "Expected agent_attached release reason in error, got: \(errorText)")
+    }
+
+    func testRuntimeAIInputFailsImmediatelyOnPTYBackpressureWithoutReplaying() async throws {
+        let (root, helper) = try await startService()
+        let defaultsName = "TerminalRuntimeBackpressure.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        preferences.toolBridgeWritesEnabled = true
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        workspace.preferences = preferences
+        let session = try XCTUnwrap(workspace.selectedTab)
+        attach(session, launch: .init(
+            executable: "/bin/sh",
+            arguments: ["-c", "stty raw -echo; printf '__STALL_READY__\\n'; sleep 30"],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TERM": "xterm-256color"],
+            directory: root.path
+        ), root: root, helper: helper)
+        try await waitUntil("stalled PTY child ready") {
+            session.controller.runtimeHandle?.connected == true && session.controller.visibleScreenText().contains("__STALL_READY__")
+        }
+        MuseTermKeychain._useTestStorage(true)
+        defer { MuseTermKeychain._useTestStorage(false) }
+        try MuseTermKeychain.save("bp-token", account: "bp-fixture", serviceName: TerminalToolAccess.keychainServiceName)
+        let toolRoot = root.appendingPathComponent("bp-bridge")
+        let bridge = TerminalToolBridge(rootDirectory: toolRoot)
+        bridge.attach(workspace: workspace)
+        defer { bridge.stop() }
+
+        func request(_ action: String, text: String? = nil) async throws -> [String: Any] {
+            let id = UUID().uuidString
+            var body: [String: Any] = [
+                "id": id, "action": action, "tab": session.id.uuidString,
+                "controlID": "owner-bp", "clientID": "bp-fixture", "authToken": "bp-token"
+            ]
+            body["text"] = text
+            try TerminalToolPrivateWriter.write(JSONSerialization.data(withJSONObject: body),
+                to: toolRoot.appendingPathComponent("requests/\(id).json"))
+            let result = toolRoot.appendingPathComponent("responses/\(id).json")
+            try await waitUntil("tool response \(action)") { FileManager.default.fileExists(atPath: result.path) }
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: result)) as? [String: Any])
+        }
+
+        let acquired = try await request("takeover_tab")
+        XCTAssertEqual(acquired["ok"] as? Bool, true)
+
+        let payload = String(repeating: "A", count: 8192)
+        var backpressureReply: [String: Any]?
+        for _ in 0..<16 {
+            let reply = try await request("send_text", text: payload)
+            if reply["ok"] as? Bool == false {
+                backpressureReply = reply
+                break
+            }
+        }
+        let failed = try XCTUnwrap(backpressureReply, "Expected PTY backpressure failure when child stops reading stdin")
+        XCTAssertEqual(failed["error"] as? String, L10n.string("runtime.error.pty_backpressure"))
+        XCTAssertEqual(session.runtimeInfo?.pendingInputBytes ?? 0, 0)
+    }
+
     func testAgentToolBridgeAndNativeReportsShareBackendAuthority() async throws {
         let (root, helper) = try await startService()
         let defaultsName = "TerminalRuntimeAgentBridge.\(UUID())"

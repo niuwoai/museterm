@@ -171,7 +171,14 @@ final class TerminalRuntimeSessionHandle {
     func sendPrepared(_ data: Data, preparation: TerminalRuntimeInputPreparation, source: TerminalRuntimeInputSource,
                       owner: String?, expected: TerminalRuntimeSessionInfo? = nil,
                       completion: @escaping (Result<TerminalRuntimeResponse, Error>) -> Void) -> Bool {
-        guard connected, let info, info.running else { return false }
+        sendPreparedWithError(data, preparation: preparation, source: source, owner: owner, expected: expected, completion: completion) == nil
+    }
+
+    func sendPreparedWithError(_ data: Data, preparation: TerminalRuntimeInputPreparation, source: TerminalRuntimeInputSource,
+                               owner: String?, expected: TerminalRuntimeSessionInfo? = nil,
+                               completion: @escaping (Result<TerminalRuntimeResponse, Error>) -> Void) -> Error? {
+        guard connected else { return TerminalAIControlError.runtimeDisconnected }
+        guard let info, info.running else { return TerminalToolError.processUnavailable }
         // AI input pins the epoch from the preflight rather than from enqueue
         // time: the lease it writes under is acquired in the same turn, so the
         // snapshot held at enqueue is already stale once the preflight returns.
@@ -179,12 +186,13 @@ final class TerminalRuntimeSessionHandle {
         let pinned = expected ?? preparation.session
         guard pinned.generation == preparation.session.generation,
               info.generation == preparation.session.generation,
-              info.controlEpoch == pinned.controlEpoch else { return false }
+              info.controlEpoch == pinned.controlEpoch else { return TerminalAIControlError.epochChanged }
         let identity = source == .ai && owner == activeExecutionIdentity?.owner ? activeExecutionIdentity : nil
-        return io.input(data, expected: pinned, source: source, owner: owner, executionIdentity: identity,
+        let queued = io.input(data, expected: pinned, source: source, owner: owner, executionIdentity: identity,
             expectedEcho: preparation.echoEnabled, expectedForeground: preparation.foregroundPID) { result in
                 DispatchQueue.main.async { completion(result) }
             }
+        return queued ? nil : TerminalAIControlError.inputQueueFull
     }
 
     func control(_ action: TerminalRuntimeAction, owner: String?, executionIdentity: TerminalRuntimeExecutionIdentity? = nil,
@@ -699,7 +707,7 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
                 default: feature = nil
                 }
                 let info = try current(connection, expected: expected, requiring: feature)
-                if [.acquireControl, .renewControl, .releaseControl, .addExecutionContexts, .observeSSHConnection].contains(action),
+                if [.acquireControl, .renewControl, .releaseControl, .addExecutionContexts].contains(action),
                    info.controlEpoch != expected.controlEpoch {
                     throw TerminalRuntimeConnectionError.rejected("control_changed")
                 }

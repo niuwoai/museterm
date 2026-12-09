@@ -39,11 +39,19 @@ enum TerminalToolAccess {
 
     static func allowsAction(clientID: String?, action: String) -> Bool {
         let isMobile = normalizedClientID(clientID) == mobileControlClientID
-        if action == TerminalAgentToolService.mobileBindAction { return isMobile }
+        if action == TerminalAgentToolService.mobileBindAction || action == "create_mobile_tab" { return isMobile }
         guard isMobile else { return true }
         switch action {
-        case "get_agent_state": return true
-        default: return false
+        case "get_agent_state",
+             "takeover_tab",
+             "renew_tab_control",
+             "release_tab",
+             "input",
+             "send_text",
+             "send_key":
+            return true
+        default:
+            return false
         }
     }
 
