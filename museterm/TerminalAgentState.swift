@@ -35,10 +35,20 @@ nonisolated struct TerminalAgentReportedContext: Codable, Equatable {
     var title: String? = nil
 
     var isValid: Bool {
-        [taskID, gateID, title].allSatisfy { value in
+        let identifiersValid = [taskID, gateID].allSatisfy { value in
             value == nil || (!value!.isEmpty && value!.utf8.count <= 256
                 && value!.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || "-_:./ ".unicodeScalars.contains($0) })
         }
+        guard identifiersValid else { return false }
+        if let title {
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, title.utf8.count <= 256 else { return false }
+            let hasControlOrNewline = title.unicodeScalars.contains {
+                CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0)
+            }
+            guard !hasControlOrNewline else { return false }
+        }
+        return true
     }
 }
 
@@ -104,7 +114,17 @@ nonisolated struct TerminalAgentMonitor {
             throw TerminalAgentReportError.invalidState
         }
         current.activity = report.activity
-        current.context = report.context
+        if var nextContext = report.context {
+            let incomingTitle = nextContext.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if (incomingTitle == nil || incomingTitle!.isEmpty),
+               let existing = current.context,
+               existing.sessionID == nextContext.sessionID {
+                nextContext.title = existing.title
+            }
+            current.context = nextContext
+        } else if report.activity == .exited {
+            current.context = nil
+        }
         current.blockReason = report.blockReason
         if let result = report.result { current.lastResult = result }
         else if report.activity == .working { current.lastResult = nil }

@@ -251,5 +251,101 @@ final class TerminalAgentStateTests: XCTestCase {
         XCTAssertThrowsError(try session.reportAgent(report(grant, sequence: 2)))
     }
 
+    func testReportedContextAcceptsPunctuatedUnicodeTitlesAndPreservesTitleAcrossHeartbeats() throws {
+        let sessionID = UUID()
+        let richTitles = [
+            "修复 Cmd+W、钥匙串弹窗（1.273.0-rc4）",
+            "Debug #89: WillDeep title (TUI), fix?",
+            "feat(mobile): push live tabs [v1.273]"
+        ]
+        for title in richTitles {
+            let ctx = TerminalAgentReportedContext(sessionID: sessionID, taskID: "task-1", title: title)
+            XCTAssertTrue(ctx.isValid, "Expected valid title: \(title)")
+        }
+
+        // Control characters, newlines, and overly long titles remain rejected.
+        XCTAssertFalse(TerminalAgentReportedContext(sessionID: sessionID, title: "bad\ntitle").isValid)
+        XCTAssertFalse(TerminalAgentReportedContext(sessionID: sessionID, title: "bad\u{1B}[31mtitle").isValid)
+        XCTAssertFalse(TerminalAgentReportedContext(sessionID: sessionID, title: "   ").isValid)
+        XCTAssertFalse(TerminalAgentReportedContext(sessionID: sessionID, title: String(repeating: "a", count: 257)).isValid)
+        // Identifiers stay strict.
+        XCTAssertFalse(TerminalAgentReportedContext(sessionID: sessionID, taskID: "bad,id", title: "ok").isValid)
+
+        var monitor = TerminalAgentMonitor()
+        let grant = try monitor.bind(kind: .willdeep, now: now)
+        let firstTitle = "修复 #89：WillDeep 会话标题（协作增强）"
+        var initial = report(grant, sequence: 1, activity: .working)
+        initial.context = TerminalAgentReportedContext(sessionID: sessionID, taskID: "t-1", title: firstTitle)
+        try monitor.report(initial, now: now)
+        XCTAssertEqual(monitor.snapshot?.context?.title, firstTitle)
+
+        // Follow-up heartbeat with same sessionID but nil title preserves previous title.
+        var heartbeatSameSession = report(grant, sequence: 2, activity: .idle)
+        heartbeatSameSession.context = TerminalAgentReportedContext(sessionID: sessionID, taskID: "t-2", title: nil)
+        try monitor.report(heartbeatSameSession, now: now.addingTimeInterval(5))
+        XCTAssertEqual(monitor.snapshot?.context?.title, firstTitle)
+        XCTAssertEqual(monitor.snapshot?.context?.taskID, "t-2")
+
+        // Follow-up heartbeat with nil context preserves existing context while active.
+        let heartbeatNoContext = report(grant, sequence: 3, activity: .working)
+        try monitor.report(heartbeatNoContext, now: now.addingTimeInterval(10))
+        XCTAssertEqual(monitor.snapshot?.context?.title, firstTitle)
+
+        // Explicit new title replaces old title.
+        var renamed = report(grant, sequence: 4, activity: .idle)
+        renamed.context = TerminalAgentReportedContext(sessionID: sessionID, taskID: "t-2", title: "新标题：已完成")
+        try monitor.report(renamed, now: now.addingTimeInterval(15))
+        XCTAssertEqual(monitor.snapshot?.context?.title, "新标题：已完成")
+    }
+
+    func testWillDeepSessionTitleLookupReadsAndRefreshesFromLocalSessionFile() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("museterm-willdeep-titles-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let sessionID = UUID()
+        let fileURL = dir.appendingPathComponent("\(sessionID.uuidString.lowercased()).json")
+        let initialJSON = """
+        {
+          "version": 1,
+          "id": "\(sessionID.uuidString.lowercased())",
+          "title": "排查 WillDeep 标题，修复 #89",
+          "workspace": "/tmp/museterm",
+          "messages": [{"role":"system","content":"\(String(repeating: "x", count: 8000))"}]
+        }
+        """
+        try initialJSON.write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let session = TerminalSession(sequence: 1)
+        let grant = try session.bindAgent(kind: .willdeep, now: now)
+        var initial = report(grant, sequence: 1, activity: .working)
+        initial.context = TerminalAgentReportedContext(sessionID: sessionID, taskID: "t-1", title: nil)
+        try session.reportAgent(initial, now: now)
+
+        session.refreshWillDeepSessionTitleIfNeeded(sessionsDirectory: dir)
+        XCTAssertEqual(session.agentSessionTitle, "排查 WillDeep 标题，修复 #89")
+
+        // Updating the session file (different size/mtime) updates the resolved title.
+        let updatedJSON = """
+        {
+          "version": 1,
+          "id": "\(sessionID.uuidString.lowercased())",
+          "title": "已完成：Issue #89 & #90",
+          "workspace": "/tmp/museterm",
+          "messages": []
+        }
+        """
+        try updatedJSON.write(to: fileURL, atomically: true, encoding: .utf8)
+        session.refreshWillDeepSessionTitleIfNeeded(sessionsDirectory: dir)
+        XCTAssertEqual(session.agentSessionTitle, "已完成：Issue #89 & #90")
+
+        // Symlinked session files are rejected.
+        let symlinkID = UUID()
+        let symlinkURL = dir.appendingPathComponent("\(symlinkID.uuidString.lowercased()).json")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: fileURL)
+        XCTAssertNil(WillDeepSessionTitleLookup.title(for: symlinkID, sessionsDirectory: dir))
+    }
+
     private var approval: String { "Do you want to proceed?\n❯ 1. Yes\n2. No, and tell Claude what to do differently" }
 }

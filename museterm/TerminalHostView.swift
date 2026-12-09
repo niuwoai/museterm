@@ -102,12 +102,24 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     }
 
     func sampleAgentForeground(now: Date = Date(), force: Bool = false) {
-        guard session?.runtimeOwnsAgent != true else { return }
         guard case .localShell = session?.launchConfiguration else { return }
         let uptime = ProcessInfo.processInfo.systemUptime
         guard force || uptime - lastAgentSampleUptime >= 1 else { return }
         lastAgentSampleUptime = uptime
         guard didStart, terminalView.backendIsRunning else { return }
+        if session?.runtimeOwnsAgent == true {
+            if let activeAgent = session?.agentStatus, activeAgent.activity != .exited {
+                let screenTitle = TerminalAgentSessionTitleParser.extractFromScreenTop(
+                    TerminalAgentScreenReader.liveTop(terminalView),
+                    kind: activeAgent.kind
+                )
+                session?.setObservedAgentScreenTitle(screenTitle)
+                session?.refreshWillDeepSessionTitleIfNeeded()
+            } else {
+                session?.setObservedAgentScreenTitle(nil)
+            }
+            return
+        }
         let pid = runtimeHandle == nil ? tcgetpgrp(terminalView.backendChildFileDescriptor) : (runtimeForegroundPID ?? 0)
         if agentForegroundPID != pid {
             agentForegroundPID = pid

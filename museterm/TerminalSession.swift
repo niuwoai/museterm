@@ -394,6 +394,9 @@ final class TerminalSession: ObservableObject, Identifiable {
     private var observedAgentScreenTitle: String? {
         didSet { if observedAgentScreenTitle != oldValue { updateSidebarPresentation() } }
     }
+    private var resolvedWillDeepSessionTitle: String? {
+        didSet { if resolvedWillDeepSessionTitle != oldValue { updateSidebarPresentation() } }
+    }
     @Published private(set) var aiLease: TerminalAILease? {
         didSet { sidebarRow.update(\.isAIControlled, to: aiLease != nil) }
     }
@@ -403,6 +406,9 @@ final class TerminalSession: ObservableObject, Identifiable {
             if agentStatus != oldValue {
                 if agentStatus == nil || agentStatus?.activity == .exited {
                     observedAgentScreenTitle = nil
+                    resolvedWillDeepSessionTitle = nil
+                } else {
+                    refreshWillDeepSessionTitleIfNeeded()
                 }
                 updateSidebarPresentation()
                 invalidateLeaseIfAgentAttached(previous: oldValue, current: agentStatus)
@@ -1173,11 +1179,32 @@ final class TerminalSession: ObservableObject, Identifiable {
         return result
     }
 
+    func refreshWillDeepSessionTitleIfNeeded(sessionsDirectory: URL = WillDeepSessionTitleLookup.defaultSessionsDirectory) {
+        guard let status = agentStatus, status.kind == .willdeep, status.activity != .exited else {
+            if resolvedWillDeepSessionTitle != nil { resolvedWillDeepSessionTitle = nil }
+            return
+        }
+        let reported = status.context?.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !reported.isEmpty {
+            if resolvedWillDeepSessionTitle != nil { resolvedWillDeepSessionTitle = nil }
+            return
+        }
+        guard let sessionID = status.context?.sessionID else {
+            if resolvedWillDeepSessionTitle != nil { resolvedWillDeepSessionTitle = nil }
+            return
+        }
+        let lookedUp = WillDeepSessionTitleLookup.title(for: sessionID, sessionsDirectory: sessionsDirectory)
+        if resolvedWillDeepSessionTitle != lookedUp {
+            resolvedWillDeepSessionTitle = lookedUp
+        }
+    }
+
     var agentSessionTitle: String? {
         TerminalAgentSessionTitleParser.resolve(
             agentStatus: agentStatus,
             terminalTitle: title,
             observedScreenTitle: observedAgentScreenTitle,
+            externalSessionTitle: resolvedWillDeepSessionTitle,
             currentDirectoryLabel: directoryLabel
         )
     }

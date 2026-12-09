@@ -86,33 +86,113 @@ def ensure_dirs
   FileUtils.chmod(0o700, [ROOT, REQUESTS, RESPONSES])
 end
 
-ACCESS_TOKEN_CACHE = { value: nil, fetched_at: 0.0 }
-ACCESS_TOKEN_TTL_SECONDS = 3.0
+MOBILE_CONTROL_TOKEN_FILE = File.expand_path("\#(TerminalToolAccess.mobileControlTokenFileName)", File.dirname(__FILE__))
+ACCESS_TOKEN_MUTEX = Mutex.new
+ACCESS_TOKEN_CACHE = { value: nil, denied_until: 0.0 }
+ACCESS_TOKEN_DENIED_COOLDOWN_SECONDS = (ENV["MUSETERM_KEYCHAIN_COOLDOWN_SECONDS"] || "30").to_f
+ACCESS_TOKEN_MISSING_COOLDOWN_SECONDS = (ENV["MUSETERM_KEYCHAIN_MISSING_COOLDOWN_SECONDS"] || "5").to_f
+KEYCHAIN_LOCK_TIMEOUT_SECONDS = (ENV["MUSETERM_KEYCHAIN_LOCK_TIMEOUT_SECONDS"] || "2.5").to_f
+KEYCHAIN_ITEM_NOT_FOUND_EXIT = 44
 
-def clear_access_token_cache
-  ACCESS_TOKEN_CACHE[:value] = nil
-  ACCESS_TOKEN_CACHE[:fetched_at] = 0.0
+def clear_access_token_cache(reset_cooldown: false)
+  ACCESS_TOKEN_MUTEX.synchronize do
+    ACCESS_TOKEN_CACHE[:value] = nil
+    ACCESS_TOKEN_CACHE[:denied_until] = 0.0 if reset_cooldown
+  end
 end
 
-def access_token
-  now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-  if ACCESS_TOKEN_CACHE[:value] && (now - ACCESS_TOKEN_CACHE[:fetched_at]) < ACCESS_TOKEN_TTL_SECONDS
-    return ACCESS_TOKEN_CACHE[:value]
+def read_mobile_control_token
+  dir = File.dirname(MOBILE_CONTROL_TOKEN_FILE)
+  dir_info = File.lstat(dir)
+  return nil unless dir_info.directory? && !dir_info.symlink? && dir_info.uid == Process.uid && (dir_info.mode & 0o077).zero?
+  File.open(MOBILE_CONTROL_TOKEN_FILE, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+    info = file.stat
+    return nil unless info.file? && info.uid == Process.uid && (info.mode & 0o077).zero? && info.size > 0 && info.size <= 512
+    token = file.read(513).to_s.strip
+    return nil if token.empty? || token.bytesize > 256
+    token
   end
-  accounts = MOBILE_CONTROL_ONLY ? [CLIENT_ID] : [CLIENT_ID, "qterm-cli"]
-  accounts.each do |account|
-    output, _error, status = Open3.capture3(
-      "security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"
-    )
-    if status.success? && !output.strip.empty?
-      token = output.strip
-      ACCESS_TOKEN_CACHE[:value] = token
-      ACCESS_TOKEN_CACHE[:fetched_at] = now
-      return token
-    end
-  end
-  clear_access_token_cache
+rescue Errno::ENOENT, SystemCallError
   nil
+end
+
+def with_keychain_lookup_lock
+  lock_file = nil
+  begin
+    ensure_dirs
+    lock_path = File.join(ROOT, ".keychain-lookup.lock")
+    lock_file = File.open(lock_path, File::RDWR | File::CREAT | File::NOFOLLOW, 0o600)
+    info = lock_file.stat
+    unless info.file? && info.uid == Process.uid && (info.mode & 0o077).zero?
+      return :busy
+    end
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + [KEYCHAIN_LOCK_TIMEOUT_SECONDS, 0.0].max
+    locked = false
+    loop do
+      if lock_file.flock(File::LOCK_EX | File::LOCK_NB)
+        locked = true
+        break
+      end
+      break if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+      sleep 0.05
+    end
+    return :busy unless locked
+  rescue SystemCallError
+    return :busy
+  end
+  yield
+ensure
+  if lock_file
+    lock_file.flock(File::LOCK_UN) rescue nil
+    lock_file.close rescue nil
+  end
+end
+
+def access_token(force_refresh: false)
+  # Mobile control uses an ephemeral 0600 runtime token written by MuseTerm and
+  # never invokes `/usr/bin/security` or touches the macOS Login Keychain.
+  return read_mobile_control_token if MOBILE_CONTROL_ONLY
+
+  ACCESS_TOKEN_MUTEX.synchronize do
+    now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    return ACCESS_TOKEN_CACHE[:value] if !force_refresh && ACCESS_TOKEN_CACHE[:value]
+    return nil if !force_refresh && now < ACCESS_TOKEN_CACHE[:denied_until]
+
+    result = with_keychain_lookup_lock do
+      found_token = nil
+      saw_access_error = false
+      [CLIENT_ID, "qterm-cli"].each do |account|
+        output, _error, status = Open3.capture3(
+          "security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"
+        )
+        if status.success? && !output.strip.empty?
+          found_token = output.strip
+          break
+        end
+        if status.exitstatus != KEYCHAIN_ITEM_NOT_FOUND_EXIT
+          # User denied or Keychain is locked; stop immediately rather than
+          # triggering another password prompt for the legacy account.
+          saw_access_error = true
+          break
+        end
+      end
+      { token: found_token, saw_access_error: saw_access_error }
+    end
+
+    after = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    return nil if result == :busy
+
+    if result[:token]
+      ACCESS_TOKEN_CACHE[:value] = result[:token]
+      ACCESS_TOKEN_CACHE[:denied_until] = 0.0
+      return result[:token]
+    end
+
+    ACCESS_TOKEN_CACHE[:value] = nil
+    cooldown = result[:saw_access_error] ? ACCESS_TOKEN_DENIED_COOLDOWN_SECONDS : ACCESS_TOKEN_MISSING_COOLDOWN_SECONDS
+    ACCESS_TOKEN_CACHE[:denied_until] = after + [cooldown, 0.0].max
+    nil
+  end
 end
 
 def environment_mcp_token
@@ -252,14 +332,29 @@ def session_tunnels_payload(state)
 end
 
 EXPIRING_TOOL_ACTIONS = %w[input send_text send_key send_mouse takeover_tab renew_tab_control release_tab].freeze
+NO_AUTH_TOOL_ACTIONS = %w[report_agent_state wait_session list_attention get_agent_state read_session_events].freeze
 
-def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, submit: nil, idempotency_key: nil, column: nil, row: nil, button: nil, directory: nil, profile: nil, shortcut: nil, steps: nil, replace: nil, requires_user_authentication: nil, allows_automation_playback: nil, tunnel_name: nil, target_host: nil, target_port: nil, local_port: nil, timeout_seconds: 3.0, agent_kind: nil, agent_report: nil, event_cursor: nil, event_limit: nil, wait_spec: nil, attention_id: nil, attention_version: nil, project_request: nil, preview_request: nil, secret_name: nil, profile_id: nil, operation_arguments: nil, secret_bindings: nil, capture_request: nil)
+def access_denied_response?(response)
+  return false unless response.is_a?(Hash) && response["ok"] == false
+  err = response["error"].to_s
+  err == "secret_access_denied" ||
+    err == "invalid_capability" ||
+    err.downcase.include?("not paired") ||
+    err.include?("尚未配对")
+end
+
+def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, submit: nil, idempotency_key: nil, column: nil, row: nil, button: nil, directory: nil, profile: nil, shortcut: nil, steps: nil, replace: nil, requires_user_authentication: nil, allows_automation_playback: nil, tunnel_name: nil, target_host: nil, target_port: nil, local_port: nil, timeout_seconds: 3.0, agent_kind: nil, agent_report: nil, event_cursor: nil, event_limit: nil, wait_spec: nil, attention_id: nil, attention_version: nil, project_request: nil, preview_request: nil, secret_name: nil, profile_id: nil, operation_arguments: nil, secret_bindings: nil, capture_request: nil, allow_auth_refresh: true)
   received = false
   timeout_seconds = timeout_seconds.to_f
   raise "timeout must be positive." if timeout_seconds <= 0
 
   ensure_dirs
   id = SecureRandom.uuid
+  env_token = environment_mcp_token
+  no_auth_action = NO_AUTH_TOOL_ACTIONS.include?(action) ||
+    (action == "project_layout" && project_request && project_request["operation"] == "list")
+  used_keychain_token = (!MOBILE_CONTROL_ONLY && env_token.nil? && !no_auth_action)
+  resolved_auth_token = env_token || (no_auth_action ? nil : access_token)
   request = {
     "id" => id,
     "action" => action,
@@ -283,9 +378,9 @@ def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, submit: nil
     "targetHost" => target_host,
     "targetPort" => target_port,
     "localPort" => local_port,
-    "clientID" => (environment_mcp_token ? nil : CLIENT_ID),
+    "clientID" => (env_token ? nil : CLIENT_ID),
     "controlID" => CONTROL_ID,
-    "authToken" => (environment_mcp_token || (["report_agent_state", "wait_session", "list_attention"].include?(action) || (action == "project_layout" && project_request && project_request["operation"] == "list") ? nil : access_token)),
+    "authToken" => resolved_auth_token,
     "projectRequest" => project_request,
     "previewRequest" => preview_request,
     "secretName" => secret_name,
@@ -304,13 +399,13 @@ def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, submit: nil
   response_path = File.join(RESPONSES, "#{id}.json")
   last_runtime_check = 0
 
-  Timeout.timeout(timeout_seconds) do
+  response = Timeout.timeout(timeout_seconds) do
     loop do
       if File.file?(response_path)
-        response = redact_tool_payload(JSON.parse(File.read(response_path)))
+        parsed = redact_tool_payload(JSON.parse(File.read(response_path)))
         FileUtils.rm_f(response_path)
         received = true
-        return response
+        break parsed
       end
       if action == "wait_session" && Process.clock_gettime(Process::CLOCK_MONOTONIC) - last_runtime_check >= 0.25
         last_runtime_check = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -319,12 +414,33 @@ def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, submit: nil
           received = true
           FileUtils.rm_f(request_path)
           FileUtils.rm_f(response_path)
-          return runtime_result
+          break runtime_result
         end
       end
       sleep 0.05
     end
   end
+  if allow_auth_refresh && used_keychain_token && resolved_auth_token && access_denied_response?(response)
+    refreshed_token = access_token(force_refresh: true)
+    if refreshed_token && refreshed_token != resolved_auth_token
+      return send_request(
+        action: action, tab: tab, text: text, key: key, bytes: bytes,
+        submit: submit, idempotency_key: idempotency_key, column: column, row: row, button: button,
+        directory: directory, profile: profile, shortcut: shortcut, steps: steps, replace: replace,
+        requires_user_authentication: requires_user_authentication,
+        allows_automation_playback: allows_automation_playback,
+        tunnel_name: tunnel_name, target_host: target_host, target_port: target_port, local_port: local_port,
+        timeout_seconds: timeout_seconds, agent_kind: agent_kind, agent_report: agent_report,
+        event_cursor: event_cursor, event_limit: event_limit, wait_spec: wait_spec,
+        attention_id: attention_id, attention_version: attention_version,
+        project_request: project_request, preview_request: preview_request,
+        secret_name: secret_name, profile_id: profile_id,
+        operation_arguments: operation_arguments, secret_bindings: secret_bindings,
+        capture_request: capture_request, allow_auth_refresh: false
+      )
+    end
+  end
+  response
 rescue Timeout::Error
   raise "MuseTerm did not answer the tool request in time."
 ensure

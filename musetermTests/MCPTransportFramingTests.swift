@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import museterm
 
@@ -152,12 +153,15 @@ final class MCPTransportFramingTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         let root = fixture.root.appendingPathComponent("Library/Application Support/MuseTerm")
         let control = try MuseTermCLIInstaller.prepareMobileControl(at: root)
+        let mobileToken = try TerminalToolAccess.pairMobileControl(at: root)
+        defer { TerminalToolAccess.revoke(clientID: TerminalToolAccess.mobileControlClientID) }
         let attributes = try FileManager.default.attributesOfItem(atPath: control.helper.path)
         XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o700)
         let testBin = fixture.root.appendingPathComponent("test-bin", isDirectory: true)
         try FileManager.default.createDirectory(at: testBin, withIntermediateDirectories: true)
+        let securityCalledMarker = fixture.root.appendingPathComponent("security-called.log")
         let fakeSecurity = testBin.appendingPathComponent("security")
-        try "#!/bin/sh\nprintf '%s\\n' fixture-authorization\n".write(to: fakeSecurity, atomically: true, encoding: .utf8)
+        try "#!/bin/sh\necho called >> '\(securityCalledMarker.path)'\nexit 128\n".write(to: fakeSecurity, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeSecurity.path)
 
         func call(_ id: Int, _ name: String, _ arguments: [String: Any]) -> [String: Any] {
@@ -191,6 +195,7 @@ final class MCPTransportFramingTests: XCTestCase {
         let raw = try runMCPRaw(scriptURL: control.helper, home: fixture.root, input: input, controlOnly: true) { request in
             let action = try XCTUnwrap(request["action"] as? String)
             if action == "refresh_state" {
+                XCTAssertEqual(request["authToken"] as? String, mobileToken)
                 return ["ok": true, "action": action]
             }
             let tab = try XCTUnwrap(request["tab"] as? String)
@@ -281,6 +286,8 @@ final class MCPTransportFramingTests: XCTestCase {
         XCTAssertEqual(sent["ok"] as? Bool, true)
         let released = try mobileToolPayload(replies[14])
         XCTAssertEqual(released["aiControlled"] as? Bool, false)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: securityCalledMarker.path),
+                       "Mobile control helper must never invoke /usr/bin/security")
     }
 
     func testMobileReadToolsMatchUppercaseStateTabIDWithLowercaseUUIDAndOmitUnsupportedMetadata() throws {
@@ -302,10 +309,13 @@ final class MCPTransportFramingTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         let root = fixture.root.appendingPathComponent("Library/Application Support/MuseTerm")
         let control = try MuseTermCLIInstaller.prepareMobileControl(at: root)
+        let mobileToken = try TerminalToolAccess.pairMobileControl(at: root)
+        defer { TerminalToolAccess.revoke(clientID: TerminalToolAccess.mobileControlClientID) }
         let testBin = fixture.root.appendingPathComponent("test-bin", isDirectory: true)
         try FileManager.default.createDirectory(at: testBin, withIntermediateDirectories: true)
+        let securityCalledMarker = fixture.root.appendingPathComponent("security-called-read.log")
         let fakeSecurity = testBin.appendingPathComponent("security")
-        try "#!/bin/sh\nprintf '%s\\n' fixture-authorization\n".write(to: fakeSecurity, atomically: true, encoding: .utf8)
+        try "#!/bin/sh\necho called >> '\(securityCalledMarker.path)'\nexit 128\n".write(to: fakeSecurity, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeSecurity.path)
 
         func call(_ id: Int, _ name: String, _ arguments: [String: Any]) -> [String: Any] {
@@ -325,6 +335,7 @@ final class MCPTransportFramingTests: XCTestCase {
         let raw = try runMCPRaw(scriptURL: control.helper, home: fixture.root, input: input, controlOnly: true) { request in
             let action = try XCTUnwrap(request["action"] as? String)
             if action == "refresh_state" {
+                XCTAssertEqual(request["authToken"] as? String, mobileToken)
                 return ["ok": true, "action": action]
             }
             XCTFail("Unexpected request action: \(action)")
@@ -358,6 +369,191 @@ final class MCPTransportFramingTests: XCTestCase {
         let waitPayload = try mobileToolPayload(replies[5])
         XCTAssertEqual(waitPayload["tabID"] as? String, uppercaseTabID)
         XCTAssertEqual(waitPayload["screen"] as? String, "hello from museterm screen\n$ ")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: securityCalledMarker.path),
+                       "Mobile read tools must never invoke /usr/bin/security")
+    }
+
+    func testMobileControlHelperRejectsMissingSymlinkOrInsecureTokenFileWithoutCallingSecurity() throws {
+        let fixture = try makeFixture()
+        defer {
+            TerminalToolAccess.revoke(clientID: TerminalToolAccess.mobileControlClientID)
+            try? FileManager.default.removeItem(at: fixture.root)
+        }
+        let root = fixture.root.appendingPathComponent("Library/Application Support/MuseTerm")
+        let control = try MuseTermCLIInstaller.prepareMobileControl(at: root)
+        let tokenURL = TerminalToolAccess.mobileControlTokenURL(at: root)
+        let testBin = fixture.root.appendingPathComponent("test-bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: testBin, withIntermediateDirectories: true)
+        let securityLog = fixture.root.appendingPathComponent("mobile-security.log")
+        let fakeSecurity = testBin.appendingPathComponent("security")
+        try "#!/bin/sh\necho called >> '\(securityLog.path)'\nprintf 'should-never-be-used\\n'\n".write(to: fakeSecurity, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeSecurity.path)
+
+        let listTabsInput = newlineFramed(initializeMessage) + newlineFramed([
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": ["name": "list_tabs", "arguments": [:] as [String: Any]]
+        ])
+
+        // 1. Missing token file -> rejected immediately.
+        let missingReplies = try newlineFramedResponses(
+            try runMCPRaw(scriptURL: control.helper, home: fixture.root, input: listTabsInput, controlOnly: true)
+        )
+        XCTAssertEqual((missingReplies[1]["error"] as? [String: Any])?["message"] as? String,
+                       "MuseTerm mobile control is disabled on this Mac.")
+
+        // 2. Group/world readable token file (0644) -> rejected.
+        try "insecure-token-value".write(to: tokenURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: tokenURL.path)
+        let looseReplies = try newlineFramedResponses(
+            try runMCPRaw(scriptURL: control.helper, home: fixture.root, input: listTabsInput, controlOnly: true)
+        )
+        XCTAssertEqual((looseReplies[1]["error"] as? [String: Any])?["message"] as? String,
+                       "MuseTerm mobile control is disabled on this Mac.")
+
+        // 3. Symlink token file -> rejected.
+        try FileManager.default.removeItem(at: tokenURL)
+        let decoy = fixture.root.appendingPathComponent("decoy-token")
+        try "symlinked-token".write(to: decoy, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: decoy.path)
+        try FileManager.default.createSymbolicLink(at: tokenURL, withDestinationURL: decoy)
+        let symlinkReplies = try newlineFramedResponses(
+            try runMCPRaw(scriptURL: control.helper, home: fixture.root, input: listTabsInput, controlOnly: true)
+        )
+        XCTAssertEqual((symlinkReplies[1]["error"] as? [String: Any])?["message"] as? String,
+                       "MuseTerm mobile control is disabled on this Mac.")
+
+        // 4. Never invoked /usr/bin/security in any case.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: securityLog.path))
+    }
+
+    func testCLIMCPAccessTokenCachesAcrossCallsRefreshesOnRotationAndBacksOffOnDenial() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let testBin = fixture.root.appendingPathComponent("test-bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: testBin, withIntermediateDirectories: true)
+        let logURL = fixture.root.appendingPathComponent("cli-security.log")
+        let tokenSourceURL = fixture.root.appendingPathComponent("cli-security-token.txt")
+        let modeURL = fixture.root.appendingPathComponent("cli-security-mode.txt")
+        try "token-v1".write(to: tokenSourceURL, atomically: true, encoding: .utf8)
+        try "ok".write(to: modeURL, atomically: true, encoding: .utf8)
+
+        let fakeSecurity = testBin.appendingPathComponent("security")
+        let securityScript = """
+        #!/bin/sh
+        echo "$@" >> '\(logURL.path)'
+        mode=$(cat '\(modeURL.path)')
+        if [ "$mode" = "deny" ]; then
+          exit 128
+        fi
+        cat '\(tokenSourceURL.path)'
+        echo ""
+        """
+        try securityScript.write(to: fakeSecurity, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeSecurity.path)
+
+        func runCLI(_ input: Data, extraEnv: [String: String] = [:], answer: (([String: Any]) throws -> [String: Any])) throws -> [[String: Any]] {
+            let process = Process()
+            let stdin = Pipe()
+            let stdout = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/ruby")
+            process.arguments = [fixture.scriptURL.path, "mcp"]
+            var env = [
+                "HOME": fixture.root.path,
+                "PATH": testBin.path + ":/usr/bin:/bin:/usr/sbin:/sbin"
+            ]
+            env.merge(extraEnv) { _, new in new }
+            process.environment = env
+            process.standardInput = stdin
+            process.standardOutput = stdout
+            try process.run()
+            stdin.fileHandleForWriting.write(input)
+            try stdin.fileHandleForWriting.close()
+            defer { if process.isRunning { process.terminate() } }
+
+            let tools = fixture.root.appendingPathComponent("Library/Application Support/MuseTerm/Tools")
+            let requests = tools.appendingPathComponent("requests")
+            let responses = tools.appendingPathComponent("responses")
+            let deadline = Date().addingTimeInterval(10)
+            while process.isRunning && Date() < deadline {
+                let files = (try? FileManager.default.contentsOfDirectory(at: requests, includingPropertiesForKeys: nil)) ?? []
+                for file in files where file.pathExtension == "json" {
+                    let request = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+                    let response = try answer(request)
+                    try FileManager.default.removeItem(at: file)
+                    try JSONSerialization.data(withJSONObject: response).write(to: responses.appendingPathComponent(file.lastPathComponent), options: .atomic)
+                }
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            let data = stdout.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return try newlineFramedResponses(String(decoding: data, as: UTF8.self))
+        }
+
+        let tabID = UUID().uuidString
+        func call(_ id: Int, _ name: String, _ args: [String: Any]) -> Data {
+            newlineFramed(["jsonrpc": "2.0", "id": id, "method": "tools/call", "params": ["name": name, "arguments": args]])
+        }
+
+        // Part A + B: 3 calls in one MCP session: first 2 reuse cached token-v1 (1 security call),
+        // third receives access_denied after token rotation -> refreshes once to token-v2 and succeeds.
+        var seenTokens: [String] = []
+        let inputAB = newlineFramed(initializeMessage)
+            + call(2, "takeover_tab", ["tab": tabID])
+            + call(3, "send_text", ["tab": tabID, "text": "echo 1"])
+            + call(4, "send_text", ["tab": tabID, "text": "echo 2"])
+        let repliesAB = try runCLI(inputAB) { request in
+            let action = try XCTUnwrap(request["action"] as? String)
+            let token = request["authToken"] as? String ?? ""
+            if action == "release_tab" {
+                return ["ok": true, "action": action, "tabID": tabID]
+            }
+            seenTokens.append(token)
+            if request["text"] as? String == "echo 2" && token == "token-v1" {
+                try "token-v2".write(to: tokenSourceURL, atomically: true, encoding: .utf8)
+                return ["ok": false, "action": action, "error": "Tool write access is disabled or this client is not paired."]
+            }
+            return ["ok": true, "action": action, "tabID": tabID, "message": "ok"]
+        }
+        XCTAssertEqual(repliesAB.count, 4)
+        XCTAssertNil(repliesAB[3]["error"])
+        XCTAssertEqual(seenTokens, ["token-v1", "token-v1", "token-v1", "token-v2"])
+        let logAB = try String(contentsOf: logURL, encoding: .utf8)
+            .split(separator: "\n")
+        XCTAssertEqual(logAB.count, 2, "Expected 1 initial Keychain read + 1 refresh after rotation, got \(logAB.count)")
+
+        // Part C: User clicks Deny (exit 128) -> must NOT fall back to qterm-cli and must back off.
+        try? FileManager.default.removeItem(at: logURL)
+        try "deny".write(to: modeURL, atomically: true, encoding: .utf8)
+        let inputC = newlineFramed(initializeMessage)
+            + call(2, "takeover_tab", ["tab": tabID])
+            + call(3, "takeover_tab", ["tab": tabID])
+        _ = try runCLI(inputC, extraEnv: ["MUSETERM_KEYCHAIN_COOLDOWN_SECONDS": "30"]) { request in
+            ["ok": false, "action": request["action"] as? String ?? "", "error": "denied"]
+        }
+        let logC = try String(contentsOf: logURL, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(logC.count, 1, "Denied prompt must stop immediately (no qterm-cli fallback, no repeat prompts during cooldown)")
+        XCTAssertFalse(logC[0].contains("qterm-cli"))
+
+        // Part D: Cross-process lock held -> second process must NOT spawn a concurrent security dialog.
+        try? FileManager.default.removeItem(at: logURL)
+        try "ok".write(to: modeURL, atomically: true, encoding: .utf8)
+        let lockPath = fixture.root.appendingPathComponent("Library/Application Support/MuseTerm/Tools/.keychain-lookup.lock")
+        let fd = open(lockPath.path, O_RDWR | O_CREAT, S_IRUSR | S_IWUSR)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer {
+            if fd >= 0 {
+                flock(fd, LOCK_UN)
+                close(fd)
+            }
+        }
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        let inputD = newlineFramed(initializeMessage) + call(2, "takeover_tab", ["tab": tabID])
+        _ = try runCLI(inputD, extraEnv: ["MUSETERM_KEYCHAIN_LOCK_TIMEOUT_SECONDS": "0.15"]) { request in
+            XCTAssertNil(request["authToken"])
+            return ["ok": false, "action": request["action"] as? String ?? "", "error": "denied"]
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: logURL.path),
+                       "Contended Keychain lookup lock must prevent stacking a duplicate security prompt")
     }
 
     func testMCPTimeoutRemovesPendingWriteRequestFileSoItCannotReplay() throws {

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 extension TerminalAgentSnapshot {
@@ -91,6 +92,7 @@ nonisolated enum TerminalAgentSessionTitleParser {
         agentStatus: TerminalAgentSnapshot?,
         terminalTitle: String,
         observedScreenTitle: String?,
+        externalSessionTitle: String? = nil,
         currentDirectoryLabel: String?
     ) -> String? {
         let activeAgent: TerminalAgentSnapshot? = {
@@ -101,6 +103,14 @@ nonisolated enum TerminalAgentSessionTitleParser {
         if let reported = normalize(activeAgent?.context?.title),
            !isGenericBrandTitle(reported) {
             return reported
+        }
+
+        if activeAgent != nil,
+           let external = normalize(externalSessionTitle),
+           !isGenericBrandTitle(external),
+           !looksLikeShellOrPathTitle(external),
+           !matchesDirectory(external, directoryLabel: currentDirectoryLabel) {
+            return external
         }
 
         if let oscTitle = extractFromTerminalTitle(
@@ -277,5 +287,173 @@ nonisolated enum TerminalAgentSessionTitleParser {
     private static func matchesDirectory(_ title: String, directoryLabel: String?) -> Bool {
         guard let directoryLabel, !directoryLabel.isEmpty, directoryLabel != "~" else { return false }
         return title == directoryLabel
+    }
+}
+
+/// Reads the top-level `"title"` field from a local WillDeep session file
+/// (`~/.willdeep/sessions/<uuid>.json`) using a bounded prefix read and
+/// `(sessionID, mtime)` cache so summarized titles appear in MuseTerm's sidebar
+/// even before WillDeep sends its next RPC heartbeat.
+nonisolated enum WillDeepSessionTitleLookup {
+    private struct CacheEntry {
+        let modifiedTime: timespec
+        let size: off_t
+        let title: String?
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var cache: [String: CacheEntry] = [:]
+    private static let maxPrefixBytes = 4_096
+
+    static var defaultSessionsDirectory: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".willdeep/sessions", isDirectory: true)
+    }
+
+    static func title(for sessionID: UUID, sessionsDirectory: URL = defaultSessionsDirectory) -> String? {
+        let filename = "\(sessionID.uuidString.lowercased()).json"
+        let fileURL = sessionsDirectory.appendingPathComponent(filename)
+        var info = Darwin.stat()
+        guard lstat(fileURL.path, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_uid == getuid() else {
+            return nil
+        }
+
+        let cacheKey = fileURL.path
+        let cached: CacheEntry? = lock.withLock { cache[cacheKey] }
+        if let cached,
+           cached.modifiedTime.tv_sec == info.st_mtimespec.tv_sec,
+           cached.modifiedTime.tv_nsec == info.st_mtimespec.tv_nsec,
+           cached.size == info.st_size {
+            return cached.title
+        }
+
+        let fd = Darwin.open(fileURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+
+        var fstatInfo = Darwin.stat()
+        guard fstat(fd, &fstatInfo) == 0,
+              (fstatInfo.st_mode & S_IFMT) == S_IFREG,
+              fstatInfo.st_uid == getuid() else {
+            return nil
+        }
+
+        var buffer = [UInt8](repeating: 0, count: maxPrefixBytes)
+        let bytesRead = Darwin.read(fd, &buffer, maxPrefixBytes)
+        guard bytesRead > 0 else { return nil }
+        let prefix = String(decoding: buffer.prefix(bytesRead), as: UTF8.self)
+        let parsed = extractTopLevelTitle(fromJSONPrefix: prefix)
+
+        lock.withLock {
+            if cache.count > 128 { cache.removeAll(keepingCapacity: true) }
+            cache[cacheKey] = CacheEntry(modifiedTime: fstatInfo.st_mtimespec, size: fstatInfo.st_size, title: parsed)
+        }
+        return parsed
+    }
+
+    /// Extracts the top-level `"title"` string literal from the opening prefix
+    /// of a session JSON object without decoding large message arrays.
+    static func extractTopLevelTitle(fromJSONPrefix prefix: String) -> String? {
+        let bytes = Array(prefix.utf8)
+        let count = bytes.count
+        var index = 0
+
+        func skipWhitespace() {
+            while index < count && (bytes[index] == 0x20 || bytes[index] == 0x09 || bytes[index] == 0x0A || bytes[index] == 0x0D) {
+                index += 1
+            }
+        }
+
+        func readJSONStringRange() -> Range<Int>? {
+            guard index < count, bytes[index] == 0x22 else { return nil } // '"'
+            let start = index
+            index += 1
+            var escaped = false
+            while index < count {
+                let b = bytes[index]
+                index += 1
+                if escaped {
+                    escaped = false
+                } else if b == 0x5C { // '\\'
+                    escaped = true
+                } else if b == 0x22 { // '"'
+                    return start..<index
+                }
+            }
+            return nil
+        }
+
+        func decodeJSONString(_ range: Range<Int>) -> String? {
+            var wrapped = Data([0x5B]) // '['
+            wrapped.append(contentsOf: bytes[range])
+            wrapped.append(0x5D) // ']'
+            guard let array = try? JSONSerialization.jsonObject(with: wrapped) as? [String] else { return nil }
+            return array.first
+        }
+
+        func skipValue() -> Bool {
+            skipWhitespace()
+            guard index < count else { return false }
+            switch bytes[index] {
+            case 0x22: // string
+                return readJSONStringRange() != nil
+            case 0x7B, 0x5B: // '{' or '['
+                var depth = 0
+                while index < count {
+                    let b = bytes[index]
+                    if b == 0x22 {
+                        guard readJSONStringRange() != nil else { return false }
+                        continue
+                    }
+                    if b == 0x7B || b == 0x5B { depth += 1 }
+                    else if b == 0x7D || b == 0x5D {
+                        depth -= 1
+                        if depth == 0 {
+                            index += 1
+                            return true
+                        }
+                    }
+                    index += 1
+                }
+                return false
+            default:
+                while index < count && bytes[index] != 0x2C && bytes[index] != 0x7D && bytes[index] != 0x5D {
+                    index += 1
+                }
+                return true
+            }
+        }
+
+        skipWhitespace()
+        guard index < count, bytes[index] == 0x7B else { return nil } // '{'
+        index += 1
+
+        while index < count {
+            skipWhitespace()
+            if index < count && bytes[index] == 0x7D { return nil }
+            guard let keyRange = readJSONStringRange(),
+                  let key = decodeJSONString(keyRange) else { return nil }
+            skipWhitespace()
+            guard index < count, bytes[index] == 0x3A else { return nil } // ':'
+            index += 1
+            skipWhitespace()
+            if key == "title" {
+                guard let valueRange = readJSONStringRange(),
+                      let raw = decodeJSONString(valueRange) else { return nil }
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed
+            }
+            if key == "messages" { return nil }
+            guard skipValue() else { return nil }
+            skipWhitespace()
+            if index < count, bytes[index] == 0x2C { // ','
+                index += 1
+            } else {
+                return nil
+            }
+        }
+        return nil
     }
 }

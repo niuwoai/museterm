@@ -963,6 +963,7 @@ final class TerminalToolBridge {
     func start() {
         do {
             try location.prepare()
+            writeRuntimeMetadataIfNeeded(force: true, synchronous: true)
             writeStateIfNeeded(force: true)
         } catch {
             NSLog("MuseTerm tool bridge failed to prepare directories: \(error.localizedDescription)")
@@ -1029,21 +1030,30 @@ final class TerminalToolBridge {
         source.resume()
     }
 
+    private func writeRuntimeMetadataIfNeeded(force: Bool = false, synchronous: Bool = false) {
+        guard let registry = workspace?.sessionRegistry,
+              force || Date().timeIntervalSince(lastRuntimeWrite) >= 1 else { return }
+        lastRuntimeWrite = Date()
+        let metadata = TerminalToolRuntime(appEpoch: registry.events.appEpoch,
+            pid: ProcessInfo.processInfo.processIdentifier, version: AppVersion.value, cursor: registry.events.cursor,
+            backend: backendEventSource(registry))
+        do {
+            let data = try encoder.encode(metadata)
+            let url = location.runtimeFile
+            let persist = {
+                do { try TerminalToolPrivateWriter.write(data, to: url) }
+                catch { NSLog("MuseTerm could not write runtime metadata") }
+            }
+            if synchronous {
+                stateWriteQueue.sync(execute: persist)
+            } else {
+                stateWriteQueue.async(execute: persist)
+            }
+        } catch { NSLog("MuseTerm could not encode runtime metadata") }
+    }
+
     private func tick() {
-        if let registry = workspace?.sessionRegistry, Date().timeIntervalSince(lastRuntimeWrite) >= 1 {
-            lastRuntimeWrite = Date()
-            let metadata = TerminalToolRuntime(appEpoch: registry.events.appEpoch,
-                pid: ProcessInfo.processInfo.processIdentifier, version: AppVersion.value, cursor: registry.events.cursor,
-                backend: backendEventSource(registry))
-            do {
-                let data = try encoder.encode(metadata)
-                let url = location.runtimeFile
-                stateWriteQueue.async {
-                    do { try TerminalToolPrivateWriter.write(data, to: url) }
-                    catch { NSLog("MuseTerm could not write runtime metadata") }
-                }
-            } catch { NSLog("MuseTerm could not encode runtime metadata") }
-        }
+        writeRuntimeMetadataIfNeeded()
         if Date().timeIntervalSince(lastResponsePrune) >= 30 {
             lastResponsePrune = Date()
             do { try TerminalToolResponseRetention.prune(directory: location.responseDirectory) }
