@@ -86,14 +86,32 @@ def ensure_dirs
   FileUtils.chmod(0o700, [ROOT, REQUESTS, RESPONSES])
 end
 
+ACCESS_TOKEN_CACHE = { value: nil, fetched_at: 0.0 }
+ACCESS_TOKEN_TTL_SECONDS = 3.0
+
+def clear_access_token_cache
+  ACCESS_TOKEN_CACHE[:value] = nil
+  ACCESS_TOKEN_CACHE[:fetched_at] = 0.0
+end
+
 def access_token
+  now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  if ACCESS_TOKEN_CACHE[:value] && (now - ACCESS_TOKEN_CACHE[:fetched_at]) < ACCESS_TOKEN_TTL_SECONDS
+    return ACCESS_TOKEN_CACHE[:value]
+  end
   accounts = MOBILE_CONTROL_ONLY ? [CLIENT_ID] : [CLIENT_ID, "qterm-cli"]
   accounts.each do |account|
     output, _error, status = Open3.capture3(
       "security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"
     )
-    return output.strip if status.success? && !output.strip.empty?
+    if status.success? && !output.strip.empty?
+      token = output.strip
+      ACCESS_TOKEN_CACHE[:value] = token
+      ACCESS_TOKEN_CACHE[:fetched_at] = now
+      return token
+    end
   end
+  clear_access_token_cache
   nil
 end
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.273.0-rc3] - 2026-12-09
+
+### Added
+- **移动端实时标签直推（`push_tabs`）与亚秒级状态刷新**：
+  - `TerminalToolBridge` 在标签新增、关闭、切换或 Agent/运行状态发生结构性变化时，直接通过 `MobileLANGatewayManager` 的私有 stdin NDJSON 管道推送去重后的实时标签摘要给 `willdeep mobile-control`，并在移动端或 AI 租约活跃时将内容节流下调至 `0.35s`。
+  - 工具桥支持同步 `refresh_state` 强刷动作与 `create_mobile_tab` 同步落盘；`museterm-control-mcp` 为 Keychain 令牌增加 3 秒内存缓存并在读取标签状态前按需刷新，同时缩短 `wait_tab` 轮询间隔以提升手机端操控 `agy` / `claude` / `codex` 的响应速度。
+
+### Fixed
+- **多标签下按 `⌘W` 误关整个窗口与隐藏多工作区残留**：
+  - `TerminalCommands`、`TerminalShortcutBridge`、`TerminalKeyBinding` 与 `VisualEffectBackdrop` 统一通过主窗口注册表、非 ASCII 键盘布局回退及长按按键去重拦截 `⌘W`，确保在多标签主窗口中只关闭当前标签而不关闭或隐藏整窗。
+  - 补充 `applicationShouldHandleReopen` 并在主窗口成为 key window 时确保 `TerminalToolBridge` 绑定到当前可见工作区，消除后台隐身窗口导致移动端读到旧标签快照的问题。
+
+### Changed
+- 版本更新为 **1.273.0-rc3**（Build **431**）。
+
 ## [1.273.0-rc2] - 2026-12-09
 
 ### Added

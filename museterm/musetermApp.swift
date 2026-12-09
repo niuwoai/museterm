@@ -33,6 +33,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         !MobileLANGatewayManager.shared.accessRequested
     }
 
+    // 移动端接入隐藏主窗口后，从 Dock 重新打开时优先恢复原窗口，避免额外生成第二个工作区窗口。
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !flag else { return true }
+        return !TerminalMainWindowRegistry.shared.reopenHiddenWindowIfNeeded()
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         do { try TerminalRuntimeWorkspaceLifecycle.shared.prepareForExit() }
         catch {

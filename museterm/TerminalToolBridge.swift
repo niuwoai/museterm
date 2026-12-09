@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Darwin
 import Foundation
 
@@ -644,9 +645,11 @@ final class TerminalToolBridge {
 
     private static let requestPollingInterval: TimeInterval = 0.35
     private static let minimumStateWriteInterval: TimeInterval = 2
+    private static let realtimeStateWriteInterval: TimeInterval = 0.35
 
     private weak var workspace: TerminalWorkspace?
     private var timer: Timer?
+    private var workspaceCancellables: Set<AnyCancellable> = []
     private var bridgeActivity: NSObjectProtocol?
     private var requestDirectoryWatcher: DispatchSourceFileSystemObject?
     private let requestWatchQueue = DispatchQueue(
@@ -657,6 +660,7 @@ final class TerminalToolBridge {
     private let decoder = JSONDecoder()
     private let maxHistoryCharacters = 240_000
     private var snapshotSequence = 0
+    private var lastWrittenStructuralSignature: Int?
     private var lastResponsePrune = Date.distantPast
     private var lastRuntimeWrite = Date.distantPast
     private var pendingSecretGeneration: (requestFile: URL, task: Task<Void, Never>)?
@@ -768,7 +772,49 @@ final class TerminalToolBridge {
 
     func attach(workspace: TerminalWorkspace) {
         self.workspace = workspace
+        lastWrittenStructuralSignature = nil
+        observeWorkspace(workspace)
         start()
+        pushLiveTabsNow()
+    }
+
+    func pushLiveTabsNow() {
+        guard let workspace else { return }
+        let selectedID = workspace.selectedTab?.id
+        let pushed = workspace.tabs.map { tab in
+            MobileLANPushedTab(
+                id: tab.id.uuidString,
+                title: tab.tabTitle,
+                state: tab.toolStateText,
+                isSelected: tab.id == selectedID,
+                agentKind: tab.agentStatus?.kind.rawValue,
+                agentActivity: tab.agentStatus?.activity.rawValue
+            )
+        }
+        MobileLANGatewayManager.shared.pushLiveTabs(pushed)
+    }
+
+    func attachIfDifferent(workspace: TerminalWorkspace) {
+        guard self.workspace !== workspace else { return }
+        attach(workspace: workspace)
+    }
+
+    private func observeWorkspace(_ workspace: TerminalWorkspace) {
+        workspaceCancellables.removeAll()
+        workspace.$tabs
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.writeStateIfNeeded(force: true)
+            }
+            .store(in: &workspaceCancellables)
+        workspace.$selectedID
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.writeStateIfNeeded(force: true)
+            }
+            .store(in: &workspaceCancellables)
     }
 
     func start() {
@@ -804,6 +850,7 @@ final class TerminalToolBridge {
     func stop() {
         timer?.invalidate()
         timer = nil
+        workspaceCancellables.removeAll()
         requestDirectoryWatcher?.cancel()
         requestDirectoryWatcher = nil
         if let bridgeActivity {
@@ -880,15 +927,48 @@ final class TerminalToolBridge {
         return first
     }
 
-    private func writeStateIfNeeded(force: Bool) {
+    private func writeStateIfNeeded(force: Bool, synchronous: Bool = false) {
         guard let workspace else { return }
+        let structuralSignature = structuralStateSignature(workspace: workspace)
+        let structuralChanged = structuralSignature != lastWrittenStructuralSignature
         let signature = stateSignature(workspace: workspace)
+        let effectiveInterval = currentMinimumStateWriteInterval(workspace: workspace)
         guard stateWriteThrottle.shouldWrite(
             signature: signature,
-            force: force,
-            now: Date()
+            force: force || structuralChanged,
+            now: Date(),
+            minimumIntervalOverride: effectiveInterval
         ) else { return }
-        writeState()
+        lastWrittenStructuralSignature = structuralSignature
+        if structuralChanged || force {
+            pushLiveTabsNow()
+        }
+        writeState(synchronous: synchronous)
+    }
+
+    // 移动端接入开启或任意标签处于 AI 接管时，把正文写盘节流从 2 秒降到 0.35 秒，
+    // 让手机侧控制 agy/claude/codex 时能亚秒级看到终端输出，空载时仍维持 2 秒省电。
+    private func currentMinimumStateWriteInterval(workspace: TerminalWorkspace) -> TimeInterval {
+        if MobileLANGatewayManager.shared.accessRequested
+            || workspace.tabs.contains(where: { $0.aiLease != nil }) {
+            return Self.realtimeStateWriteInterval
+        }
+        return Self.minimumStateWriteInterval
+    }
+
+    // 标签集合、焦点、Agent 状态或接管租约发生结构变化时绕过内容节流立即落盘。
+    private func structuralStateSignature(workspace: TerminalWorkspace) -> Int {
+        var hasher = Hasher()
+        hasher.combine(workspace.selectedTab?.id)
+        hasher.combine(workspace.projectLayoutRevision)
+        hasher.combine(workspace.tabs.count)
+        for tab in workspace.tabs {
+            hasher.combine(tab.id)
+            hasher.combine(tab.aiLease != nil)
+            hasher.combine(tab.agentStatus?.activity.rawValue)
+            hasher.combine(tab.agentStatus?.kind.rawValue)
+        }
+        return hasher.finalize()
     }
 
     // 轻量内容签名：只 hash 元数据与 contentRevision，不触碰历史 buffer。
@@ -922,7 +1002,7 @@ final class TerminalToolBridge {
         return hasher.finalize()
     }
 
-    private func writeState() {
+    private func writeState(synchronous: Bool = false) {
         guard let workspace else { return }
         snapshotSequence += 1
         var state = TerminalToolState(
@@ -952,13 +1032,18 @@ final class TerminalToolBridge {
             return
         }
         let destination = location.stateFile
-        stateWriteQueue.async {
+        let persist = {
             do {
                 let safe = try TerminalSecretBoundary.redactJSON(data, prettyPrinted: true)
                 try TerminalToolPrivateWriter.write(safe, to: destination)
             } catch {
                 NSLog("MuseTerm tool bridge failed to write state: \(error.localizedDescription)")
             }
+        }
+        if synchronous {
+            stateWriteQueue.sync(execute: persist)
+        } else {
+            stateWriteQueue.async(execute: persist)
         }
     }
 
@@ -1527,6 +1612,22 @@ final class TerminalToolBridge {
                 })
         }
 
+        if request.action == "refresh_state" {
+            let allowed = requestAuthorized(request)
+            TerminalToolAccess.recordAuthorization(clientID: request.clientID, action: request.action, allowed: allowed)
+            guard allowed else {
+                return TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
+                    action: request.action, message: nil, error: L10n.string("tools.error.access_denied"))
+            }
+            workspace.sessionRegistry.refreshAgents()
+            if workspace.sessionRegistry.agentMonitoringEnabled {
+                for session in workspace.sessionRegistry.sessions.values { session.sampleAgentIfControllerExists() }
+            }
+            writeStateIfNeeded(force: true, synchronous: true)
+            return TerminalToolResponse(id: request.id, ok: true, snapshotSequence: snapshotSequence,
+                action: request.action, message: "refreshed", error: nil)
+        }
+
         if request.action == "create_mobile_tab" {
             let allowed = request.clientID == TerminalToolAccess.mobileControlClientID
                 && MobileLANGatewayManager.shared.accessRequested
@@ -1540,6 +1641,7 @@ final class TerminalToolBridge {
                     action: request.action, message: nil, error: L10n.string("tools.error.access_denied"))
             }
             let tab = workspace.newMobileTab(id: tabID)
+            writeStateIfNeeded(force: true, synchronous: true)
             return TerminalToolResponse(id: request.id, ok: true, snapshotSequence: snapshotSequence,
                 action: request.action, tabID: tab.id.uuidString, message: nil, error: nil)
         }
@@ -2151,12 +2253,18 @@ struct TerminalToolStateWriteThrottle {
         self.minimumInterval = minimumInterval
     }
 
-    mutating func shouldWrite(signature: Int, force: Bool, now: Date) -> Bool {
+    mutating func shouldWrite(
+        signature: Int,
+        force: Bool,
+        now: Date,
+        minimumIntervalOverride: TimeInterval? = nil
+    ) -> Bool {
         guard force || signature != lastWrittenSignature else { return false }
 
+        let interval = minimumIntervalOverride ?? minimumInterval
         if !force,
            let lastWriteDate,
-           now.timeIntervalSince(lastWriteDate) < minimumInterval {
+           now.timeIntervalSince(lastWriteDate) < interval {
             return false
         }
 
