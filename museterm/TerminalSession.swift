@@ -1071,8 +1071,12 @@ final class TerminalSession: ObservableObject, Identifiable {
         return true
     }
 
-    func startSessionTunnel(configuration: SessionTunnelConfiguration) throws {
-        guard aiLease == nil else { throw TerminalAIControlError.busy }
+    func startSessionTunnel(configuration: SessionTunnelConfiguration, owner: String? = nil) throws {
+        if let aiLease {
+            guard let owner, aiLease.owner == owner else {
+                throw owner == nil ? TerminalAIControlError.busy : TerminalAIControlError.owned
+            }
+        }
         guard canStartSessionTunnel else {
             if sessionTunnelStatus?.occupiesTerminal == true {
                 throw SessionTunnelStartError.tunnelAlreadyActive
@@ -1083,7 +1087,7 @@ final class TerminalSession: ObservableObject, Identifiable {
             throw SessionTunnelStartError.processUnavailable
         }
         startProcessIfNeeded()
-        try controller.startSessionTunnel(configuration: configuration.validated())
+        try controller.startSessionTunnel(configuration: configuration.validated(), owner: owner)
     }
 
     func stopSessionTunnel() {
@@ -2583,11 +2587,12 @@ final class TerminalWorkspace: ObservableObject {
 
     func startToolSessionTunnel(
         configuration: SessionTunnelConfiguration,
-        in selector: String?
+        in selector: String?,
+        owner: String? = nil
     ) throws -> TerminalSession {
         let tab = try toolTab(matching: selector)
-        try tab.authorizeAIInput(owner: nil)
-        try tab.startSessionTunnel(configuration: configuration)
+        try tab.authorizeAIInput(owner: owner)
+        try tab.startSessionTunnel(configuration: configuration, owner: owner)
         sessionTunnelPresets = SessionTunnelPresetStore.record(configuration)
         objectWillChange.send()
         return tab
@@ -2597,8 +2602,11 @@ final class TerminalWorkspace: ObservableObject {
         sessionTunnelPresets = SessionTunnelPresetStore.record(configuration)
     }
 
-    func stopToolSessionTunnel(in selector: String?) throws -> TerminalSession {
+    func stopToolSessionTunnel(in selector: String?, owner: String? = nil) throws -> TerminalSession {
         let tab = try toolTab(matching: selector)
+        if let aiLease = tab.aiLease, aiLease.owner != owner {
+            throw TerminalAIControlError.owned
+        }
         guard tab.sessionTunnelStatus != nil else {
             throw TerminalToolError.sessionTunnelNotActive
         }

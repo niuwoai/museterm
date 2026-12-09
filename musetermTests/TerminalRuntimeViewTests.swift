@@ -927,6 +927,91 @@ final class TerminalRuntimeViewTests: XCTestCase {
         }
     }
 
+    func testMCPSessionTunnelStartsRunsAndStopsUnderOwnedAILease() async throws {
+        let (root, helper) = try await startService()
+        let defaultsName = "TerminalRuntimeMCPTunnel.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        preferences.toolBridgeWritesEnabled = true
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        workspace.preferences = preferences
+        let session = try XCTUnwrap(workspace.selectedTab)
+        let launch = TerminalRuntimeLaunch(
+            executable: "/bin/zsh",
+            arguments: ["-f"],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TMPDIR": root.path, "TERM": "xterm-256color"],
+            directory: root.path
+        )
+        attach(session, launch: launch, root: root, helper: helper)
+        let controller = session.controller
+        try await waitUntil("MCP tunnel runtime connected") { controller.runtimeHandle?.connected == true }
+        controller.sendProcessInput(bytes: Array("printf '__%s__\\n' MCP_TUNNEL_READY\r".utf8))
+        try await waitUntil("MCP tunnel shell ready") { controller.visibleScreenText().contains("__MCP_TUNNEL_READY__") }
+
+        MuseTermKeychain._useTestStorage(true)
+        defer { MuseTermKeychain._useTestStorage(false) }
+        try MuseTermKeychain.save("mcp-tunnel-token", account: "mcp-tunnel-fixture", serviceName: TerminalToolAccess.keychainServiceName)
+        let toolRoot = root.appendingPathComponent("mcp-tunnel-bridge")
+        let bridge = TerminalToolBridge(rootDirectory: toolRoot)
+        bridge.attach(workspace: workspace)
+        defer { bridge.stop() }
+
+        func request(_ action: String, controlID: String, extra: [String: Any] = [:]) async throws -> [String: Any] {
+            let id = UUID().uuidString
+            var body: [String: Any] = [
+                "id": id, "action": action, "tab": session.id.uuidString,
+                "controlID": controlID, "clientID": "mcp-tunnel-fixture", "authToken": "mcp-tunnel-token"
+            ]
+            for (k, v) in extra { body[k] = v }
+            try TerminalToolPrivateWriter.write(JSONSerialization.data(withJSONObject: body),
+                to: toolRoot.appendingPathComponent("requests/\(id).json"))
+            let result = toolRoot.appendingPathComponent("responses/\(id).json")
+            try await waitUntil("tool response \(action)") { FileManager.default.fileExists(atPath: result.path) }
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: result)) as? [String: Any])
+        }
+
+        let acquired = try await request("takeover_tab", controlID: "mcp-tunnel-owner")
+        XCTAssertEqual(acquired["ok"] as? Bool, true)
+
+        let port = try SessionTunnelTests.unusedLoopbackPort()
+        let tunnelArgs: [String: Any] = [
+            "tunnelName": "mcp-runtime-test",
+            "targetHost": "127.0.0.1",
+            "targetPort": 9,
+            "localPort": Int(port)
+        ]
+
+        // Another MCP session must not hijack or start a tunnel on a tab leased by a different owner.
+        let otherDenied = try await request("start_session_tunnel", controlID: "other-mcp-owner", extra: tunnelArgs)
+        XCTAssertEqual(otherDenied["ok"] as? Bool, false)
+        XCTAssertEqual(otherDenied["error"] as? String, TerminalAIControlError.owned.localizedDescription)
+
+        // The owning MCP session starts the tunnel and uploads the helper under its own AI lease.
+        let started = try await request("start_session_tunnel", controlID: "mcp-tunnel-owner", extra: tunnelArgs)
+        XCTAssertEqual(started["ok"] as? Bool, true, "Owning MCP session should start tunnel, got error: \(started["error"] ?? "nil")")
+        try await waitUntil("MCP tunnel reached running under AI lease") {
+            session.sessionTunnelStatus?.phase == .running || session.sessionTunnelStatus?.phase == .failed
+        }
+        XCTAssertEqual(session.sessionTunnelStatus?.phase, .running, session.sessionTunnelStatus?.errorMessage ?? "")
+
+        // Another MCP session cannot stop the tunnel owned by the current lease holder.
+        let otherStopDenied = try await request("stop_session_tunnel", controlID: "other-mcp-owner")
+        XCTAssertEqual(otherStopDenied["ok"] as? Bool, false)
+
+        // The owning MCP session stops the tunnel cleanly.
+        let stopped = try await request("stop_session_tunnel", controlID: "mcp-tunnel-owner")
+        XCTAssertEqual(stopped["ok"] as? Bool, true)
+        try await waitUntil("MCP tunnel stopped cleanly") { session.sessionTunnelStatus == nil }
+
+        // After releasing the lease, starting a tunnel requires re-acquiring the lease.
+        let released = try await request("release_tab", controlID: "mcp-tunnel-owner")
+        XCTAssertEqual(released["ok"] as? Bool, true)
+        let afterRelease = try await request("start_session_tunnel", controlID: "mcp-tunnel-owner", extra: tunnelArgs)
+        XCTAssertEqual(afterRelease["ok"] as? Bool, false)
+        XCTAssertEqual(afterRelease["aiLastLeaseReleaseReason"] as? String, "released")
+    }
+
     func testActualSwiftTermViewerDetachesAndRestoresOriginalPTY() async throws {
         let (root, helper) = try await startService()
         let original = TerminalSession(sequence: 1)

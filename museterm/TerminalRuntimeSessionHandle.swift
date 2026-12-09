@@ -128,9 +128,12 @@ final class TerminalRuntimeSessionHandle {
 
     @discardableResult
     func send(_ data: Data, source: TerminalRuntimeInputSource, owner: String? = nil,
+              inputTimeout: TimeInterval? = nil,
               completion: ((Result<TerminalRuntimeResponse, Error>) -> Void)? = nil) -> Bool {
         guard connected, let info, info.running else { return false }
-        return io.input(data, expected: info, source: source, owner: owner) { result in
+        let identity = source == .ai && owner == activeExecutionIdentity?.owner ? activeExecutionIdentity : nil
+        return io.input(data, expected: info, source: source, owner: owner,
+                        executionIdentity: identity, inputTimeout: inputTimeout) { result in
             DispatchQueue.main.async { completion?(result) }
         }
     }

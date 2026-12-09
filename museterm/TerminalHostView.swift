@@ -895,7 +895,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         scheduleZModemProbeTimeout(probeID: probe.id)
     }
 
-    func startSessionTunnel(configuration: SessionTunnelConfiguration) throws {
+    func startSessionTunnel(configuration: SessionTunnelConfiguration, owner: String? = nil) throws {
         guard didStart, terminalView.backendIsRunning else {
             throw SessionTunnelStartError.processUnavailable
         }
@@ -926,7 +926,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                         completion?(.rejected)
                         return
                     }
-                    self.terminalView.sendBackend(bytes[...], completion: completion)
+                    self.sendSessionTunnelBytes(bytes, owner: owner, completion: completion)
                 }
             },
             onStatus: { [weak self] status in
@@ -946,7 +946,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                 } else {
                     self.session?.updateSessionTunnelStatus(nil)
                     if !usesUITestFixture, self.terminalView.backendIsRunning {
-                        self.terminalView.sendBackend([0x0D][...])
+                        self.sendSessionTunnelBytes([0x0D], owner: owner, completion: nil)
                     }
                 }
             }
@@ -961,6 +961,53 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
            ) {
             bridge.acceptRemoteData(ready)
         }
+    }
+
+    private func sendSessionTunnelBytes(
+        _ bytes: [UInt8],
+        owner: String?,
+        completion: ((SessionTunnelInputResult) -> Void)?
+    ) {
+        guard let handle = runtimeHandle else {
+            terminalView.sendBackend(bytes[...], completion: completion)
+            return
+        }
+        guard handle.connected, let info = handle.info, info.running else {
+            completion?(.rejected)
+            return
+        }
+        let source: TerminalRuntimeInputSource
+        let effectiveOwner: String?
+        let inputTimeout: TimeInterval?
+        if let controlOwner = info.controlOwner {
+            guard let owner, controlOwner == owner else {
+                completion?(.rejected)
+                return
+            }
+            source = .ai
+            effectiveOwner = owner
+            inputTimeout = SessionTunnelUpload.responseTimeout
+        } else {
+            source = .human
+            effectiveOwner = nil
+            inputTimeout = nil
+        }
+        let accepted = handle.send(
+            Data(bytes),
+            source: source,
+            owner: effectiveOwner,
+            inputTimeout: inputTimeout
+        ) { [weak self, weak handle] result in
+            switch result {
+            case .success:
+                completion?(.accepted)
+            case .failure(let error):
+                completion?(.rejected)
+                guard let self, let handle, self.runtimeHandle === handle else { return }
+                self.runtimeInputFailed(error)
+            }
+        }
+        if !accepted { completion?(.rejected) }
     }
 
     func stopSessionTunnel() {
