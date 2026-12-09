@@ -123,6 +123,119 @@ final class TerminalSidebarRowStateTests: XCTestCase {
         try report(4, title: "Test", activity: .idle)
         XCTAssertEqual(values.count, 3)
         XCTAssertEqual(values.map { $0.agent?.status.context?.title }, ["Build", "Test", "Test"])
+        XCTAssertEqual(values.map(\.agentSessionTitle), ["Build", "Test", "Test"])
         XCTAssertEqual(values.last?.agent?.status.activity, .idle)
+    }
+
+    func testContextTagsMergeShortcutTagsAndRuntimeSafetyLabelsWithoutDuplicates() throws {
+        let session = TerminalSession(sequence: 1, launchConfiguration: .localShell(startDirectory: "/tmp/work"))
+        let generation = UUID()
+        let controlEpoch = UUID()
+        var values: [TerminalSidebarRowState.Value] = []
+        let observation = session.sidebarRow.$value.dropFirst().sink { values.append($0) }
+        defer { observation.cancel() }
+
+        session.recordAppliedShortcutTags(["生产", "K8s"])
+        XCTAssertEqual(session.sidebarRow.value.contextTags, ["生产", "K8s"])
+        XCTAssertEqual(values.count, 1)
+
+        // Duplicate tag with different casing does not publish a redundant change.
+        session.recordAppliedShortcutTags(["k8s", "生产"])
+        XCTAssertEqual(session.sidebarRow.value.contextTags, ["生产", "K8s"])
+        XCTAssertEqual(values.count, 1)
+
+        var safety = TerminalExecutionSafetyState(tabID: session.id, generation: generation)
+        try safety.addRecordingLabels(["production", "k8s"])
+        session.applyRuntimeInfo(.init(
+            id: session.id, revision: 1, pid: 1, generation: generation, controlEpoch: controlEpoch,
+            directory: "/tmp/work", running: true, exitStatus: nil, columns: 80, rows: 24,
+            outputOffset: 0, controlOwner: nil, nextInputSequence: 1, agent: nil,
+            executionSafety: safety
+        ))
+        XCTAssertEqual(session.sidebarRow.value.contextTags, ["生产", "K8s", "production"])
+        XCTAssertEqual(values.count, 2)
+
+        // Subsequent runtime frames with identical safety labels do not republish.
+        session.applyRuntimeInfo(.init(
+            id: session.id, revision: 2, pid: 1, generation: generation, controlEpoch: controlEpoch,
+            directory: "/tmp/work", running: true, exitStatus: nil, columns: 80, rows: 24,
+            outputOffset: 128, controlOwner: nil, nextInputSequence: 1, agent: nil,
+            executionSafety: safety
+        ))
+        XCTAssertEqual(values.count, 2)
+    }
+
+    func testAgentSessionTitleDetectionAcrossClaudeCodexAgyAndWillDeep() throws {
+        // Explicit parser checks across all four supported agents.
+        XCTAssertEqual(
+            TerminalAgentSessionTitleParser.extractFromTerminalTitle("✳ 修复 PTY 阻塞问题", activeKind: .claude),
+            "修复 PTY 阻塞问题"
+        )
+        XCTAssertEqual(
+            TerminalAgentSessionTitleParser.extractFromTerminalTitle("⠐ Investigating issue 82", activeKind: .claude),
+            "Investigating issue 82"
+        )
+        XCTAssertNil(
+            TerminalAgentSessionTitleParser.extractFromTerminalTitle("✳ Claude Code", activeKind: .claude)
+        )
+        XCTAssertEqual(
+            TerminalAgentSessionTitleParser.extractFromTerminalTitle("codex — Refactor sidebar", activeKind: .codex),
+            "Refactor sidebar"
+        )
+        XCTAssertEqual(
+            TerminalAgentSessionTitleParser.extractFromTerminalTitle("Fix build - codex", activeKind: .codex),
+            "Fix build"
+        )
+        XCTAssertEqual(
+            TerminalAgentSessionTitleParser.extractFromTerminalTitle("agy · 解决 #83 上下文标签", activeKind: .agy),
+            "解决 #83 上下文标签"
+        )
+        XCTAssertEqual(
+            TerminalAgentSessionTitleParser.extractFromTerminalTitle("Antigravity — Release prep", activeKind: .agy),
+            "Release prep"
+        )
+        XCTAssertNil(
+            TerminalAgentSessionTitleParser.extractFromTerminalTitle("agy", activeKind: .agy)
+        )
+        XCTAssertEqual(
+            TerminalAgentSessionTitleParser.extractFromScreenTop("╭──────────────╮\n│ Session: 优化侧边栏标题 │\n╰──────────────╯", kind: .agy),
+            "优化侧边栏标题"
+        )
+        // Explicit brand affixes still work over SSH even without local foreground detection.
+        XCTAssertEqual(
+            TerminalAgentSessionTitleParser.extractFromTerminalTitle("Claude Code — Remote prod check", activeKind: nil),
+            "Remote prod check"
+        )
+        XCTAssertEqual(
+            TerminalAgentSessionTitleParser.extractFromTerminalTitle("agy · Remote debug", activeKind: nil),
+            "Remote debug"
+        )
+        // Plain shell titles and SSH user@host titles must never become agent session titles.
+        XCTAssertNil(TerminalAgentSessionTitleParser.extractFromTerminalTitle("plain window title", activeKind: nil))
+        XCTAssertNil(TerminalAgentSessionTitleParser.extractFromTerminalTitle("rocky@prod-01:/srv/app", activeKind: .claude))
+        XCTAssertNil(TerminalAgentSessionTitleParser.extractFromTerminalTitle("zsh", activeKind: .codex))
+
+        // Live session flow: foreground agy screen title -> OSC title -> foreground lost clears title.
+        let session = TerminalSession(sequence: 1, launchConfiguration: .localShell(startDirectory: "/tmp/repo"))
+        let runID = UUID()
+        let now = Date(timeIntervalSince1970: 500)
+        session.observeAgentForeground(kind: .agy, processRunID: runID, screen: "", screenTitle: "解决 #83", now: now)
+        XCTAssertEqual(session.sidebarRow.value.agentSessionTitle, "解决 #83")
+
+        session.title = "agy · 侧栏标签与标题"
+        XCTAssertEqual(session.sidebarRow.value.agentSessionTitle, "侧栏标签与标题")
+
+        session.title = "zsh"
+        session.observeAgentForeground(kind: nil, processRunID: UUID(), screen: "", screenTitle: nil, now: now.addingTimeInterval(2))
+        XCTAssertNil(session.sidebarRow.value.agentSessionTitle)
+
+        // WillDeep reported context title takes priority over OSC title.
+        let grant = try session.bindAgent(kind: .willdeep, now: now.addingTimeInterval(3))
+        try session.reportAgent(.init(
+            instanceID: grant.instanceID, runID: grant.runID, token: grant.token,
+            sequence: 1, activity: .working,
+            context: .init(sessionID: session.id, title: "WillDeep 会话标题")
+        ), now: now.addingTimeInterval(4))
+        XCTAssertEqual(session.sidebarRow.value.agentSessionTitle, "WillDeep 会话标题")
     }
 }

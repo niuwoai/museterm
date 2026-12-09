@@ -299,13 +299,13 @@ final class TerminalSession: ObservableObject, Identifiable {
     @Published var title: String {
         didSet {
             if title != oldValue {
-                updateSidebarLabels()
+                updateSidebarPresentation()
                 invalidateLeaseIfSSHContextChanged()
             }
         }
     }
     @Published var currentDirectory: String? {
-        didSet { if currentDirectory != oldValue { updateSidebarLabels() } }
+        didSet { if currentDirectory != oldValue { updateSidebarPresentation() } }
     }
     @Published private(set) var shellName: String? {
         didSet { sidebarRow.update(\.shellName, to: shellName) }
@@ -384,9 +384,16 @@ final class TerminalSession: ObservableObject, Identifiable {
                 eventStore?.publish(tabID: id, kind: .agentChanged, agent: info.agent)
             }
         }
+        updateSidebarPresentation()
     }
     var onPaneFocus: (() -> Void)?
     @Published private(set) var executionContext: TerminalExecutionContext
+    @Published private(set) var appliedShortcutTags: [String] = [] {
+        didSet { if appliedShortcutTags != oldValue { updateSidebarPresentation() } }
+    }
+    private var observedAgentScreenTitle: String? {
+        didSet { if observedAgentScreenTitle != oldValue { updateSidebarPresentation() } }
+    }
     @Published private(set) var aiLease: TerminalAILease? {
         didSet { sidebarRow.update(\.isAIControlled, to: aiLease != nil) }
     }
@@ -394,7 +401,10 @@ final class TerminalSession: ObservableObject, Identifiable {
     @Published private(set) var agentStatus: TerminalAgentSnapshot? {
         didSet {
             if agentStatus != oldValue {
-                sidebarRow.update(\.agent, to: agentStatus.map(TerminalAgentBadge.Presentation.init))
+                if agentStatus == nil || agentStatus?.activity == .exited {
+                    observedAgentScreenTitle = nil
+                }
+                updateSidebarPresentation()
                 invalidateLeaseIfAgentAttached(previous: oldValue, current: agentStatus)
             }
         }
@@ -948,6 +958,11 @@ final class TerminalSession: ObservableObject, Identifiable {
                         }
                     }
                 }
+                if !shortcut.tags.isEmpty {
+                    await MainActor.run {
+                        self.recordAppliedShortcutTags(shortcut.tags)
+                    }
+                }
                 if let executionIdentity {
                     guard let handle = self.controller.runtimeHandle, handle.info?.generation == generation else {
                         throw TerminalToolError.processUnavailable
@@ -1056,8 +1071,12 @@ final class TerminalSession: ObservableObject, Identifiable {
         return true
     }
 
-    func startSessionTunnel(configuration: SessionTunnelConfiguration) throws {
-        guard aiLease == nil else { throw TerminalAIControlError.busy }
+    func startSessionTunnel(configuration: SessionTunnelConfiguration, owner: String? = nil) throws {
+        if let aiLease {
+            guard let owner, aiLease.owner == owner else {
+                throw owner == nil ? TerminalAIControlError.busy : TerminalAIControlError.owned
+            }
+        }
         guard canStartSessionTunnel else {
             if sessionTunnelStatus?.occupiesTerminal == true {
                 throw SessionTunnelStartError.tunnelAlreadyActive
@@ -1068,7 +1087,7 @@ final class TerminalSession: ObservableObject, Identifiable {
             throw SessionTunnelStartError.processUnavailable
         }
         startProcessIfNeeded()
-        try controller.startSessionTunnel(configuration: configuration.validated())
+        try controller.startSessionTunnel(configuration: configuration.validated(), owner: owner)
     }
 
     func stopSessionTunnel() {
@@ -1107,6 +1126,62 @@ final class TerminalSession: ObservableObject, Identifiable {
         commandCompletionHandler?(self, finishedBlock)
     }
 
+    func recordAppliedShortcutTags(_ tags: [String]) {
+        let normalized = TerminalShortcutTag.normalized(tags)
+        guard !normalized.isEmpty else { return }
+        var combined = appliedShortcutTags
+        var seen = Set(combined.map { $0.lowercased() })
+        for tag in normalized {
+            let key = tag.lowercased()
+            if seen.insert(key).inserted {
+                combined.append(tag)
+            }
+        }
+        if combined != appliedShortcutTags {
+            appliedShortcutTags = combined
+        }
+    }
+
+    func setObservedAgentScreenTitle(_ screenTitle: String?) {
+        let cleaned = screenTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = cleaned?.isEmpty == false ? cleaned : nil
+        if observedAgentScreenTitle != normalized {
+            observedAgentScreenTitle = normalized
+        }
+    }
+
+    /// Context tags displayed on the tab row: combines shortcut tags applied to
+    /// this tab with runtime execution safety labels (e.g. SSH context hooks or
+    /// recording safety labels), deduplicated case-insensitively.
+    var displayContextTags: [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        for tag in appliedShortcutTags {
+            let key = tag.lowercased()
+            if seen.insert(key).inserted {
+                result.append(tag)
+            }
+        }
+        if let safetyLabels = runtimeInfo?.executionSafety?.labels, !safetyLabels.isEmpty {
+            for label in safetyLabels.sorted() {
+                let key = label.lowercased()
+                if seen.insert(key).inserted {
+                    result.append(label)
+                }
+            }
+        }
+        return result
+    }
+
+    var agentSessionTitle: String? {
+        TerminalAgentSessionTitleParser.resolve(
+            agentStatus: agentStatus,
+            terminalTitle: title,
+            observedScreenTitle: observedAgentScreenTitle,
+            currentDirectoryLabel: directoryLabel
+        )
+    }
+
     private(set) lazy var sidebarRow = TerminalSidebarRowState(
         id: id,
         environment: environment,
@@ -1114,6 +1189,8 @@ final class TerminalSession: ObservableObject, Identifiable {
             labels: sidebarLabels,
             shellName: shellName,
             agent: agentStatus.map(TerminalAgentBadge.Presentation.init),
+            agentSessionTitle: agentSessionTitle,
+            contextTags: displayContextTags,
             isRunning: sidebarShowsRunning,
             hasUnreadAttention: hasUnreadAttention,
             hasActiveTunnel: sessionTunnelStatus?.occupiesTerminal == true,
@@ -1125,8 +1202,17 @@ final class TerminalSession: ObservableObject, Identifiable {
         .init(title: tabTitle, subtitle: tabSubtitle)
     }
 
-    private func updateSidebarLabels() {
-        sidebarRow.update(\.labels, to: sidebarLabels)
+    private func updateSidebarPresentation() {
+        let nextLabels = sidebarLabels
+        let nextAgent = agentStatus.map(TerminalAgentBadge.Presentation.init)
+        let nextAgentTitle = agentSessionTitle
+        let nextContextTags = displayContextTags
+        sidebarRow.update { value in
+            value.labels = nextLabels
+            value.agent = nextAgent
+            value.agentSessionTitle = nextAgentTitle
+            value.contextTags = nextContextTags
+        }
     }
 
     private var sidebarShowsRunning: Bool {
@@ -1848,6 +1934,7 @@ final class TerminalWorkspace: ObservableObject {
             tab.runtimePendingCreationEpoch = session.runtimePendingCreationEpoch
             tab.runtimeRenderedCursor = session.runtimeRenderedCursor
             tab.runtimeAttachOnly = session.runtimeAttachOnly ? true : nil
+            tab.appliedShortcutTags = session.appliedShortcutTags.isEmpty ? nil : session.appliedShortcutTags
             return tab
         }
         let selected = selectedID.flatMap { id in sessions.firstIndex { $0.id == id } } ?? 0
@@ -1890,6 +1977,9 @@ final class TerminalWorkspace: ObservableObject {
             session.runtimePendingCreationEpoch = saved.runtimePendingCreationEpoch
             session.runtimeRenderedCursorToRestore = saved.runtimeRenderedCursor
             session.runtimeAttachOnly = saved.runtimeAttachOnly == true
+            if let shortcutTags = saved.appliedShortcutTags, !shortcutTags.isEmpty {
+                session.recordAppliedShortcutTags(shortcutTags)
+            }
             if session.runtimeAttachOnly { session.title = L10n.string("runtime.recovered_terminal") }
             session.runtimeRequiresExisting = saved.runtimeRequiresExisting == true || saved.runtimeGeneration != nil || missingProfile
             session.runtimeRestoresLocalShell = saved.kind == .local && !missingProfile && !session.runtimeAttachOnly
@@ -2497,11 +2587,12 @@ final class TerminalWorkspace: ObservableObject {
 
     func startToolSessionTunnel(
         configuration: SessionTunnelConfiguration,
-        in selector: String?
+        in selector: String?,
+        owner: String? = nil
     ) throws -> TerminalSession {
         let tab = try toolTab(matching: selector)
-        try tab.authorizeAIInput(owner: nil)
-        try tab.startSessionTunnel(configuration: configuration)
+        try tab.authorizeAIInput(owner: owner)
+        try tab.startSessionTunnel(configuration: configuration, owner: owner)
         sessionTunnelPresets = SessionTunnelPresetStore.record(configuration)
         objectWillChange.send()
         return tab
@@ -2511,8 +2602,11 @@ final class TerminalWorkspace: ObservableObject {
         sessionTunnelPresets = SessionTunnelPresetStore.record(configuration)
     }
 
-    func stopToolSessionTunnel(in selector: String?) throws -> TerminalSession {
+    func stopToolSessionTunnel(in selector: String?, owner: String? = nil) throws -> TerminalSession {
         let tab = try toolTab(matching: selector)
+        if let aiLease = tab.aiLease, aiLease.owner != owner {
+            throw TerminalAIControlError.owned
+        }
         guard tab.sessionTunnelStatus != nil else {
             throw TerminalToolError.sessionTunnelNotActive
         }

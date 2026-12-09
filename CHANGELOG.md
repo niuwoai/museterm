@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.273.0-rc2] - 2026-12-09
+
+### Added
+- **侧栏标签列表展示上下文/快捷录制标签与 Agent 会话标题**（#83）：
+  - 回放快捷录制时自动记录录制标签，并与运行时安全上下文标签（`executionSafety.labels`）合并去重，在侧栏标签行内以胶囊徽章展示，且支持工作区恢复持久化。
+  - 新增 `TerminalAgentSessionTitleParser`，统一识别并展示 `willdeep` 上报标题以及 `agy` / `codex` / `claude` 的 OSC 窗口标题与显式顶栏标题（同步支持紧凑模式悬停提示），同时过滤普通 shell / SSH 路径标题避免误报。
+
+### Fixed
+- **大段 `send_text` 触发 PTY 背压中止**（#82）：
+  - 运行时主 `poll()` 事件循环改为 512 字节分片异步写入，与 `POLLIN` 回显排空交替推进，并对 canonical 模式校验 `FIONREAD` 水位，解决超过 ~1 KB 的 SSH / shell 文本发送被误判阻塞的问题。
+  - 保留无重放安全底线：1.5s 无进展、总超时、客户端断开、租约释放/过期或进程退出时立即丢弃未写尾部并同步刷新 `pendingInputBytes = 0`；透传工具桥剩余超时以兼容慢速链路。
+- **MCP 接管标签后无法建立或停止会话隧道**（#84）：
+  - `start_session_tunnel` / `stop_session_tunnel` 透传 `controlID` / `scopedOwner`，允许当前 AI 租约持有者建立和停止隧道，并继续拒绝其他 MCP 会话或未持租约调用。
+  - 运行时隧道字节发送改按当前租约状态选择 `source = .ai`（携带 `owner`、`executionIdentity` 与 15s 分片写入超时）或 `.human`，解决有 AI 租约时因硬编码 `.human` 被运行时以 `control_owned` 拒绝而卡在「正在启动」的问题。
+
+### Changed
+- 版本更新为 **1.273.0-rc2**（Build **430**）。
+
 ## [1.273.0-rc1] - 2026-12-09
 
 ### Added

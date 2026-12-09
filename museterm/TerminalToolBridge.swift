@@ -1420,7 +1420,11 @@ final class TerminalToolBridge {
         guard let bytes = TerminalToolInput.bytes(text: request.text, key: request.key, rawBytes: request.bytes) else {
             respond(.failure(TerminalAIControlError.inputRejected)); return true
         }
-        tab.controller.sendToolInput(bytes: bytes, owner: ownerValue, completion: respond)
+        let inputTimeout: TimeInterval? = request.expiresAt.map { expiresAt in
+            let remaining = expiresAt - Date().timeIntervalSince1970
+            return min(TerminalRuntimeLimits.maximumAIInputTotalTimeout, max(1.0, remaining - 1.5))
+        }
+        tab.controller.sendToolInput(bytes: bytes, owner: ownerValue, inputTimeout: inputTimeout, completion: respond)
         return true
     }
 
@@ -1712,9 +1716,22 @@ final class TerminalToolBridge {
                 targetPort: request.targetPort ?? 0,
                 localPort: request.localPort ?? 0
             )
+            let (ownerValue, _) = scopedOwner(request)
+            let resolvedTab = try? workspace.toolTab(matching: request.tab)
+            if let resolvedTab, !scopedTargetAllowed(resolvedTab, request) {
+                return TerminalToolResponse(
+                    id: request.id,
+                    ok: false,
+                    snapshotSequence: snapshotSequence,
+                    action: request.action,
+                    tabID: resolvedTab.id.uuidString,
+                    message: nil,
+                    error: TerminalToolError.accessDenied.localizedDescription
+                )
+            }
             do {
                 let validated = try configuration.validated()
-                let tab = try workspace.startToolSessionTunnel(configuration: validated, in: request.tab)
+                let tab = try workspace.startToolSessionTunnel(configuration: validated, in: request.tab, owner: ownerValue)
                 let tunnel = tab.sessionTunnelStatus
                     .map(TerminalToolSessionTunnelSnapshot.init(status:))
                     ?? TerminalToolSessionTunnelSnapshot(status: .starting(configuration: validated))
@@ -1729,18 +1746,26 @@ final class TerminalToolBridge {
                     error: nil
                 )
             } catch {
-                return TerminalToolResponse(
+                var reply = TerminalToolResponse(
                     id: request.id,
                     ok: false,
                     snapshotSequence: snapshotSequence,
                     action: request.action,
+                    tabID: resolvedTab?.id.uuidString,
                     message: nil,
                     error: error.localizedDescription
                 )
+                if let resolvedTab {
+                    reply.aiControlled = resolvedTab.aiLease != nil
+                    reply.aiLeaseExpiresAt = resolvedTab.aiLease?.expiresAt
+                    reply.aiLastLeaseReleaseReason = resolvedTab.lastAILeaseReleaseReason
+                }
+                return reply
             }
         case "stop_session_tunnel":
+            let (ownerValue, _) = scopedOwner(request)
             do {
-                let tab = try workspace.stopToolSessionTunnel(in: request.tab)
+                let tab = try workspace.stopToolSessionTunnel(in: request.tab, owner: ownerValue)
                 let tunnel = tab.sessionTunnelStatus.map(TerminalToolSessionTunnelSnapshot.init(status:))
                 return TerminalToolResponse(
                     id: request.id,
