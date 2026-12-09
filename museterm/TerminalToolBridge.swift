@@ -775,6 +775,23 @@ final class TerminalToolBridge {
         lastWrittenStructuralSignature = nil
         observeWorkspace(workspace)
         start()
+        pushLiveTabsNow()
+    }
+
+    func pushLiveTabsNow() {
+        guard let workspace else { return }
+        let selectedID = workspace.selectedTab?.id
+        let pushed = workspace.tabs.map { tab in
+            MobileLANPushedTab(
+                id: tab.id.uuidString,
+                title: tab.tabTitle,
+                state: tab.toolStateText,
+                isSelected: tab.id == selectedID,
+                agentKind: tab.agentStatus?.kind.rawValue,
+                agentActivity: tab.agentStatus?.activity.rawValue
+            )
+        }
+        MobileLANGatewayManager.shared.pushLiveTabs(pushed)
     }
 
     func attachIfDifferent(workspace: TerminalWorkspace) {
@@ -923,6 +940,9 @@ final class TerminalToolBridge {
             minimumIntervalOverride: effectiveInterval
         ) else { return }
         lastWrittenStructuralSignature = structuralSignature
+        if structuralChanged || force {
+            pushLiveTabsNow()
+        }
         writeState(synchronous: synchronous)
     }
 

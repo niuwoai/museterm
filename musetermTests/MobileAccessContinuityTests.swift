@@ -196,4 +196,35 @@ final class MobileAccessContinuityTests: XCTestCase {
                 action: action), "Expected mobile control client to block \(action)")
         }
     }
+
+    func testPushTabsRequestEncodesCamelCaseTabSummariesForGateway() throws {
+        let id = UUID().uuidString
+        let request = MobileLANGatewayRequest(
+            id: "push-1",
+            action: .pushTabs,
+            tabs: [
+                MobileLANPushedTab(
+                    id: id,
+                    title: "museterm",
+                    state: "running",
+                    isSelected: true,
+                    agentKind: "agy",
+                    agentActivity: "working"
+                )
+            ]
+        )
+        let line = try request.encodedLine()
+        XCTAssertEqual(line.last, 0x0A)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: line) as? [String: Any])
+        XCTAssertEqual(object["id"] as? String, "push-1")
+        XCTAssertEqual(object["action"] as? String, "push_tabs")
+        let tabs = try XCTUnwrap(object["tabs"] as? [[String: Any]])
+        XCTAssertEqual(tabs.count, 1)
+        XCTAssertEqual(tabs[0]["id"] as? String, id)
+        XCTAssertEqual(tabs[0]["title"] as? String, "museterm")
+        XCTAssertEqual(tabs[0]["state"] as? String, "running")
+        XCTAssertEqual(tabs[0]["isSelected"] as? Bool, true)
+        XCTAssertEqual(tabs[0]["agentKind"] as? String, "agy")
+        XCTAssertEqual(tabs[0]["agentActivity"] as? String, "working")
+    }
 }
