@@ -1292,10 +1292,20 @@ final class TerminalToolBridge {
             switch result {
             case .success(let backend):
                 if let info = backend.session {
-                    workspace.sessionRegistry.attention.markAgentAuthorityExternal(tabID: id)
+                    if info.agent != nil || request.action != "get_agent_state" {
+                        workspace.sessionRegistry.attention.markAgentAuthorityExternal(tabID: id)
+                    }
                     tab.applyRuntimeInfo(info)
                     workspace.sessionRegistry.attention.adoptAgentItems(backend.attention ?? [], tabID: id, cursor: backend.eventHead)
-                    response.agent = info.agent
+                    if request.action == "get_agent_state" {
+                        tab.controller.updateRuntimeForegroundPID(backend.foregroundPID)
+                        if info.agent == nil {
+                            tab.sampleAgentIfControllerExists(force: true)
+                        }
+                        response.agent = info.agent ?? tab.agentStatus
+                    } else {
+                        response.agent = info.agent
+                    }
                 }
                 response.agentGrant = backend.agentGrant
                 if backend.agentGrant != nil { response.agentReportRoot = handle.agentReportRoot.path }

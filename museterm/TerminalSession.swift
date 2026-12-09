@@ -431,8 +431,8 @@ final class TerminalSession: ObservableObject, Identifiable {
         return result
     }
 
-    func sampleAgentIfControllerExists() {
-        if didCreateController, eventStore != nil { controller.sampleAgentForeground() }
+    func sampleAgentIfControllerExists(force: Bool = false) {
+        if didCreateController, eventStore != nil { controller.sampleAgentForeground(force: force) }
     }
     private var aiArchive: TerminalAIArchive?
     private var aiExpiryTask: DispatchWorkItem?

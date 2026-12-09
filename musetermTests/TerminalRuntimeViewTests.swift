@@ -2709,6 +2709,61 @@ final class TerminalRuntimeViewTests: XCTestCase {
         XCTAssertNil(final.controlOwner)
     }
 
+    func testGetAgentStateReturnsForegroundObservedAgentOnRuntimeTab() async throws {
+        let (root, helper) = try await startService()
+        let defaultsName = "TerminalRuntimeForegroundAgent.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        workspace.preferences = preferences
+        let session = try XCTUnwrap(workspace.selectedTab)
+
+        let fakeBin = root.appendingPathComponent("fake-bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeBin, withIntermediateDirectories: true)
+        let fakeSource = fakeBin.appendingPathComponent("agy.c")
+        try "#include <unistd.h>\nint main(void){sleep(30);return 0;}\n".write(to: fakeSource, atomically: true, encoding: .utf8)
+        let fakeAgy = fakeBin.appendingPathComponent("agy")
+        let compile = Process()
+        compile.executableURL = URL(fileURLWithPath: "/usr/bin/cc")
+        compile.arguments = [fakeSource.path, "-o", fakeAgy.path]
+        try compile.run()
+        compile.waitUntilExit()
+        XCTAssertEqual(compile.terminationStatus, 0)
+
+        attach(session, launch: .init(
+            executable: fakeAgy.path,
+            arguments: [],
+            executableName: "agy",
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TERM": "xterm-256color"],
+            directory: root.path
+        ), root: root, helper: helper)
+        try await waitUntil("foreground agy runtime attached") {
+            session.controller.runtimeHandle?.connected == true
+        }
+
+        let toolRoot = root.appendingPathComponent("fg-agent-bridge")
+        let bridge = TerminalToolBridge(rootDirectory: toolRoot)
+        bridge.attach(workspace: workspace)
+        defer { bridge.stop() }
+
+        let id = UUID().uuidString
+        let body: [String: Any] = ["id": id, "action": "get_agent_state", "tab": session.id.uuidString]
+        try TerminalToolPrivateWriter.write(
+            JSONSerialization.data(withJSONObject: body),
+            to: toolRoot.appendingPathComponent("requests/\(id).json")
+        )
+        let resultURL = toolRoot.appendingPathComponent("responses/\(id).json")
+        try await waitUntil("get_agent_state response") {
+            FileManager.default.fileExists(atPath: resultURL.path)
+        }
+        let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: resultURL)) as? [String: Any])
+        XCTAssertEqual(reply["ok"] as? Bool, true)
+        let agent = try XCTUnwrap(reply["agent"] as? [String: Any], "Expected foreground agy process in get_agent_state response, got: \(reply)")
+        XCTAssertEqual(agent["kind"] as? String, "agy")
+        XCTAssertEqual(agent["source"] as? String, "foregroundProcess")
+    }
+
     func testLateViewerPacketCannotUndoAcknowledgedAgentInboxVersion() throws {
         let events = TerminalSessionEventStore()
         let store = TerminalAttentionStore(events: events)

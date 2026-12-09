@@ -14,6 +14,8 @@
 - **MCP 接管标签后无法建立或停止会话隧道**（#84）：
   - `start_session_tunnel` / `stop_session_tunnel` 透传 `controlID` / `scopedOwner`，允许当前 AI 租约持有者建立和停止隧道，并继续拒绝其他 MCP 会话或未持租约调用。
   - 运行时隧道字节发送改按当前租约状态选择 `source = .ai`（携带 `owner`、`executionIdentity` 与 15s 分片写入超时）或 `.human`，解决有 AI 租约时因硬编码 `.human` 被运行时以 `control_owned` 拒绝而卡在「正在启动」的问题。
+- **移动端 / MCP `get_agent_state` 漏报前台 CLI Agent（`agy` / `claude` / `codex`）**：
+  - `get_agent_state` 在运行时未绑定集成 Agent 时即时刷新前台进程采样并回退返回 App 侧检测到的 `tab.agentStatus`，同时在移动端 `list_tabs` 与 `get_agent_state` 中透出 `source` 字段，避免误报「没有运行 agy 进程」。
 
 ### Changed
 - 版本更新为 **1.273.0-rc2**（Build **430**）。
