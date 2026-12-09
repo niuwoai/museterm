@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.273.0-rc4] - 2026-12-09
+
+### Fixed
+- **移动端读取标签屏幕报 `helper_request_failed`**：
+  - `MuseTermCLIInstaller` 的 `selected_tab` 匹配 `tab["id"]`（完整 ID 与前缀）改为大小写不敏感，修复 WillDeep 网关发送小写 UUID 无法命中 Swift 大写 `UUID.uuidString` 标签 ID 导致 `read_screen` / `read_history` / `read_commands` / `wait_tab` 必现失败的问题。
+  - `TerminalMCPDispatcher` 在移动端 `tools/list` 中移除 `read_screen` / `read_history` / `send_text` / `send_key` 不支持的 `metadata` 参数并将 `tab` 标注为必填显式 UUID，同时对 `CONTROLLED_TABS` 租约记录做大小写归一化。
+
+### Changed
+- 版本更新为 **1.273.0-rc4**（Build **432**）。
+
 ## [1.273.0-rc3] - 2026-12-09
 
 ### Added
