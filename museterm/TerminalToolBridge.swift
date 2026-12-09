@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 struct TerminalToolPaths {
@@ -627,10 +628,12 @@ final class TerminalToolBridge {
 
     private weak var workspace: TerminalWorkspace?
     private var timer: Timer?
+    private var workspaceCancellables: Set<AnyCancellable> = []
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
     private let maxHistoryCharacters = 240_000
     private var snapshotSequence = 0
+    private var lastWrittenStructuralSignature: Int?
     private var lastResponsePrune = Date.distantPast
     private var lastRuntimeWrite = Date.distantPast
     // 状态发布同时做脏检查与合并：内容没变时跳过；持续输出时最多每 2 秒生成一次
@@ -652,7 +655,27 @@ final class TerminalToolBridge {
 
     func attach(workspace: TerminalWorkspace) {
         self.workspace = workspace
+        lastWrittenStructuralSignature = nil
+        observeWorkspace(workspace)
         start()
+    }
+
+    private func observeWorkspace(_ workspace: TerminalWorkspace) {
+        workspaceCancellables.removeAll()
+        workspace.$tabs
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.writeStateIfNeeded(force: true)
+            }
+            .store(in: &workspaceCancellables)
+        workspace.$selectedID
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.writeStateIfNeeded(force: true)
+            }
+            .store(in: &workspaceCancellables)
     }
 
     func start() {
@@ -664,8 +687,8 @@ final class TerminalToolBridge {
         }
 
         guard timer == nil else { return }
-        timer = Timer.scheduledTimer(
-            withTimeInterval: Self.requestPollingInterval,
+        let newTimer = Timer(
+            timeInterval: Self.requestPollingInterval,
             repeats: true
         ) { [weak self] _ in
             guard let bridge = self else { return }
@@ -673,11 +696,14 @@ final class TerminalToolBridge {
                 bridge.tick()
             }
         }
+        RunLoop.main.add(newTimer, forMode: .common)
+        timer = newTimer
     }
 
     func stop() {
         timer?.invalidate()
         timer = nil
+        workspaceCancellables.removeAll()
     }
 
     private func tick() {
@@ -723,13 +749,28 @@ final class TerminalToolBridge {
 
     private func writeStateIfNeeded(force: Bool) {
         guard let workspace else { return }
+        let structuralSignature = structuralStateSignature(workspace: workspace)
+        let structuralChanged = structuralSignature != lastWrittenStructuralSignature
         let signature = stateSignature(workspace: workspace)
         guard stateWriteThrottle.shouldWrite(
             signature: signature,
-            force: force,
+            force: force || structuralChanged,
             now: Date()
         ) else { return }
+        lastWrittenStructuralSignature = structuralSignature
         writeState()
+    }
+
+    // 标签集合或焦点发生结构变化时绕过 2 秒内容节流，避免手机/CLI 在刚关标签后读到旧目录。
+    private func structuralStateSignature(workspace: TerminalWorkspace) -> Int {
+        var hasher = Hasher()
+        hasher.combine(workspace.selectedTab?.id)
+        hasher.combine(workspace.projectLayoutRevision)
+        hasher.combine(workspace.tabs.count)
+        for tab in workspace.tabs {
+            hasher.combine(tab.id)
+        }
+        return hasher.finalize()
     }
 
     // 轻量内容签名：只 hash 元数据与 contentRevision，不触碰历史 buffer。

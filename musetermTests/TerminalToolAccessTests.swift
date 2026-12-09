@@ -128,4 +128,45 @@ final class TerminalToolAccessTests: XCTestCase {
             )
         )
     }
+
+    @MainActor
+    func testToolBridgeRefreshesStateImmediatelyWhenTabsClose() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("museterm-tool-bridge-refresh-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        workspace.newTab()
+        workspace.newTab()
+        XCTAssertEqual(workspace.tabs.count, 3)
+
+        let bridge = TerminalToolBridge(rootDirectory: root)
+        bridge.attach(workspace: workspace)
+        defer { bridge.stop() }
+
+        let stateURL = root.appendingPathComponent("state.json")
+        func readTabCount() -> Int? {
+            guard let data = try? Data(contentsOf: stateURL),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let tabs = object["tabs"] as? [[String: Any]] else { return nil }
+            return tabs.count
+        }
+
+        let initialDeadline = Date().addingTimeInterval(2)
+        while readTabCount() != 3 && Date() < initialDeadline {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        XCTAssertEqual(readTabCount(), 3)
+
+        // Immediately close two tabs well within the 2-second content throttle window.
+        XCTAssertTrue(workspace.closeSelectedTab())
+        XCTAssertTrue(workspace.closeSelectedTab())
+        XCTAssertEqual(workspace.tabs.count, 1)
+
+        let updatedDeadline = Date().addingTimeInterval(1.0)
+        while readTabCount() != 1 && Date() < updatedDeadline {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        XCTAssertEqual(readTabCount(), 1)
+    }
 }
