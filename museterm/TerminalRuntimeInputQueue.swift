@@ -18,6 +18,7 @@ final class TerminalRuntimeInputQueue {
         let deferControlEpoch: Bool
         let isMouseEvent: Bool
         let isBuiltInSSHTrackingHook: Bool
+        let inputTimeout: TimeInterval?
         let completion: ((Result<Void, Error>) -> Void)?
     }
     private let handle: TerminalRuntimeSessionHandle
@@ -80,6 +81,7 @@ final class TerminalRuntimeInputQueue {
 
     func enqueueWithError(_ bytes: [UInt8], source: TerminalRuntimeInputSource, owner: String?, validationBytes: [UInt8]? = nil,
                           isMouseEvent: Bool = false, placeAheadOfPending: Bool = false, isBuiltInSSHTrackingHook: Bool = false,
+                          inputTimeout: TimeInterval? = nil,
                           completion: ((Result<Void, Error>) -> Void)? = nil) -> Error? {
         guard !stopped else { return TerminalRuntimeConnectionError.cancelled }
         guard handle.connected else { return TerminalAIControlError.runtimeDisconnected }
@@ -103,6 +105,7 @@ final class TerminalRuntimeInputQueue {
         let item = Pending(bytes: bytes, validationBytes: validation, source: source, owner: owner, generation: info.generation,
             controlEpoch: info.controlEpoch, deferControlEpoch: source == .ai, isMouseEvent: isMouseEvent,
             isBuiltInSSHTrackingHook: isBuiltInSSHTrackingHook,
+            inputTimeout: inputTimeout,
             completion: completion)
         if placeAheadOfPending { pending.insert(item, at: active ? 1 : 0) }
         else { pending.append(item) }
@@ -145,7 +148,7 @@ final class TerminalRuntimeInputQueue {
         // A modal approval can run a nested event loop and cancel/replace us.
         guard !stopped, pending.first?.id == item.id else { return }
         let pinned: TerminalRuntimeSessionInfo? = item.deferControlEpoch ? preparation.session : nil
-        let sendError = handle.sendPreparedWithError(Data(item.bytes), preparation: preparation, source: item.source, owner: item.owner, expected: pinned) { [weak self] result in
+        let sendError = handle.sendPreparedWithError(Data(item.bytes), preparation: preparation, source: item.source, owner: item.owner, expected: pinned, inputTimeout: item.inputTimeout) { [weak self] result in
             guard let self, !self.stopped, self.pending.first?.id == item.id else { return }
             if case .success(let response) = result {
                 if item.isMouseEvent { self.committedMouseEvent?(response) }

@@ -33,6 +33,7 @@ def mobile_tab_summary(tab)
   if agent.is_a?(Hash)
     fields["agentKind"] = agent["kind"] if agent["kind"].is_a?(String)
     fields["agentActivity"] = agent["activity"] if agent["activity"].is_a?(String)
+    fields["agentSource"] = agent["source"] if agent["source"].is_a?(String)
     fields["agentBlockReason"] = agent["blockReason"] if agent["blockReason"].is_a?(String)
   end
   fields
@@ -44,6 +45,19 @@ def mobile_clamped_chars(raw, default_chars, max_chars)
   [raw, max_chars].min
 end
 
+def read_fresh_state(max_age: 0.25)
+  needs_refresh = !File.file?(STATE) || (Time.now - File.mtime(STATE)) > max_age
+  if needs_refresh
+    begin
+      response = send_request(action: "refresh_state", timeout_seconds: 0.8)
+      clear_access_token_cache unless response["ok"]
+    rescue StandardError
+      # Fall back cleanly when running against older MuseTerm or offline test fixtures.
+    end
+  end
+  read_state
+end
+
 def mobile_wait_tab(args)
   raise "Invalid MuseTerm tool arguments." unless (args.keys - %w[tab seconds expect_change]).empty?
   tab_id = explicit_mobile_tab_uuid(args.fetch("tab"))
@@ -52,7 +66,7 @@ def mobile_wait_tab(args)
   seconds = [[raw_seconds.to_f, 0.5].max, 15.0].min
   expect_change = args.key?("expect_change") ? !!args["expect_change"] : true
 
-  initial_state = read_state
+  initial_state = read_fresh_state(max_age: 0.15)
   initial_tab = require_tab(initial_state, tab_id)
   initial_screen = initial_tab["screen"].to_s
   last_screen = initial_screen
@@ -64,8 +78,8 @@ def mobile_wait_tab(args)
   loop do
     now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     break if now >= deadline
-    sleep([0.25, deadline - now].min)
-    state = read_state
+    sleep([0.2, deadline - now].min)
+    state = read_fresh_state(max_age: 0.25)
     tab = selected_tab(state, tab_id)
     break unless tab
     screen = tab["screen"].to_s
@@ -73,13 +87,13 @@ def mobile_wait_tab(args)
       last_screen = screen
       changed = true if screen != initial_screen
       last_change_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    elsif changed && expect_change && last_change_at && (Process.clock_gettime(Process::CLOCK_MONOTONIC) - last_change_at) >= 0.6
+    elsif changed && expect_change && last_change_at && (Process.clock_gettime(Process::CLOCK_MONOTONIC) - last_change_at) >= 0.5
       settled = true
       break
     end
   end
 
-  final_state = read_state
+  final_state = read_fresh_state(max_age: 0.15)
   final_tab = require_tab(final_state, tab_id)
   payload = mobile_tab_summary(final_tab).merge(
     "tabID" => final_tab["id"],
@@ -116,7 +130,7 @@ def mobile_control_call(name, args)
   case name
   when "list_tabs"
     raise "Invalid MuseTerm tool arguments." unless (args.keys - ["metadata"]).empty?
-    tabs = tab_summaries(read_state).map { |tab| mobile_tab_summary(tab) }
+    tabs = tab_summaries(read_fresh_state(max_age: 0.25)).map { |tab| mobile_tab_summary(tab) }
     tool_result_text(JSON.generate(tabs))
   when "create_mobile_tab"
     raise "Invalid MuseTerm tool arguments." unless args.keys == ["tab"]
@@ -128,12 +142,12 @@ def mobile_control_call(name, args)
     raise "Invalid MuseTerm tool arguments." unless (args.keys - %w[tab chars]).empty?
     tab_id = explicit_mobile_tab_uuid(args.fetch("tab"))
     chars = mobile_clamped_chars(args["chars"], 6000, 16000)
-    state = read_state
+    state = read_fresh_state(max_age: 0.25)
     tab = require_tab(state, tab_id)
     rendered = tail_chars(tab["screen"], chars)
     if rendered.strip.empty?
       sleep 0.15
-      retried_state = read_state
+      retried_state = read_fresh_state(max_age: 0.1)
       retried_tab = selected_tab(retried_state, tab_id)
       check_empty_screen_error!(retried_tab, tab_id)
       rendered = tail_chars(retried_tab["screen"], chars)
@@ -144,14 +158,14 @@ def mobile_control_call(name, args)
     raise "Invalid MuseTerm tool arguments." unless (args.keys - %w[tab chars]).empty?
     tab_id = explicit_mobile_tab_uuid(args.fetch("tab"))
     chars = mobile_clamped_chars(args["chars"], 8000, 20000)
-    state = read_state
+    state = read_fresh_state(max_age: 0.25)
     tab = require_tab(state, tab_id)
     tool_result_text(tail_chars(tab["history"], chars))
   when "read_commands"
     raise "Invalid MuseTerm tool arguments." unless (args.keys - %w[tab chars query]).empty?
     tab_id = explicit_mobile_tab_uuid(args.fetch("tab"))
     chars = mobile_clamped_chars(args["chars"], 800, 4000)
-    state = read_state
+    state = read_fresh_state(max_age: 0.25)
     tab = require_tab(state, tab_id)
     payload = commands_payload(state, tab, chars, args["query"])
     if payload["commands"].is_a?(Array) && payload["commands"].length > 20
@@ -168,9 +182,9 @@ def mobile_control_call(name, args)
     response = send_request(action: name, tab: tab, timeout_seconds: timeout)
     raise(response["error"] || "request failed") unless response["ok"]
     if name == "release_tab"
-      CONTROLLED_TABS.delete(tab)
+      CONTROLLED_TABS.delete_if { |id, _| id.downcase == tab.downcase }
     else
-      CONTROLLED_TABS[tab] = true
+      CONTROLLED_TABS[tab.upcase] = true
     end
     tool_result_text(JSON.generate(response.slice("ok", "action", "tabID", "message", "aiControlled", "aiLeaseExpiresAt", "aiLastLeaseReleaseReason").compact))
   when "send_text"
@@ -233,12 +247,39 @@ def mobile_control_call(name, args)
     agent = response["agent"]
     fields = response.slice("ok", "tabID").merge("action" => name)
     if agent.is_a?(Hash)
-      fields["agent"] = agent.slice("kind", "activity", "lastResult", "blockReason")
+      fields["agent"] = agent.slice("kind", "activity", "source", "lastResult", "blockReason")
       context = agent["context"]
       fields["agent"]["sessionID"] = context["sessionID"] if context.is_a?(Hash) && context.key?("sessionID")
     end
     tool_result_text(JSON.generate(fields))
   end
+end
+
+def mobile_control_tool_schema(tool)
+  name = tool.fetch("name")
+  updated = tool.dup
+  if name == "bind_agent"
+    updated["description"] = "Bind a status-only reporter to a MuseTerm tab UUID with no prior Agent state. Use get_agent_state to inspect an existing Agent. Reporter credentials stay local."
+  end
+  schema = updated["inputSchema"]
+  return updated unless schema.is_a?(Hash)
+
+  schema = schema.dup
+  properties = schema["properties"].is_a?(Hash) ? schema["properties"].dup : {}
+  if %w[read_screen read_history send_text send_key].include?(name)
+    properties.delete("metadata")
+  end
+  if %w[read_screen read_history read_commands send_text send_key].include?(name)
+    tab_prop = properties["tab"].is_a?(Hash) ? properties["tab"].dup : { "type" => "string" }
+    tab_prop["description"] = "Explicit tab UUID from list_tabs."
+    properties["tab"] = tab_prop
+    required = schema["required"].is_a?(Array) ? schema["required"].dup : []
+    required.unshift("tab") unless required.include?("tab")
+    schema["required"] = required
+  end
+  schema["properties"] = properties
+  updated["inputSchema"] = schema
+  updated
 end
 
 def mcp_result(method, params)
@@ -257,11 +298,7 @@ def mcp_result(method, params)
     tools = mcp_tools
     if MOBILE_CONTROL_ONLY
       tools = tools.select { |tool| MOBILE_CONTROL_TOOLS.include?(tool.fetch("name")) }.map do |tool|
-        if tool.fetch("name") == "bind_agent"
-          tool.merge("description" => "Bind a status-only reporter to a MuseTerm tab UUID with no prior Agent state. Use get_agent_state to inspect an existing Agent. Reporter credentials stay local.")
-        else
-          tool
-        end
+        mobile_control_tool_schema(tool)
       end
       tools << mobile_wait_tab_tool_schema
     end

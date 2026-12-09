@@ -190,6 +190,9 @@ final class MCPTransportFramingTests: XCTestCase {
         var actions: [String] = []
         let raw = try runMCPRaw(scriptURL: control.helper, home: fixture.root, input: input, controlOnly: true) { request in
             let action = try XCTUnwrap(request["action"] as? String)
+            if action == "refresh_state" {
+                return ["ok": true, "action": action]
+            }
             let tab = try XCTUnwrap(request["tab"] as? String)
             actions.append(action)
             XCTAssertEqual(request["clientID"] as? String, TerminalToolAccess.mobileControlClientID)
@@ -278,6 +281,83 @@ final class MCPTransportFramingTests: XCTestCase {
         XCTAssertEqual(sent["ok"] as? Bool, true)
         let released = try mobileToolPayload(replies[14])
         XCTAssertEqual(released["aiControlled"] as? Bool, false)
+    }
+
+    func testMobileReadToolsMatchUppercaseStateTabIDWithLowercaseUUIDAndOmitUnsupportedMetadata() throws {
+        let uppercaseTabID = UUID().uuidString.uppercased()
+        let lowercaseTabID = uppercaseTabID.lowercased()
+        let fixture = try makeFixture(
+            tabID: uppercaseTabID,
+            screen: "hello from museterm screen\n$ ",
+            history: "earlier scrollback line\nhello from museterm screen\n$ ",
+            commandBlocks: [[
+                "id": UUID().uuidString,
+                "command": "echo hi",
+                "output": "hi\n",
+                "exitCode": 0,
+                "state": "completed",
+                "risk": "normal"
+            ]]
+        )
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let root = fixture.root.appendingPathComponent("Library/Application Support/MuseTerm")
+        let control = try MuseTermCLIInstaller.prepareMobileControl(at: root)
+        let testBin = fixture.root.appendingPathComponent("test-bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: testBin, withIntermediateDirectories: true)
+        let fakeSecurity = testBin.appendingPathComponent("security")
+        try "#!/bin/sh\nprintf '%s\\n' fixture-authorization\n".write(to: fakeSecurity, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeSecurity.path)
+
+        func call(_ id: Int, _ name: String, _ arguments: [String: Any]) -> [String: Any] {
+            [
+                "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": ["name": name, "arguments": arguments]
+            ]
+        }
+
+        var input = newlineFramed(initializeMessage)
+        input += newlineFramed(["jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": [:] as [String: Any]])
+        input += newlineFramed(call(3, "read_screen", ["tab": lowercaseTabID, "chars": 3500]))
+        input += newlineFramed(call(4, "read_history", ["tab": lowercaseTabID, "chars": 3500]))
+        input += newlineFramed(call(5, "read_commands", ["tab": lowercaseTabID, "chars": 300]))
+        input += newlineFramed(call(6, "wait_tab", ["tab": lowercaseTabID, "seconds": 0.5, "expect_change": false]))
+
+        let raw = try runMCPRaw(scriptURL: control.helper, home: fixture.root, input: input, controlOnly: true) { request in
+            let action = try XCTUnwrap(request["action"] as? String)
+            if action == "refresh_state" {
+                return ["ok": true, "action": action]
+            }
+            XCTFail("Unexpected request action: \(action)")
+            return ["ok": false]
+        }
+        let replies = try newlineFramedResponses(raw)
+        guard replies.count == 6 else { return XCTFail("Expected 6 MCP replies, received \(replies.count)") }
+
+        let listed = try XCTUnwrap(replies[1]["result"] as? [String: Any])
+        let tools = try XCTUnwrap(listed["tools"] as? [[String: Any]])
+        for toolName in ["read_screen", "read_history", "send_text", "send_key"] {
+            let tool = try XCTUnwrap(tools.first { ($0["name"] as? String) == toolName })
+            let schema = try XCTUnwrap(tool["inputSchema"] as? [String: Any])
+            let properties = try XCTUnwrap(schema["properties"] as? [String: Any])
+            XCTAssertNil(properties["metadata"], "\(toolName) mobile schema must not advertise unsupported metadata")
+            let required = try XCTUnwrap(schema["required"] as? [String])
+            XCTAssertTrue(required.contains("tab"), "\(toolName) mobile schema must require tab")
+        }
+
+        let screenResult = try XCTUnwrap(replies[2]["result"] as? [String: Any])
+        let screenContent = try XCTUnwrap(screenResult["content"] as? [[String: Any]])
+        XCTAssertEqual(screenContent.first?["text"] as? String, "hello from museterm screen\n$ ")
+
+        let historyResult = try XCTUnwrap(replies[3]["result"] as? [String: Any])
+        let historyContent = try XCTUnwrap(historyResult["content"] as? [[String: Any]])
+        XCTAssertEqual(historyContent.first?["text"] as? String, "earlier scrollback line\nhello from museterm screen\n$ ")
+
+        let commandsPayload = try mobileToolPayload(replies[4])
+        XCTAssertEqual(commandsPayload["tabID"] as? String, uppercaseTabID)
+
+        let waitPayload = try mobileToolPayload(replies[5])
+        XCTAssertEqual(waitPayload["tabID"] as? String, uppercaseTabID)
+        XCTAssertEqual(waitPayload["screen"] as? String, "hello from museterm screen\n$ ")
     }
 
     func testMCPTimeoutRemovesPendingWriteRequestFileSoItCannotReplay() throws {
@@ -452,7 +532,12 @@ final class MCPTransportFramingTests: XCTestCase {
         ]
     }
 
-    private func makeFixture() throws -> (root: URL, scriptURL: URL) {
+    private func makeFixture(
+        tabID: String = "tab-1",
+        screen: String = "",
+        history: String = "",
+        commandBlocks: [[String: Any]] = []
+    ) throws -> (root: URL, scriptURL: URL) {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("museterm-framing-\(UUID().uuidString)", isDirectory: true)
         let tools = root.appendingPathComponent(
@@ -467,18 +552,18 @@ final class MCPTransportFramingTests: XCTestCase {
             "app": "MuseTerm",
             "version": "test",
             "snapshotSequence": 7,
-            "selectedTabID": "tab-1",
+            "selectedTabID": tabID,
             "tabs": [[
-                "id": "tab-1",
+                "id": tabID,
                 "index": 1,
                 "title": Self.nonASCIITabTitle,
                 "currentDirectory": "/tmp/巡检",
                 "isSelected": true,
                 "state": "running",
-                "screen": "",
-                "history": "",
+                "screen": screen,
+                "history": history,
                 "commandDiagnostics": ["schemaVersion": 1, "failedCommandCount": 0],
-                "commandBlocks": []
+                "commandBlocks": commandBlocks
             ]]
         ]
         try JSONSerialization.data(withJSONObject: state).write(

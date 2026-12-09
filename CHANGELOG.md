@@ -1,5 +1,50 @@
 # Changelog
 
+## [1.273.0-rc4] - 2026-12-09
+
+### Fixed
+- **移动端读取标签屏幕报 `helper_request_failed`**：
+  - `MuseTermCLIInstaller` 的 `selected_tab` 匹配 `tab["id"]`（完整 ID 与前缀）改为大小写不敏感，修复 WillDeep 网关发送小写 UUID 无法命中 Swift 大写 `UUID.uuidString` 标签 ID 导致 `read_screen` / `read_history` / `read_commands` / `wait_tab` 必现失败的问题。
+  - `TerminalMCPDispatcher` 在移动端 `tools/list` 中移除 `read_screen` / `read_history` / `send_text` / `send_key` 不支持的 `metadata` 参数并将 `tab` 标注为必填显式 UUID，同时对 `CONTROLLED_TABS` 租约记录做大小写归一化。
+
+### Changed
+- 版本更新为 **1.273.0-rc4**（Build **432**）。
+
+## [1.273.0-rc3] - 2026-12-09
+
+### Added
+- **移动端实时标签直推（`push_tabs`）与亚秒级状态刷新**：
+  - `TerminalToolBridge` 在标签新增、关闭、切换或 Agent/运行状态发生结构性变化时，直接通过 `MobileLANGatewayManager` 的私有 stdin NDJSON 管道推送去重后的实时标签摘要给 `willdeep mobile-control`，并在移动端或 AI 租约活跃时将内容节流下调至 `0.35s`。
+  - 工具桥支持同步 `refresh_state` 强刷动作与 `create_mobile_tab` 同步落盘；`museterm-control-mcp` 为 Keychain 令牌增加 3 秒内存缓存并在读取标签状态前按需刷新，同时缩短 `wait_tab` 轮询间隔以提升手机端操控 `agy` / `claude` / `codex` 的响应速度。
+
+### Fixed
+- **多标签下按 `⌘W` 误关整个窗口与隐藏多工作区残留**：
+  - `TerminalCommands`、`TerminalShortcutBridge`、`TerminalKeyBinding` 与 `VisualEffectBackdrop` 统一通过主窗口注册表、非 ASCII 键盘布局回退及长按按键去重拦截 `⌘W`，确保在多标签主窗口中只关闭当前标签而不关闭或隐藏整窗。
+  - 补充 `applicationShouldHandleReopen` 并在主窗口成为 key window 时确保 `TerminalToolBridge` 绑定到当前可见工作区，消除后台隐身窗口导致移动端读到旧标签快照的问题。
+
+### Changed
+- 版本更新为 **1.273.0-rc3**（Build **431**）。
+
+## [1.273.0-rc2] - 2026-12-09
+
+### Added
+- **侧栏标签列表展示上下文/快捷录制标签与 Agent 会话标题**（#83）：
+  - 回放快捷录制时自动记录录制标签，并与运行时安全上下文标签（`executionSafety.labels`）合并去重，在侧栏标签行内以胶囊徽章展示，且支持工作区恢复持久化。
+  - 新增 `TerminalAgentSessionTitleParser`，统一识别并展示 `willdeep` 上报标题以及 `agy` / `codex` / `claude` 的 OSC 窗口标题与显式顶栏标题（同步支持紧凑模式悬停提示），同时过滤普通 shell / SSH 路径标题避免误报。
+
+### Fixed
+- **大段 `send_text` 触发 PTY 背压中止**（#82）：
+  - 运行时主 `poll()` 事件循环改为 512 字节分片异步写入，与 `POLLIN` 回显排空交替推进，并对 canonical 模式校验 `FIONREAD` 水位，解决超过 ~1 KB 的 SSH / shell 文本发送被误判阻塞的问题。
+  - 保留无重放安全底线：1.5s 无进展、总超时、客户端断开、租约释放/过期或进程退出时立即丢弃未写尾部并同步刷新 `pendingInputBytes = 0`；透传工具桥剩余超时以兼容慢速链路。
+- **MCP 接管标签后无法建立或停止会话隧道**（#84）：
+  - `start_session_tunnel` / `stop_session_tunnel` 透传 `controlID` / `scopedOwner`，允许当前 AI 租约持有者建立和停止隧道，并继续拒绝其他 MCP 会话或未持租约调用。
+  - 运行时隧道字节发送改按当前租约状态选择 `source = .ai`（携带 `owner`、`executionIdentity` 与 15s 分片写入超时）或 `.human`，解决有 AI 租约时因硬编码 `.human` 被运行时以 `control_owned` 拒绝而卡在「正在启动」的问题。
+- **移动端 / MCP `get_agent_state` 漏报前台 CLI Agent（`agy` / `claude` / `codex`）**：
+  - `get_agent_state` 在运行时未绑定集成 Agent 时即时刷新前台进程采样并回退返回 App 侧检测到的 `tab.agentStatus`，同时在移动端 `list_tabs` 与 `get_agent_state` 中透出 `source` 字段，避免误报「没有运行 agy 进程」。
+
+### Changed
+- 版本更新为 **1.273.0-rc2**（Build **430**）。
+
 ## [1.273.0-rc1] - 2026-12-09
 
 ### Added

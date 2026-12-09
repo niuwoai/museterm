@@ -216,7 +216,20 @@ nonisolated enum TerminalAgentScreenRules {
     static let maximumLines = 12
 
     static func kind(executable: String) -> TerminalAgentKind? {
-        TerminalAgentKind(rawValue: URL(fileURLWithPath: executable).lastPathComponent)
+        let name = URL(fileURLWithPath: executable).lastPathComponent
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard !name.isEmpty else { return nil }
+        if let exact = TerminalAgentKind(rawValue: name) { return exact }
+        switch name {
+        case "claude-code": return .claude
+        case "codex-cli": return .codex
+        case "agy-cli", "antigravity": return .agy
+        case "willdeep-cli": return .willdeep
+        default:
+            if name.hasPrefix("willdeep-") { return .willdeep }
+            return nil
+        }
     }
 
     static func launchedKind(command: String) -> TerminalAgentKind? {

@@ -96,11 +96,16 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     private var agentForegroundRunID = UUID()
     private var lastAgentSampleUptime: TimeInterval = -.infinity
 
-    func sampleAgentForeground(now: Date = Date()) {
+    func updateRuntimeForegroundPID(_ pid: pid_t?) {
+        guard let pid, pid > 0 else { return }
+        runtimeForegroundPID = pid
+    }
+
+    func sampleAgentForeground(now: Date = Date(), force: Bool = false) {
         guard session?.runtimeOwnsAgent != true else { return }
         guard case .localShell = session?.launchConfiguration else { return }
         let uptime = ProcessInfo.processInfo.systemUptime
-        guard uptime - lastAgentSampleUptime >= 1 else { return }
+        guard force || uptime - lastAgentSampleUptime >= 1 else { return }
         lastAgentSampleUptime = uptime
         guard didStart, terminalView.backendIsRunning else { return }
         let pid = runtimeHandle == nil ? tcgetpgrp(terminalView.backendChildFileDescriptor) : (runtimeForegroundPID ?? 0)
@@ -113,8 +118,15 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         let executable = length > 0 ? String(cString: name) : ""
         let kind = TerminalAgentScreenRules.kind(executable: executable)
         let runID = kind.flatMap { session?.observedAgentCommandID(kind: $0) } ?? agentForegroundRunID
+        let screenTitle = kind.flatMap {
+            TerminalAgentSessionTitleParser.extractFromScreenTop(
+                TerminalAgentScreenReader.liveTop(terminalView),
+                kind: $0
+            )
+        }
         session?.observeAgentForeground(kind: kind, processRunID: runID,
-            screen: kind == nil ? "" : liveAgentScreenText(), now: now)
+            screen: kind == nil ? "" : liveAgentScreenText(),
+            screenTitle: screenTitle, now: now)
     }
 
     private func liveAgentScreenText() -> String {
@@ -562,13 +574,14 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         }
     }
 
-    func sendToolInput(bytes: [UInt8], owner: String?, completion: @escaping (Result<Void, Error>) -> Void) {
+    func sendToolInput(bytes: [UInt8], owner: String?, inputTimeout: TimeInterval? = nil,
+                       completion: @escaping (Result<Void, Error>) -> Void) {
         do {
             guard runtimeHandle != nil else {
                 try sendToolInput(bytes: bytes, owner: owner)
                 completion(.success(())); return
             }
-            try enqueueRuntimeToolInput(bytes, owner: owner, completion: completion)
+            try enqueueRuntimeToolInput(bytes, owner: owner, inputTimeout: inputTimeout, completion: completion)
         } catch { completion(.failure(error)) }
     }
 
@@ -579,6 +592,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     /// `afterSettled` always runs once the write is acknowledged, so a lease taken
     /// only for this write can be released without swallowing the observer.
     func enqueueRuntimeToolInput(_ bytes: [UInt8], owner: String?,
+                                 inputTimeout: TimeInterval? = nil,
                                  completion: ((Result<Void, Error>) -> Void)? = nil,
                                  afterSettled: (() -> Void)? = nil) throws {
         guard let handle = runtimeHandle else { throw TerminalAIControlError.inputRejected }
@@ -589,7 +603,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         guard activeSessionTunnel == nil else { throw TerminalToolError.sessionTunnelActive }
         guard activeZModemTransfer == nil, !zModemRecovering else { throw TerminalAIControlError.zmodemActive }
         guard let queue = runtimeInputQueue else { throw TerminalAIControlError.runtimeDisconnected }
-        if let enqueueError = queue.enqueueWithError(bytes, source: .ai, owner: owner, completion: { [weak self] result in
+        if let enqueueError = queue.enqueueWithError(bytes, source: .ai, owner: owner, inputTimeout: inputTimeout, completion: { [weak self] result in
             let observer = self?.pendingRuntimeToolInputObserver
             self?.pendingRuntimeToolInputObserver = nil
             if let completion { completion(result) } else { observer?(result) }
@@ -886,7 +900,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         scheduleZModemProbeTimeout(probeID: probe.id)
     }
 
-    func startSessionTunnel(configuration: SessionTunnelConfiguration) throws {
+    func startSessionTunnel(configuration: SessionTunnelConfiguration, owner: String? = nil) throws {
         guard didStart, terminalView.backendIsRunning else {
             throw SessionTunnelStartError.processUnavailable
         }
@@ -917,7 +931,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                         completion?(.rejected)
                         return
                     }
-                    self.terminalView.sendBackend(bytes[...], completion: completion)
+                    self.sendSessionTunnelBytes(bytes, owner: owner, completion: completion)
                 }
             },
             onStatus: { [weak self] status in
@@ -937,7 +951,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                 } else {
                     self.session?.updateSessionTunnelStatus(nil)
                     if !usesUITestFixture, self.terminalView.backendIsRunning {
-                        self.terminalView.sendBackend([0x0D][...])
+                        self.sendSessionTunnelBytes([0x0D], owner: owner, completion: nil)
                     }
                 }
             }
@@ -952,6 +966,53 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
            ) {
             bridge.acceptRemoteData(ready)
         }
+    }
+
+    private func sendSessionTunnelBytes(
+        _ bytes: [UInt8],
+        owner: String?,
+        completion: ((SessionTunnelInputResult) -> Void)?
+    ) {
+        guard let handle = runtimeHandle else {
+            terminalView.sendBackend(bytes[...], completion: completion)
+            return
+        }
+        guard handle.connected, let info = handle.info, info.running else {
+            completion?(.rejected)
+            return
+        }
+        let source: TerminalRuntimeInputSource
+        let effectiveOwner: String?
+        let inputTimeout: TimeInterval?
+        if let controlOwner = info.controlOwner {
+            guard let owner, controlOwner == owner else {
+                completion?(.rejected)
+                return
+            }
+            source = .ai
+            effectiveOwner = owner
+            inputTimeout = SessionTunnelUpload.responseTimeout
+        } else {
+            source = .human
+            effectiveOwner = nil
+            inputTimeout = nil
+        }
+        let accepted = handle.send(
+            Data(bytes),
+            source: source,
+            owner: effectiveOwner,
+            inputTimeout: inputTimeout
+        ) { [weak self, weak handle] result in
+            switch result {
+            case .success:
+                completion?(.accepted)
+            case .failure(let error):
+                completion?(.rejected)
+                guard let self, let handle, self.runtimeHandle === handle else { return }
+                self.runtimeInputFailed(error)
+            }
+        }
+        if !accepted { completion?(.rejected) }
     }
 
     func stopSessionTunnel() {

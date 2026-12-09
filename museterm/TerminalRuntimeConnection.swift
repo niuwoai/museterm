@@ -119,16 +119,24 @@ nonisolated final class TerminalRuntimeConnection {
         return token
     }
 
-    func request(_ value: TerminalRuntimeRequest) throws -> TerminalRuntimeResponse {
+    func request(_ value: TerminalRuntimeRequest,
+                 onSession: ((TerminalRuntimeSessionInfo) -> Void)? = nil) throws -> TerminalRuntimeResponse {
         var value = value
         value.capability = value.action == .hello ? nil : capability
         var bytes = try encoder.encode(value)
         bytes.append(0x0A)
         guard bytes.count <= TerminalRuntimeLimits.maximumFrameBytes else { throw TerminalRuntimeConnectionError.frameTooLarge }
-        let deadline = ProcessInfo.processInfo.systemUptime + TerminalRuntimeLimits.requestDeadline
+        let timeout: TimeInterval
+        if value.action == .input, let requested = value.inputTimeout, requested.isFinite {
+            let clamped = min(TerminalRuntimeLimits.maximumAIInputTotalTimeout, max(1.0, requested))
+            timeout = max(TerminalRuntimeLimits.requestDeadline, clamped + 1.0)
+        } else {
+            timeout = TerminalRuntimeLimits.requestDeadline
+        }
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
         do {
             try send(bytes, deadline: deadline)
-            return try receive(id: value.id, action: value.action, deadline: deadline)
+            return try receive(id: value.id, action: value.action, deadline: deadline, onSession: onSession)
         } catch { close(); throw error }
     }
 
@@ -150,7 +158,8 @@ nonisolated final class TerminalRuntimeConnection {
         }
     }
 
-    private func receive(id: UUID, action: TerminalRuntimeAction, deadline: TimeInterval) throws -> TerminalRuntimeResponse {
+    private func receive(id: UUID, action: TerminalRuntimeAction, deadline: TimeInterval,
+                         onSession: ((TerminalRuntimeSessionInfo) -> Void)? = nil) throws -> TerminalRuntimeResponse {
         while true {
             try checkCancellation()
             if let newline = incoming.firstIndex(of: 0x0A) {
@@ -164,6 +173,7 @@ nonisolated final class TerminalRuntimeConnection {
                 }
                 if let epoch, epoch != response.serviceEpoch { throw TerminalRuntimeConnectionError.serviceChanged }
                 epoch = response.serviceEpoch
+                if let session = response.session { onSession?(session) }
                 guard response.ok else {
                     let code = response.error ?? "runtime_error"
                     guard code.utf8.count <= 64, code.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || $0 == "_" }) else {

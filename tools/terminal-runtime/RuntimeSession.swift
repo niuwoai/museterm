@@ -47,8 +47,33 @@ final class RuntimeSession {
         let offset: UInt64
         let startedAt: TimeInterval
     }
+    struct PendingAIInput {
+        let requestID: UUID
+        let clientFD: Int32
+        let executionScope: String
+        let owner: String
+        let startedEmpty: Bool
+        let initialEchoEnabled: Bool
+        let startedAt: TimeInterval
+        var lastProgressAt: TimeInterval
+        let stallTimeout: TimeInterval
+        let totalTimeout: TimeInterval
+    }
+    struct SettledAIInput {
+        let requestID: UUID
+        let clientFD: Int32
+        let executionScope: String
+        let result: Result<Bool, RuntimeFailure>
+    }
+    enum InputOutcome {
+        case immediate(Bool)
+        case deferred
+    }
+    private static let canonicalInputHighWater = 256
     private var replayRedraw: ReplayRedraw?
     private var willDeepForeground: (runID: UUID, group: pid_t)?
+    private var pendingAIInput: PendingAIInput?
+    private var settledAIInputs: [SettledAIInput] = []
 
     init(id: UUID, launch: TerminalRuntimeLaunch, nativeRoot: URL, events: TerminalSessionEventStore,
          attention: TerminalAttentionStore) throws {
@@ -100,6 +125,15 @@ final class RuntimeSession {
     }
 
     var running: Bool { exitStatus == nil }
+    var hasPendingAIInput: Bool { pendingAIInput != nil }
+    var pendingAIInputClientFD: Int32? { pendingAIInput?.clientFD }
+    var isCanonicalInputBackpressured: Bool {
+        guard fd >= 0, museterm_pty_canonical(fd) == 1 else { return false }
+        return museterm_pty_unread_input(fd) >= Self.canonicalInputHighWater
+    }
+    var wantsPollOut: Bool {
+        !pendingInput.isEmpty && !(pendingAIInput != nil && isCanonicalInputBackpressured)
+    }
     var info: TerminalRuntimeSessionInfo {
         .init(id: id, revision: revision, pid: pid, generation: journal.generation, controlEpoch: controlEpoch,
               directory: directory, running: running, exitStatus: exitStatus, columns: columns, rows: rows,
@@ -128,6 +162,7 @@ final class RuntimeSession {
                 do { try readOutput() }
                 catch { NSLog("MuseTerm runtime final output drain failed: %@", String(describing: error)) }
                 exitStatus = result; pendingInput.removeAll(); revision += 1
+                failPendingAIInput(.unavailable)
                 if fd < 0, let command = commandLedger.finish() { publishCommand(command) }
                 if owner != nil { releaseControl(reason: "process_exited") }
                 updateAgent { $0.exit(now: Date()) }
@@ -137,6 +172,7 @@ final class RuntimeSession {
             }
             else if status < 0 && errno == ECHILD {
                 exitStatus = -1; pendingInput.removeAll(); revision += 1
+                failPendingAIInput(.unavailable)
                 if fd < 0, let command = commandLedger.finish() { publishCommand(command) }
                 if owner != nil { releaseControl(reason: "process_exited") }
                 recordProcessExit(nil)
@@ -260,9 +296,36 @@ final class RuntimeSession {
         revision += 1
         // Queued AI bytes must not outlive a human reclaim or expired lease.
         pendingInput.removeAll()
+        if pendingAIInput != nil {
+            let failure: RuntimeFailure
+            switch reason {
+            case "context_revoked": failure = .contextDenied
+            case "process_exited": failure = .unavailable
+            default: failure = .controlChanged
+            }
+            failPendingAIInput(failure)
+        }
     }
 
-    func input(_ request: TerminalRuntimeRequest) throws -> Bool {
+    func takeSettledAIInputs() -> [SettledAIInput] {
+        guard !settledAIInputs.isEmpty else { return [] }
+        let items = settledAIInputs
+        settledAIInputs.removeAll()
+        return items
+    }
+
+    private func failPendingAIInput(_ failure: RuntimeFailure) {
+        guard let pending = pendingAIInput else { return }
+        pendingAIInput = nil
+        settledAIInputs.append(.init(
+            requestID: pending.requestID,
+            clientFD: pending.clientFD,
+            executionScope: pending.executionScope,
+            result: .failure(failure)
+        ))
+    }
+
+    func beginInput(_ request: TerminalRuntimeRequest, clientFD: Int32, executionScope: String) throws -> InputOutcome {
         try validate(request, control: request.source != .protocolReply)
         guard running, fd >= 0 else { throw RuntimeFailure.unavailable }
         guard let data = request.data, !data.isEmpty, data.count <= TerminalRuntimeLimits.maximumOutputBytes,
@@ -296,12 +359,19 @@ final class RuntimeSession {
         if let expected = request.expectedForegroundPID {
             guard expected > 0, tcgetpgrp(fd) == expected else { throw RuntimeFailure.inputForegroundChanged }
         }
-        if request.source == .ai, !pendingInput.isEmpty {
-            try flushInput()
+        if request.source == .ai {
+            guard pendingAIInput == nil else { throw RuntimeFailure.inputBackpressure }
             if !pendingInput.isEmpty {
-                throw RuntimeFailure.inputBackpressure
+                try flushInput()
+                if !pendingInput.isEmpty {
+                    throw RuntimeFailure.inputBackpressure
+                }
             }
         }
+        // Drain any pending PTY echo before writing so the slave output queue
+        // does not stall the remote shell or local ssh process.
+        try readOutput()
+        guard running, fd >= 0 else { throw RuntimeFailure.unavailable }
         // Reserve before any write, including a partial failure. Even after the
         // bounded request cache evicts an ACK, an old input cannot execute twice.
         nextInputSequence += 1
@@ -313,26 +383,120 @@ final class RuntimeSession {
         let wasEmpty = pendingInput.isEmpty
         pendingInput.append(data)
         let echoed = museterm_pty_echo(fd) == 1
-        try flushInput()
-        if request.source == .ai, !pendingInput.isEmpty {
+        if request.source != .ai {
+            try flushInput()
+            // Never record input whose actual write is deferred or echo is unknown.
+            return .immediate(wasEmpty && pendingInput.isEmpty && echoed)
+        }
+        if !isCanonicalInputBackpressured {
+            try flushInput(chunkLimit: TerminalRuntimeLimits.aiInputChunkBytes)
+        }
+        if pendingInput.isEmpty {
+            return .immediate(wasEmpty && echoed && fd >= 0 && museterm_pty_echo(fd) == 1)
+        }
+        // Paced event-loop delivery: keep draining PTY echo (POLLIN) and writing
+        // 512-byte chunks (POLLOUT) until all bytes are delivered or the PTY stalls.
+        // On any stall, disconnect, or control change, unwritten bytes are discarded
+        // immediately so nothing can silently replay later.
+        let requestedTimeout = request.inputTimeout.flatMap { $0.isFinite ? $0 : nil }
+        let totalTimeout = min(
+            TerminalRuntimeLimits.maximumAIInputTotalTimeout,
+            max(1.0, requestedTimeout ?? TerminalRuntimeLimits.defaultAIInputTotalTimeout)
+        )
+        let stallTimeout = min(TerminalRuntimeLimits.aiInputStallTimeout, totalTimeout)
+        let now = ProcessInfo.processInfo.systemUptime
+        pendingAIInput = PendingAIInput(
+            requestID: request.id,
+            clientFD: clientFD,
+            executionScope: executionScope,
+            owner: request.owner ?? "",
+            startedEmpty: wasEmpty,
+            initialEchoEnabled: echoed,
+            startedAt: now,
+            lastProgressAt: now,
+            stallTimeout: stallTimeout,
+            totalTimeout: totalTimeout
+        )
+        return .deferred
+    }
+
+    @discardableResult
+    func maintainPendingAIInput(clientConnected: Bool) throws -> Int {
+        guard let pending = pendingAIInput else { return 0 }
+        guard clientConnected else {
+            pendingInput.removeAll()
+            pendingAIInput = nil
+            revision += 1
+            return 0
+        }
+        guard running, fd >= 0 else {
+            pendingInput.removeAll()
+            revision += 1
+            failPendingAIInput(.unavailable)
+            return 0
+        }
+        guard owner == pending.owner else {
+            pendingInput.removeAll()
+            revision += 1
+            failPendingAIInput(.controlChanged)
+            return 0
+        }
+        if !pendingInput.isEmpty && museterm_pty_canonical(fd) == 1 && !isCanonicalInputBackpressured {
+            let written = try flushInput()
+            if written > 0 || pendingAIInput == nil { return written }
+        }
+        guard let active = pendingAIInput else { return 0 }
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - active.lastProgressAt >= active.stallTimeout || now - active.startedAt >= active.totalTimeout {
             // Never retain unwritten AI bytes that could silently replay once
             // a stalled SSH/PTY drains later.
             pendingInput.removeAll()
-            throw RuntimeFailure.inputBackpressure
+            revision += 1
+            failPendingAIInput(.inputBackpressure)
         }
-        // Never record input whose actual write is deferred or echo is unknown.
-        return wasEmpty && pendingInput.isEmpty && echoed
+        return 0
     }
 
-    func flushInput() throws {
-        guard !pendingInput.isEmpty, fd >= 0 else { return }
+    @discardableResult
+    func flushInput(chunkLimit: Int? = nil) throws -> Int {
+        guard !pendingInput.isEmpty, fd >= 0 else { return 0 }
         if let identity = leaseExecutionIdentity, !executionSecurity.allows(identity) {
             releaseControl(reason: "context_revoked")
             throw RuntimeFailure.contextDenied
         }
-        let count = pendingInput.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, $0.count) }
-        if count > 0 { pendingInput.removeFirst(count) }
-        else if count < 0 && errno != EAGAIN && errno != EINTR { throw RuntimeFailure.writeFailed }
+        if pendingAIInput != nil && isCanonicalInputBackpressured {
+            return 0
+        }
+        let limit = chunkLimit ?? (pendingAIInput != nil ? TerminalRuntimeLimits.aiInputChunkBytes : pendingInput.count)
+        let writeLength = min(pendingInput.count, limit)
+        let count = pendingInput.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, writeLength) }
+        if count > 0 {
+            pendingInput.removeFirst(count)
+            if var pending = pendingAIInput {
+                let now = ProcessInfo.processInfo.systemUptime
+                pending.lastProgressAt = now
+                pendingAIInput = pending
+                leaseDeadline = now + TerminalRuntimeLimits.leaseSeconds
+                leaseExpiresAt = Date().addingTimeInterval(TerminalRuntimeLimits.leaseSeconds)
+                if pendingInput.isEmpty {
+                    let echoed = pending.startedEmpty && pending.initialEchoEnabled && museterm_pty_echo(fd) == 1
+                    pendingAIInput = nil
+                    revision += 1
+                    settledAIInputs.append(.init(
+                        requestID: pending.requestID,
+                        clientFD: pending.clientFD,
+                        executionScope: pending.executionScope,
+                        result: .success(echoed)
+                    ))
+                }
+            }
+            return count
+        } else if count < 0 && errno != EAGAIN && errno != EINTR {
+            pendingInput.removeAll()
+            failPendingAIInput(.writeFailed)
+            throw RuntimeFailure.writeFailed
+        }
+        return 0
     }
 
     func readOutput() throws {
@@ -360,6 +524,10 @@ final class RuntimeSession {
             }
             else if count == 0 || (count < 0 && errno != EAGAIN && errno != EINTR) {
                 Darwin.close(fd); fd = -1
+                if pendingAIInput != nil {
+                    pendingInput.removeAll()
+                    failPendingAIInput(.unavailable)
+                }
                 if !running, let command = commandLedger.finish() { publishCommand(command) }
                 break
             } else { break }
@@ -438,6 +606,7 @@ final class RuntimeSession {
         if running { _ = kill(pid, SIGHUP) }
         if fd >= 0 { Darwin.close(fd); fd = -1 }
         pendingInput.removeAll()
+        failPendingAIInput(.unavailable)
         nativeAgentContext.invalidate()
         updateAgent { $0.exit(now: Date(), close: true) }
     }

@@ -128,4 +128,62 @@ final class TerminalToolAccessTests: XCTestCase {
             )
         )
     }
+
+    func testStateWriteThrottleSupportsRealtimeIntervalOverride() {
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        var throttle = TerminalToolStateWriteThrottle(minimumInterval: 2)
+
+        XCTAssertTrue(throttle.shouldWrite(signature: 1, force: false, now: start, minimumIntervalOverride: 0.35))
+        XCTAssertFalse(throttle.shouldWrite(signature: 2, force: false, now: start.addingTimeInterval(0.2), minimumIntervalOverride: 0.35))
+        XCTAssertTrue(throttle.shouldWrite(signature: 3, force: false, now: start.addingTimeInterval(0.36), minimumIntervalOverride: 0.35))
+    }
+
+    func testMobileAccessAllowsRefreshStateAction() {
+        XCTAssertTrue(
+            TerminalToolAccess.allowsAction(
+                clientID: TerminalToolAccess.mobileControlClientID,
+                action: "refresh_state"
+            )
+        )
+    }
+
+    @MainActor
+    func testToolBridgeRefreshesStateImmediatelyWhenTabsClose() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("museterm-tool-bridge-refresh-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        workspace.newTab()
+        workspace.newTab()
+        XCTAssertEqual(workspace.tabs.count, 3)
+
+        let bridge = TerminalToolBridge(rootDirectory: root)
+        bridge.attach(workspace: workspace)
+        defer { bridge.stop() }
+
+        let stateURL = root.appendingPathComponent("state.json")
+        func readTabCount() -> Int? {
+            guard let data = try? Data(contentsOf: stateURL),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let tabs = object["tabs"] as? [[String: Any]] else { return nil }
+            return tabs.count
+        }
+
+        let initialDeadline = Date().addingTimeInterval(2)
+        while readTabCount() != 3 && Date() < initialDeadline {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        XCTAssertEqual(readTabCount(), 3)
+
+        XCTAssertTrue(workspace.closeSelectedTab())
+        XCTAssertTrue(workspace.closeSelectedTab())
+        XCTAssertEqual(workspace.tabs.count, 1)
+
+        let updatedDeadline = Date().addingTimeInterval(1.0)
+        while readTabCount() != 1 && Date() < updatedDeadline {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        XCTAssertEqual(readTabCount(), 1)
+    }
 }

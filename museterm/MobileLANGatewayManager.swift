@@ -82,6 +82,7 @@ final class MobileLANGatewayManager: ObservableObject {
     private let setIdleSleepAssertion: (Bool) -> Bool
     private let worker = DispatchQueue(label: "im.some.museterm.mobile-lan.probe", qos: .userInitiated)
     private var gateway: MobileLANGatewayProcess?
+    private var lastPushedTabs: [MobileLANPushedTab]?
     private var mobileToolAccessActive = false
     private var probeToken = UUID()
     private var recoveryTask: Task<Void, Never>?
@@ -413,6 +414,19 @@ final class MobileLANGatewayManager: ObservableObject {
         changeDeviceAccess(MobileLANGatewayRequest(action: .revoke, deviceID: deviceID))
     }
 
+    /// 经已有 stdin NDJSON 管道把最新标签列表与 Agent 状态直推给 willdeep mobile-control，
+    /// 让手机端无需等待轮询即可立即收到更新；对旧版网关自动静默忽略并回落轮询。
+    func pushLiveTabs(_ tabs: [MobileLANPushedTab]) {
+        guard mode == .internet, phase == .running else { return }
+        guard tabs != lastPushedTabs else { return }
+        lastPushedTabs = tabs
+        perform(MobileLANGatewayRequest(action: .pushTabs, tabs: tabs)) { result in
+            if case .failure = result, self.lastPushedTabs == tabs {
+                self.lastPushedTabs = nil
+            }
+        }
+    }
+
     private func beginManagement() -> Bool {
         guard phase == .running, !isManaging else { return false }
         isManaging = true
@@ -521,7 +535,9 @@ final class MobileLANGatewayManager: ObservableObject {
         case .success(let baseURL):
             self.baseURL = baseURL
             recoveryBackoff.recordStarted(now: ProcessInfo.processInfo.systemUptime)
+            lastPushedTabs = nil
             phase = .running
+            TerminalToolBridge.shared.pushLiveTabsNow()
             guard beginManagement() else { return }
             refreshCatalog {
                 self.fetchPairing { self.isManaging = false }
@@ -549,6 +565,7 @@ final class MobileLANGatewayManager: ObservableObject {
     }
 
     private func clearSensitiveState() {
+        lastPushedTabs = nil
         pairing = nil
         workspaces = []
         sessions = []

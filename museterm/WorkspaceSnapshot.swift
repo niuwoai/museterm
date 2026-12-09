@@ -17,6 +17,7 @@ struct TerminalWorkspaceSnapshot: Codable, Equatable {
         var runtimePendingCreationEpoch: UUID? = nil
         var runtimeRenderedCursor: TerminalRuntimeOutputCursor? = nil
         var runtimeAttachOnly: Bool? = nil
+        var appliedShortcutTags: [String]? = nil
 
         static func local(directory: String?, profile: TerminalProfile? = nil) -> Tab {
             Tab(kind: .local, localDirectory: directory, sshProfile: nil, localProfile: profile?.normalized)

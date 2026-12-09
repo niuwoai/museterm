@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 
 struct TerminalKeyBinding: Equatable {
@@ -71,8 +72,8 @@ struct TerminalKeyBinding: Equatable {
         }
     }
 
-    var eventModifiers: EventModifiers {
-        var result: EventModifiers = []
+    var eventModifiers: SwiftUI.EventModifiers {
+        var result: SwiftUI.EventModifiers = []
         if modifiers.contains(.control) { result.insert(.control) }
         if modifiers.contains(.option) { result.insert(.option) }
         if modifiers.contains(.shift) { result.insert(.shift) }
@@ -100,6 +101,17 @@ struct TerminalKeyBinding: Equatable {
         case 116: return "pageup"
         case 121: return "pagedown"
         default:
+            if let characters = event.charactersIgnoringModifiers?.lowercased(),
+               characters.count == 1,
+               let scalar = characters.unicodeScalars.first,
+               scalar.value >= 0x20, scalar.value < 0x80 {
+                if characters == "+" { return "plus" }
+                return "char:\(characters)"
+            }
+            if let ascii = asciiCharacter(forKeyCode: event.keyCode) {
+                if ascii == "+" { return "plus" }
+                return "char:\(ascii)"
+            }
             guard let characters = event.charactersIgnoringModifiers?.lowercased(), characters.count == 1,
                   let scalar = characters.unicodeScalars.first, scalar.value < 0xF700 else {
                 return nil
@@ -107,6 +119,36 @@ struct TerminalKeyBinding: Equatable {
             if characters == "+" { return "plus" }
             return "char:\(characters)"
         }
+    }
+
+    private static func asciiCharacter(forKeyCode keyCode: UInt16) -> String? {
+        guard let inputSource = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let layoutDataRef = TISGetInputSourceProperty(inputSource, kTISPropertyUnicodeKeyLayoutData) else {
+            return nil
+        }
+        let layoutData = unsafeBitCast(layoutDataRef, to: CFData.self)
+        guard let bytes = CFDataGetBytePtr(layoutData) else { return nil }
+        let keyboardLayout = UnsafeRawPointer(bytes).assumingMemoryBound(to: UCKeyboardLayout.self)
+        var deadKeyState: UInt32 = 0
+        var chars = [UniChar](repeating: 0, count: 4)
+        var length = 0
+        let status = UCKeyTranslate(
+            keyboardLayout,
+            keyCode,
+            UInt16(kUCKeyActionDisplay),
+            0,
+            UInt32(LMGetKbdType()),
+            OptionBits(kUCKeyTranslateNoDeadKeysBit),
+            &deadKeyState,
+            chars.count,
+            &length,
+            &chars
+        )
+        guard status == noErr, length == 1,
+              let scalar = UnicodeScalar(chars[0]), scalar.value >= 0x20, scalar.value < 0x80 else {
+            return nil
+        }
+        return String(scalar).lowercased()
     }
 
     private static func isSupportedKey(_ key: String) -> Bool {

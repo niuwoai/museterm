@@ -86,14 +86,32 @@ def ensure_dirs
   FileUtils.chmod(0o700, [ROOT, REQUESTS, RESPONSES])
 end
 
+ACCESS_TOKEN_CACHE = { value: nil, fetched_at: 0.0 }
+ACCESS_TOKEN_TTL_SECONDS = 3.0
+
+def clear_access_token_cache
+  ACCESS_TOKEN_CACHE[:value] = nil
+  ACCESS_TOKEN_CACHE[:fetched_at] = 0.0
+end
+
 def access_token
+  now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  if ACCESS_TOKEN_CACHE[:value] && (now - ACCESS_TOKEN_CACHE[:fetched_at]) < ACCESS_TOKEN_TTL_SECONDS
+    return ACCESS_TOKEN_CACHE[:value]
+  end
   accounts = MOBILE_CONTROL_ONLY ? [CLIENT_ID] : [CLIENT_ID, "qterm-cli"]
   accounts.each do |account|
     output, _error, status = Open3.capture3(
       "security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"
     )
-    return output.strip if status.success? && !output.strip.empty?
+    if status.success? && !output.strip.empty?
+      token = output.strip
+      ACCESS_TOKEN_CACHE[:value] = token
+      ACCESS_TOKEN_CACHE[:fetched_at] = now
+      return token
+    end
   end
+  clear_access_token_cache
   nil
 end
 
@@ -118,9 +136,11 @@ def selected_tab(state, selector)
     return tabs.find { |tab| tab["index"] == index }
   end
 
+  downcased = selector.downcase
   tabs.find { |tab|
-    tab["id"] == selector ||
-      tab["id"].start_with?(selector) ||
+    tab_id = tab["id"].to_s.downcase
+    tab_id == downcased ||
+      tab_id.start_with?(downcased) ||
       tab["title"] == selector
   }
 end
@@ -1071,9 +1091,9 @@ def call_tool(name, args)
     response = send_request(action: name, tab: tab, timeout_seconds: args["timeout"] || 6.0)
     raise(response["error"] || "request failed") unless response["ok"]
     if name == "release_tab"
-      CONTROLLED_TABS.delete(tab)
+      CONTROLLED_TABS.delete_if { |id, _| id.downcase == tab.downcase }
     else
-      CONTROLLED_TABS[tab] = true
+      CONTROLLED_TABS[tab.upcase] = true
     end
     tool_result_text(JSON.pretty_generate(response))
   when "list_tabs"
