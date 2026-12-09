@@ -15,6 +15,8 @@ enum TerminalAIControlError: LocalizedError, Equatable {
     case inputQueueFull
     case epochChanged
     case explicitUUIDRequired
+    case invalidIdempotencyKey
+    case idempotencyConflict
 
     static func localizedReleaseReason(_ reason: String) -> String {
         switch reason {
@@ -48,6 +50,8 @@ enum TerminalAIControlError: LocalizedError, Equatable {
         case .inputQueueFull: return L10n.string("ai_control.error.input_queue_full")
         case .epochChanged: return L10n.string("ai_control.error.epoch_changed")
         case .explicitUUIDRequired: return L10n.string("ai_control.error.explicit_uuid_required")
+        case .invalidIdempotencyKey: return L10n.string("ai_control.error.invalid_idempotency_key")
+        case .idempotencyConflict: return L10n.string("ai_control.error.idempotency_conflict")
         }
     }
 }
