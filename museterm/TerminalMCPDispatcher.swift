@@ -45,6 +45,19 @@ def mobile_clamped_chars(raw, default_chars, max_chars)
   [raw, max_chars].min
 end
 
+def read_fresh_state(max_age: 0.25)
+  needs_refresh = !File.file?(STATE) || (Time.now - File.mtime(STATE)) > max_age
+  if needs_refresh
+    begin
+      response = send_request(action: "refresh_state", timeout_seconds: 0.8)
+      clear_access_token_cache unless response["ok"]
+    rescue StandardError
+      # Fall back cleanly when running against older MuseTerm or offline test fixtures.
+    end
+  end
+  read_state
+end
+
 def mobile_wait_tab(args)
   raise "Invalid MuseTerm tool arguments." unless (args.keys - %w[tab seconds expect_change]).empty?
   tab_id = explicit_mobile_tab_uuid(args.fetch("tab"))
@@ -53,7 +66,7 @@ def mobile_wait_tab(args)
   seconds = [[raw_seconds.to_f, 0.5].max, 15.0].min
   expect_change = args.key?("expect_change") ? !!args["expect_change"] : true
 
-  initial_state = read_state
+  initial_state = read_fresh_state(max_age: 0.15)
   initial_tab = require_tab(initial_state, tab_id)
   initial_screen = initial_tab["screen"].to_s
   last_screen = initial_screen
@@ -65,8 +78,8 @@ def mobile_wait_tab(args)
   loop do
     now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     break if now >= deadline
-    sleep([0.25, deadline - now].min)
-    state = read_state
+    sleep([0.2, deadline - now].min)
+    state = read_fresh_state(max_age: 0.25)
     tab = selected_tab(state, tab_id)
     break unless tab
     screen = tab["screen"].to_s
@@ -74,13 +87,13 @@ def mobile_wait_tab(args)
       last_screen = screen
       changed = true if screen != initial_screen
       last_change_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    elsif changed && expect_change && last_change_at && (Process.clock_gettime(Process::CLOCK_MONOTONIC) - last_change_at) >= 0.6
+    elsif changed && expect_change && last_change_at && (Process.clock_gettime(Process::CLOCK_MONOTONIC) - last_change_at) >= 0.5
       settled = true
       break
     end
   end
 
-  final_state = read_state
+  final_state = read_fresh_state(max_age: 0.15)
   final_tab = require_tab(final_state, tab_id)
   payload = mobile_tab_summary(final_tab).merge(
     "tabID" => final_tab["id"],
@@ -117,7 +130,7 @@ def mobile_control_call(name, args)
   case name
   when "list_tabs"
     raise "Invalid MuseTerm tool arguments." unless (args.keys - ["metadata"]).empty?
-    tabs = tab_summaries(read_state).map { |tab| mobile_tab_summary(tab) }
+    tabs = tab_summaries(read_fresh_state(max_age: 0.25)).map { |tab| mobile_tab_summary(tab) }
     tool_result_text(JSON.generate(tabs))
   when "create_mobile_tab"
     raise "Invalid MuseTerm tool arguments." unless args.keys == ["tab"]
@@ -129,12 +142,12 @@ def mobile_control_call(name, args)
     raise "Invalid MuseTerm tool arguments." unless (args.keys - %w[tab chars]).empty?
     tab_id = explicit_mobile_tab_uuid(args.fetch("tab"))
     chars = mobile_clamped_chars(args["chars"], 6000, 16000)
-    state = read_state
+    state = read_fresh_state(max_age: 0.25)
     tab = require_tab(state, tab_id)
     rendered = tail_chars(tab["screen"], chars)
     if rendered.strip.empty?
       sleep 0.15
-      retried_state = read_state
+      retried_state = read_fresh_state(max_age: 0.1)
       retried_tab = selected_tab(retried_state, tab_id)
       rendered = tail_chars(retried_tab["screen"], chars) if retried_tab
     end
@@ -143,14 +156,14 @@ def mobile_control_call(name, args)
     raise "Invalid MuseTerm tool arguments." unless (args.keys - %w[tab chars]).empty?
     tab_id = explicit_mobile_tab_uuid(args.fetch("tab"))
     chars = mobile_clamped_chars(args["chars"], 8000, 20000)
-    state = read_state
+    state = read_fresh_state(max_age: 0.25)
     tab = require_tab(state, tab_id)
     tool_result_text(tail_chars(tab["history"], chars))
   when "read_commands"
     raise "Invalid MuseTerm tool arguments." unless (args.keys - %w[tab chars query]).empty?
     tab_id = explicit_mobile_tab_uuid(args.fetch("tab"))
     chars = mobile_clamped_chars(args["chars"], 800, 4000)
-    state = read_state
+    state = read_fresh_state(max_age: 0.25)
     tab = require_tab(state, tab_id)
     payload = commands_payload(state, tab, chars, args["query"])
     if payload["commands"].is_a?(Array) && payload["commands"].length > 20

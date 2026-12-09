@@ -86,6 +86,10 @@ struct TerminalShortcutBridge: NSViewRepresentable {
 
         private func handle(_ event: NSEvent) -> NSEvent? {
             guard hostView?.window?.isKeyWindow == true else { return event }
+            return handleKeyWindowEvent(event)
+        }
+
+        func handleKeyWindowEvent(_ event: NSEvent) -> NSEvent? {
 
             if event.type == .flagsChanged {
                 if let preferences,
@@ -122,13 +126,14 @@ struct TerminalShortcutBridge: NSViewRepresentable {
                 return nil
             }
 
-            if !event.isARepeat,
-               let preferences,
+            if let preferences,
                let action = TerminalAppShortcutAction.resolve(
                    event: event,
                    shortcut: { preferences.appShortcut(for: $0) }
                ) {
-                perform(action, eventTimestamp: event.timestamp)
+                if !event.isARepeat {
+                    perform(action, eventTimestamp: event.timestamp)
+                }
                 return nil
             }
 

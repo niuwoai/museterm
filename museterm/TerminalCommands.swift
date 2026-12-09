@@ -15,6 +15,18 @@ struct TerminalCommands: Commands {
             .disabled(workspace == nil)
         }
 
+        // 覆盖 WindowGroup 默认的「关闭(Cmd+W) / 全部关闭(Opt+Cmd+W)」，避免系统 File -> Close
+        // 抢占 Cmd+W 或把多标签主窗口连同全部标签一起关掉；次级窗口（设置/关于/预览/悬浮窗）仍正常关闭自身。
+        CommandGroup(replacing: .saveItem) {
+            Button(L10n.string(workspace == nil ? "action.close" : "action.close_tab")) {
+                Self.handleCloseCommand(
+                    focusedWorkspace: workspace,
+                    eventTimestamp: NSApp.currentEvent?.timestamp
+                )
+            }
+            .keyboardShortcut("w", modifiers: .command)
+        }
+
         CommandMenu(L10n.string("menu.tab")) {
             Button(L10n.string("action.new_tab")) {
                 workspace?.newTabFromShortcut(eventTimestamp: NSApp.currentEvent?.timestamp)
@@ -25,7 +37,11 @@ struct TerminalCommands: Commands {
             Button(L10n.string("action.close_tab")) {
                 workspace?.closeSelectedTabFromShortcut(eventTimestamp: NSApp.currentEvent?.timestamp)
             }
-            .terminalKeyboardShortcut(preferences.appShortcut(for: .closeTab))
+            .terminalKeyboardShortcut(
+                preferences.appShortcut(for: .closeTab) == TerminalAppShortcutAction.closeTab.defaultStorageValue
+                    ? ""
+                    : preferences.appShortcut(for: .closeTab)
+            )
             .disabled(workspace == nil)
 
             Divider()
@@ -91,6 +107,22 @@ struct TerminalCommands: Commands {
                 .disabled((workspace?.tabs.count ?? 0) < tabNumber)
             }
         }
+    }
+
+    static func handleCloseCommand(
+        focusedWorkspace: TerminalWorkspace?,
+        keyWindow: NSWindow? = NSApp.keyWindow,
+        eventTimestamp: TimeInterval? = nil
+    ) {
+        if let registeredWorkspace = TerminalMainWindowRegistry.shared.workspace(for: keyWindow) {
+            _ = registeredWorkspace.closeSelectedTabFromShortcut(eventTimestamp: eventTimestamp)
+            return
+        }
+        if let keyWindow {
+            keyWindow.performClose(nil)
+            return
+        }
+        _ = focusedWorkspace?.closeSelectedTabFromShortcut(eventTimestamp: eventTimestamp)
     }
 
     private func saveWorkspace(_ workspace: TerminalWorkspace) {

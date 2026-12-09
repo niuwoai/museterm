@@ -42,7 +42,8 @@ enum TerminalToolAccess {
         if action == TerminalAgentToolService.mobileBindAction || action == "create_mobile_tab" { return isMobile }
         guard isMobile else { return true }
         switch action {
-        case "get_agent_state",
+        case "refresh_state",
+             "get_agent_state",
              "takeover_tab",
              "renew_tab_control",
              "release_tab",
