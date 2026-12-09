@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.273.0-rc1] - 2026-12-09
+
+### Added
+- **移动端单标签中枢大脑控制与连接连续性**：
+  - 移动端接入支持状态持久化与 `--access-epoch` 身份延续、指数退避自动恢复、防闲置休眠断言，以及开启移动接入时关闭窗口后台驻留。
+  - 在「设置 › 移动端接入」设备卡片新增按设备独立的「允许新建终端标签」（`can_create_terminal_tab`）与「允许对话操控终端标签」（`can_control_terminal`）开关。
+  - 移动端受控 MCP Helper（`museterm-control-mcp`）声明 `museterm_terminal_tabs` 与 `museterm_terminal_control` 能力，向 Mac 侧 WillDeep 中枢大脑开放受限且脱敏的 `read_screen` / `read_history` / `read_commands` / `wait_tab` 以及单标签受控输入工具；保持 `create_mobile_tab` 仅宿主直调、密钥库/SSH 配置启动/快捷方式/鼠标完全隔离。
+  - 单窗口冷启动自动折叠未打开的已保存工作区记录，避免终端标签滞留不可见。
+
+### Fixed
+- **MCP 接管租约与输入通道可靠性**：
+  - `TerminalToolBridge` 持有防 App Nap 活动断言，改用文件系统事件监听 `requests/` 并将定时器加入 `.common` RunLoop，消除后台节流与超时假死。
+  - 请求增加 `expiresAt`，Ruby MCP Helper 超时在 `ensure` 立即清理待处理请求文件，防止超时后延迟重放或重复执行。
+  - AI 输入安全检查改为非模态校验，不再弹出 `NSAlert.runModal()` 阻塞主线程。
+  - PTY 写入遇 `EAGAIN` 背压立即失败（`pty_backpressure`）并丢弃未写出的 AI 尾部输入，不再静默报成功或恢复后重放。
+  - 拆分 `TerminalAIControlError` 并暴露 `aiLastLeaseReleaseReason`；修复 SSH 连接观察与 `takeover_tab` 的 `controlEpoch` 竞态；强制 MCP `send_text` / `send_key` 使用显式标签 UUID；`bindAgent` 或 SSH 会话断开时自动释放租约，避免标签状态错位。
+
+### Changed
+- 版本更新为 **1.273.0-rc1**（Build **429**）。
+
 ## [1.272.0-rc4] - 2026-12-08
 
 ### Fixed
