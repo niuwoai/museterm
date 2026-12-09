@@ -96,11 +96,16 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     private var agentForegroundRunID = UUID()
     private var lastAgentSampleUptime: TimeInterval = -.infinity
 
-    func sampleAgentForeground(now: Date = Date()) {
+    func updateRuntimeForegroundPID(_ pid: pid_t?) {
+        guard let pid, pid > 0 else { return }
+        runtimeForegroundPID = pid
+    }
+
+    func sampleAgentForeground(now: Date = Date(), force: Bool = false) {
         guard session?.runtimeOwnsAgent != true else { return }
         guard case .localShell = session?.launchConfiguration else { return }
         let uptime = ProcessInfo.processInfo.systemUptime
-        guard uptime - lastAgentSampleUptime >= 1 else { return }
+        guard force || uptime - lastAgentSampleUptime >= 1 else { return }
         lastAgentSampleUptime = uptime
         guard didStart, terminalView.backendIsRunning else { return }
         let pid = runtimeHandle == nil ? tcgetpgrp(terminalView.backendChildFileDescriptor) : (runtimeForegroundPID ?? 0)

@@ -33,6 +33,7 @@ def mobile_tab_summary(tab)
   if agent.is_a?(Hash)
     fields["agentKind"] = agent["kind"] if agent["kind"].is_a?(String)
     fields["agentActivity"] = agent["activity"] if agent["activity"].is_a?(String)
+    fields["agentSource"] = agent["source"] if agent["source"].is_a?(String)
     fields["agentBlockReason"] = agent["blockReason"] if agent["blockReason"].is_a?(String)
   end
   fields
@@ -212,7 +213,7 @@ def mobile_control_call(name, args)
     agent = response["agent"]
     fields = response.slice("ok", "tabID").merge("action" => name)
     if agent.is_a?(Hash)
-      fields["agent"] = agent.slice("kind", "activity", "lastResult", "blockReason")
+      fields["agent"] = agent.slice("kind", "activity", "source", "lastResult", "blockReason")
       context = agent["context"]
       fields["agent"]["sessionID"] = context["sessionID"] if context.is_a?(Hash) && context.key?("sessionID")
     end
