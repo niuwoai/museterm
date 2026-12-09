@@ -25,7 +25,7 @@ extension TerminalWorkspace {
         var layout = projectLayout
         let live = Set(tabs.map(\.id) + sessionRegistry.locations.filter { $0.value == .detached }.map(\.key))
         for terminal in layout.terminalIDs where !live.contains(terminal) {
-            do { try layout.remove(terminal: terminal) }
+            do { try layout.remove(terminal: terminal, removeEmptyProject: true) }
             catch { NSLog("MuseTerm could not reconcile removed layout terminal") }
         }
         for tab in tabs where !layout.terminalIDs.contains(tab.id) {
@@ -128,8 +128,10 @@ extension TerminalWorkspace {
             guard alert.runModal() == .alertFirstButtonReturn else { return false }
         }
         for target in targets { closeProjectTerminal(target) }
-        do { _ = try projectLayout.removeProject(id) }
-        catch { NSLog("MuseTerm could not remove closed project"); return false }
+        if projectLayout.projects.contains(where: { $0.id == id }) {
+            do { _ = try projectLayout.removeProject(id) }
+            catch { NSLog("MuseTerm could not remove closed project"); return false }
+        }
         selectedID = projectLayout.focusedTerminalID
         return true
     }
