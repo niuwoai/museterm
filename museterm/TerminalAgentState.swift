@@ -231,9 +231,52 @@ nonisolated struct TerminalAgentScreenDetection {
 }
 
 nonisolated enum TerminalAgentScreenRules {
-    static let version = 2
+    static let version = 3
     static let maximumCharacters = 8_192
-    static let maximumLines = 12
+    static let maximumLines = 16
+
+    /// Approval prompts captured from real `agy` (Antigravity CLI) sessions. Command approvals and
+    /// MCP tool approvals use different wording; normalized boilerplate tokens from both samples let
+    /// similarity matching survive small phrasing changes while a live selection menu is still required.
+    static let agyApprovalReferenceSamples: [String] = [
+        """
+        Reason: the auto-run safety check did not reach a decision
+        Requesting permission for:
+          git worktree add -b feat/mcp-add-oauth .worktrees/feat-mcp-add-oauth origin/develop
+
+        Run this command?
+        > 1. Yes, run command
+          2. Yes, and always allow in this conversation for commands that start with 'git worktree'
+          3. Yes, and always allow for commands that start with 'git worktree' (Persist to settings.json)
+          4. No, cancel
+        """,
+        """
+        museterm/read_screen
+
+        Allow calling this tool?
+        > 1. Yes, allow tool call
+          2. Yes, and always allow tool 'museterm/read_screen' in this conversation
+          3. Yes, and always allow tool 'museterm/read_screen' (Persist to settings.json)
+          4. No, deny tool call
+          5. No, and always deny tool 'museterm/read_screen' in this conversation
+          6. No, and always deny tool 'museterm/read_screen' (Persist to settings.json)
+
+        ↑/↓ Navigate · tab Amend
+        """
+    ]
+
+    private static let agyReferenceTokenSets: [Set<String>] = agyApprovalReferenceSamples.map {
+        boilerplateTokens(from: normalizedLines($0))
+    }
+
+    private static let agyMinimumSimilarity = 0.45
+
+    private struct NumberedChoice {
+        let lineIndex: Int
+        let number: Int
+        let isSelected: Bool
+        let label: String
+    }
 
     static func kind(executable: String) -> TerminalAgentKind? {
         let name = URL(fileURLWithPath: executable).lastPathComponent
@@ -244,7 +287,7 @@ nonisolated enum TerminalAgentScreenRules {
         switch name {
         case "claude-code": return .claude
         case "codex-cli": return .codex
-        case "agy-cli", "antigravity": return .agy
+        case "agy-cli", "antigravity", "antigravity-cli": return .agy
         case "willdeep-cli": return .willdeep
         default:
             if name.hasPrefix("willdeep-") { return .willdeep }
@@ -263,8 +306,13 @@ nonisolated enum TerminalAgentScreenRules {
         guard kind != .willdeep else {
             return TerminalAgentScreenDetection(activity: .unknown, reason: .unrecognizedScreen)
         }
-        let lines = String(screen.suffix(maximumCharacters)).split(separator: "\n")
-            .suffix(maximumLines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let lines = normalizedLines(screen)
+        if kind == .agy {
+            if matchesAgyApproval(lines: lines) {
+                return TerminalAgentScreenDetection(activity: .blocked, blockReason: .approval, reason: .screenApproval)
+            }
+            return TerminalAgentScreenDetection(activity: .unknown, reason: .unrecognizedScreen)
+        }
         // Require a visible, selected choice at the live bottom, not an isolated phrase in a log.
         let selectedApproval = lines.contains {
             ["❯ 1. Yes", "› 1. Yes, proceed (y)", "❯ 1. 是", "› 1. 是，继续 (y)"].contains($0)
@@ -277,6 +325,154 @@ nonisolated enum TerminalAgentScreenRules {
         // Question and work state remain unknown until an integration reports them. Broad text
         // matching ("thinking", "?", "done") is intentionally excluded.
         return TerminalAgentScreenDetection(activity: .unknown, reason: .unrecognizedScreen)
+    }
+
+    static func agyApprovalSimilarity(screen: String) -> Double {
+        agyApprovalSimilarity(lines: normalizedLines(screen))
+    }
+
+    private static func normalizedLines(_ screen: String) -> [String] {
+        Array(
+            String(screen.suffix(maximumCharacters))
+                .split(separator: "\n")
+                .map { stripOptionalBoxBorder(String($0)) }
+                .filter { !$0.isEmpty }
+                .suffix(maximumLines)
+        )
+    }
+
+    private static func stripOptionalBoxBorder(_ line: String) -> String {
+        var trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        let boxBorders: Set<Character> = ["│", "┃", "║"]
+        if let first = trimmed.first, boxBorders.contains(first) {
+            trimmed.removeFirst()
+        }
+        if let last = trimmed.last, boxBorders.contains(last) {
+            trimmed.removeLast()
+        }
+        // A pair of ASCII pipes is common in tmux/terminal-frame captures; a single pipe is kept
+        // so shell pipelines in ordinary output are not mistaken for a frame.
+        if trimmed.first == "|", trimmed.last == "|", trimmed.count > 1 {
+            trimmed.removeFirst()
+            trimmed.removeLast()
+        }
+        return trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func matchesAgyApproval(lines: [String]) -> Bool {
+        let choices = lines.enumerated().compactMap { parseChoice(line: $0.element, lineIndex: $0.offset) }
+        guard let firstChoiceIndex = choices.first?.lineIndex else { return false }
+        // Exactly one numbered choice must carry a live selection cursor. This rejects plain logs,
+        // markdown quotes and menus whose selected row scrolled out of the live window.
+        guard choices.filter(\.isSelected).count == 1 else { return false }
+        guard choices.contains(where: { isAffirmativeChoice($0.label) }) else { return false }
+        guard choices.contains(where: { isRejectionChoice($0.label) }) else { return false }
+        let headerLines = lines.prefix(firstChoiceIndex)
+        if headerLines.contains(where: isApprovalHeader) { return true }
+        return agyApprovalSimilarity(lines: lines) >= agyMinimumSimilarity
+    }
+
+    private static func parseChoice(line: String, lineIndex: Int) -> NumberedChoice? {
+        var remaining = line[...]
+        var isSelected = false
+        if let first = remaining.first, first == ">" || first == "❯" || first == "›" {
+            isSelected = true
+            remaining = remaining.dropFirst().drop(while: \.isWhitespace)
+        }
+        guard let digit = remaining.first, let number = digit.wholeNumberValue, (1...9).contains(number) else {
+            return nil
+        }
+        remaining = remaining.dropFirst()
+        guard remaining.first == "." else { return nil }
+        let label = remaining.dropFirst().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty else { return nil }
+        return NumberedChoice(lineIndex: lineIndex, number: number, isSelected: isSelected, label: label)
+    }
+
+    private static func isAffirmativeChoice(_ label: String) -> Bool {
+        let lower = label.lowercased()
+        let englishPrefixes = ["yes", "allow", "approve"]
+        if englishPrefixes.contains(where: { lower == $0 || lower.hasPrefix("\($0),") || lower.hasPrefix("\($0) ") }) {
+            return true
+        }
+        let chinesePrefixes = ["是", "允许", "同意"]
+        return chinesePrefixes.contains(where: { label == $0 || label.hasPrefix("\($0)，") || label.hasPrefix("\($0),") || label.hasPrefix("\($0) ") })
+    }
+
+    private static func isRejectionChoice(_ label: String) -> Bool {
+        let lower = label.lowercased()
+        let englishPrefixes = ["no", "cancel", "deny", "reject"]
+        if englishPrefixes.contains(where: { lower == $0 || lower.hasPrefix("\($0),") || lower.hasPrefix("\($0) ") }) {
+            return true
+        }
+        let chinesePrefixes = ["否", "取消", "拒绝"]
+        return chinesePrefixes.contains(where: { label == $0 || label.hasPrefix("\($0)，") || label.hasPrefix("\($0),") || label.hasPrefix("\($0) ") })
+    }
+
+    private static func isApprovalHeader(_ line: String) -> Bool {
+        let exact: Set<String> = [
+            "Run this command?",
+            "Requesting permission for:",
+            "Do you want to proceed?",
+            "Would you like to run the following command?",
+            "Allow calling this tool?",
+            "是否继续？",
+            "允许调用此工具？"
+        ]
+        if exact.contains(line) { return true }
+        let lower = line.lowercased()
+        if lower.hasPrefix("requesting permission") { return true }
+        guard lower.hasSuffix("?") || line.hasSuffix("？") else { return false }
+        let cues = ["run this", "allow", "approve", "permission", "proceed", "confirm", "execute", "call this tool", "继续", "允许", "执行", "调用"]
+        return cues.contains { lower.contains($0) || line.contains($0) }
+    }
+
+    private static func agyApprovalSimilarity(lines: [String]) -> Double {
+        let candidate = boilerplateTokens(from: lines)
+        guard !candidate.isEmpty else { return 0 }
+        return agyReferenceTokenSets.map { reference in
+            guard !reference.isEmpty else { return 0.0 }
+            return Double(candidate.intersection(reference).count) / Double(reference.count)
+        }.max() ?? 0
+    }
+
+    private static func boilerplateTokens(from lines: [String]) -> Set<String> {
+        var tokens: Set<String> = []
+        var skipNextPayloadLine = false
+        for line in lines {
+            if skipNextPayloadLine {
+                skipNextPayloadLine = false
+                if !line.hasSuffix("?") && parseChoice(line: line, lineIndex: 0) == nil {
+                    continue
+                }
+            }
+            if line.lowercased().hasPrefix("requesting permission") {
+                skipNextPayloadLine = true
+            }
+            let stripped = stripQuotedSegments(line).lowercased()
+            for word in stripped.split(whereSeparator: { !$0.isLetter }) where word.count >= 2 {
+                tokens.insert(String(word))
+            }
+        }
+        return tokens
+    }
+
+    private static func stripQuotedSegments(_ text: String) -> String {
+        var result = ""
+        var activeQuote: Character?
+        for character in text {
+            if let quote = activeQuote {
+                if character == quote { activeQuote = nil }
+                continue
+            }
+            if character == "'" || character == "\"" {
+                activeQuote = character
+                result.append(" ")
+                continue
+            }
+            result.append(character)
+        }
+        return result
     }
 }
 
