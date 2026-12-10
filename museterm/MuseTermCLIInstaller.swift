@@ -445,9 +445,80 @@ def environment_mcp_token
   token.empty? ? nil : token
 end
 
+# Stable reason codes for read paths. Callers must branch on these instead of matching prose:
+# the message text is localised and redaction-sensitive, the code is contract.
+module ToolErrorCodes
+  STATE_MISSING = "tool_state_missing"
+  STATE_STALE = "tool_state_stale"
+  STATE_UNREADABLE = "tool_state_unreadable"
+  TAB_NOT_FOUND = "tool_tab_not_found"
+  APP_NOT_RESPONDING = "tool_app_not_responding"
+  APP_REQUEST_FAILED = "tool_app_request_failed"
+end
+
+class ToolError < StandardError
+  attr_reader :code, :detail
+
+  def initialize(code, message, detail = nil)
+    @code = code
+    @detail = detail
+    super(message)
+  end
+
+  # Machine-readable companion so an agent never has to parse a sentence.
+  def to_payload
+    payload = { "errorCode" => code, "error" => message }
+    detail.is_a?(Hash) ? payload.merge(detail) : payload
+  end
+end
+
+def state_age_seconds
+  return nil unless File.file?(STATE)
+  Time.now.to_f - File.mtime(STATE).to_f
+rescue StandardError
+  nil
+end
+
+TOOL_STATE_STALE_SECONDS = 60
+
 def read_state
-  raise "MuseTerm is not publishing tool state yet. Open MuseTerm first." unless File.file?(STATE)
-  redact_tool_payload(JSON.parse(File.read(STATE)))
+  unless File.file?(STATE)
+    raise ToolError.new(
+      ToolErrorCodes::STATE_MISSING,
+      "MuseTerm is not publishing tool state yet. Open MuseTerm first."
+    )
+  end
+
+  begin
+    raw = File.read(STATE)
+  rescue SystemCallError, IOError => error
+    raise ToolError.new(
+      ToolErrorCodes::STATE_UNREADABLE,
+      "MuseTerm tool state exists but could not be read: #{error.message}",
+      "path" => STATE
+    )
+  end
+
+  begin
+    state = JSON.parse(raw)
+  rescue JSON::ParserError => error
+    # A truncated or half-written snapshot is a distinct failure from a missing one:
+    # the app is alive but its writer lost the race, which a retry can fix.
+    raise ToolError.new(
+      ToolErrorCodes::STATE_UNREADABLE,
+      "MuseTerm tool state is not valid JSON: #{error.message}",
+      "path" => STATE
+    )
+  end
+
+  age = state_age_seconds
+  raise ToolError.new(
+    ToolErrorCodes::STATE_STALE,
+    "MuseTerm has not refreshed tool state for #{age.to_i} seconds. The app may have quit or stopped responding.",
+    "stateAgeSeconds" => age.to_i
+  ) if age && age > TOOL_STATE_STALE_SECONDS
+
+  redact_tool_payload(state)
 end
 
 def selected_tab(state, selector)
@@ -687,7 +758,12 @@ def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, submit: nil
   end
   response
 rescue Timeout::Error
-  raise "MuseTerm did not answer the tool request in time."
+  raise ToolError.new(
+    ToolErrorCodes::APP_NOT_RESPONDING,
+    "MuseTerm did not answer the tool request in time.",
+    "action" => action,
+    "timeoutSeconds" => timeout_seconds
+  )
 ensure
   if (EXPIRING_TOOL_ACTIONS + ["project_layout", "secret_generate"]).include?(action) && !received
     FileUtils.rm_f(request_path) if request_path
@@ -702,8 +778,17 @@ end
 
 def require_tab(state, selector)
   tab = selected_tab(state, selector)
-  raise "No MuseTerm tab matched #{selector.inspect}." unless tab
-  tab
+  return tab if tab
+
+  # Distinguish "you named a tab that is gone" from "you named a tab that never existed":
+  # an agent that just switched tabs needs the current list, not a blind retry.
+  known = (state["tabs"] || []).map { |item| item["id"] }.compact
+  raise ToolError.new(
+    ToolErrorCodes::TAB_NOT_FOUND,
+    "No MuseTerm tab matched #{selector.inspect}.",
+    "selector" => selector.to_s,
+    "availableTabIDs" => known
+  )
 end
 
 def check_empty_screen_error!(tab, selector)
