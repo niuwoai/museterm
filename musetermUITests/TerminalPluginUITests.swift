@@ -45,17 +45,17 @@ final class TerminalPluginUITests: XCTestCase {
         }
 
         let result = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label CONTAINS %@", "\"activity\"")
+            NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "\"activity\"", "\"activity\"")
         ).firstMatch
         if !result.waitForExistence(timeout: 10) {
             testButton.swipeUp()
             let diagnostic = app.descendants(matching: .any).matching(
-                NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@",
-                            "plugin_screen_test", "Select a local tab")
+                NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@ OR label CONTAINS %@ OR value CONTAINS %@",
+                            "plugin_screen_test", "plugin_screen_test", "Select a local tab", "Select a local tab")
             ).firstMatch
             print(app.debugDescription)
             XCTFail("Expected the fixture classifier's JSON; status="
-                + (diagnostic.exists ? diagnostic.label : "none"))
+                + (diagnostic.exists ? (diagnostic.label.isEmpty ? diagnostic.value as? String ?? "" : diagnostic.label) : "none"))
         }
     }
 

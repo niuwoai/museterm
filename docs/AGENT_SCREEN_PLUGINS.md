@@ -201,6 +201,10 @@ flowchart LR
 | SDK | `npm/museterm-plugin` 的类型与 JSON Schema | `screenProviders` 类型、`classifyScreen` 入参/返回值类型，版本升到 0.2.0-rc1 |
 | 调试 | 设置页插件列表、宿主日志 | “用当前屏幕测试”按钮与开发 CLI |
 
+## 示例插件
+
+`@example/museterm-agy-screen`（源码：<https://github.com/niuwoai/museterm-plugin-agy-screen>）声明 `kinds: ["agy"]` 和 `agent.screen.read`，识别 `Allow calling this tool?` 菜单。编译结果通过索引仓库的 `plugins/@example/museterm-agy-screen/` 分发；截图正负例测试在插件仓库的 `npm test`。安装并启用后，设置页的“用当前屏幕测试”或 `museterm plugin screen --plugin @example/museterm-agy-screen` 可以直接查看分类器结果。
+
 ## 风险
 
 - **屏幕内容泄露**：存活尾部可能包含回显中的密码、聊天正文、MCP 工具参数、`env`/`cat .env` 输出。现有 `TerminalSecretBoundary.redact` 是尽力而为，识别不了 `AWS_SECRET_ACCESS_KEY`、`MYSQL_PWD`、任意高熵串或 Base64；同意文案不能暗示已脱敏。真正的缓解手段只有：只给存活尾部、只在声明 kind 上调用、明确 opt-in、沙箱禁止网络和保险箱。
