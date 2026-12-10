@@ -117,13 +117,14 @@ final class TerminalSidebarRowStateTests: XCTestCase {
         }
         try report(1, title: "Build", activity: .working)
         try report(2, title: " Build ", activity: .working)
-        XCTAssertEqual(values.count, 1)
+        XCTAssertEqual(values.count, 2)
         XCTAssertEqual(session.agentStatus?.reportSequence, 2)
         try report(3, title: "Test", activity: .working)
         try report(4, title: "Test", activity: .idle)
-        XCTAssertEqual(values.count, 3)
-        XCTAssertEqual(values.map { $0.agent?.status.context?.title }, ["Build", "Test", "Test"])
-        XCTAssertEqual(values.map(\.agentSessionTitle), ["Build", "Test", "Test"])
+        XCTAssertEqual(values.count, 4)
+        XCTAssertEqual(values.map { $0.agent?.status.context?.title }, ["Build", " Build ", "Test", "Test"])
+        XCTAssertEqual(values.map(\.agentTaskID), ["task-1", "task-2", "task-3", "task-4"])
+        XCTAssertEqual(values.map(\.agentSessionTitle), ["Build", "Build", "Test", "Test"])
         XCTAssertEqual(values.last?.agent?.status.activity, .idle)
     }
 

@@ -1216,6 +1216,7 @@ final class TerminalSession: ObservableObject, Identifiable {
             labels: sidebarLabels,
             shellName: shellName,
             agent: agentStatus.map(TerminalAgentBadge.Presentation.init),
+            agentTaskID: sidebarAgentTaskID,
             agentSessionTitle: agentSessionTitle,
             contextTags: displayContextTags,
             isRunning: sidebarShowsRunning,
@@ -1229,14 +1230,21 @@ final class TerminalSession: ObservableObject, Identifiable {
         .init(title: tabTitle, subtitle: tabSubtitle)
     }
 
+    private var sidebarAgentTaskID: String? {
+        guard let status = agentStatus, status.activity != .exited else { return nil }
+        return status.context?.taskID
+    }
+
     private func updateSidebarPresentation() {
         let nextLabels = sidebarLabels
         let nextAgent = agentStatus.map(TerminalAgentBadge.Presentation.init)
+        let nextTaskID = sidebarAgentTaskID
         let nextAgentTitle = agentSessionTitle
         let nextContextTags = displayContextTags
         sidebarRow.update { value in
             value.labels = nextLabels
             value.agent = nextAgent
+            value.agentTaskID = nextTaskID
             value.agentSessionTitle = nextAgentTitle
             value.contextTags = nextContextTags
         }
