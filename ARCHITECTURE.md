@@ -16,6 +16,8 @@ GitHub Actions 的 Release Checks 仅执行 Ruby 元数据／标签检查与回�
 
 ## MCP 身份、传输与终端执行上下文
 
+`refresh_state` 读取标签、终端尺寸、隧道状态与 Agent 签名；只有最近一次成功落盘的签名和快照序号仍匹配、且 `state.json` 仍是权限 `0600` 的普通文件时，才等待串行写入队列排空并仅更新时间戳，避免反复生成、脱敏和写出完整快照。其余情况，包括签名变化、写盘失败或文件缺失／被替换，都会重新生成并原子写出脱敏快照，客户端收到响应后读取状态文件。目录 watcher 不对已经同步发布的刷新或移动标签创建再强制写第二次；其他请求的已有强制刷新行为不变。
+
 CLI/MCP 的工具桥按 principal 鉴权：旧 Keychain 配对保留既有行为；独立 token 记录有效期、传输范围、工具权限、录制 UUID 策略与目标上下文策略，文件仅保存 bearer 摘要。stdio 可通过环境 bearer 使用 token，HTTP 入口为 `MCPHTTPManager` 管理的 loopback Streamable HTTP（`2025-11-25`，JSON 或有限 SSE，逐请求鉴权与会话隔离），默认关闭。
 
 终端安全上下文由录制显式标记与按实际 SSH 配置目标匹配的 hook 规则合并，存于 runtime 独立的权威状态（绑定 tab UUID／generation／revision）。受限 token 在上下文冲突或 unknown 时拒绝；写入前持久化标记，冲突时撤销租约并清空待写队列；重连保留标记并降为 unknown，仅本机显式确认可清除。

@@ -803,6 +803,8 @@ final class TerminalToolBridge {
     private let decoder = JSONDecoder()
     private let maxHistoryCharacters = 240_000
     private var snapshotSequence = 0
+    private var lastPersistedSignature: Int?
+    private var lastPersistedSequence = 0
     private var lastWrittenStructuralSignature: Int?
     private var lastResponsePrune = Date.distantPast
     private var lastRuntimeWrite = Date.distantPast
@@ -1190,17 +1192,22 @@ final class TerminalToolBridge {
             hasher.combine(tab.tabTitle)
             hasher.combine(tab.toolStateText)
             hasher.combine(tab.commandBlocks.count)
+            hasher.combine(tab.sessionTunnelStatus)
+            hasher.combine(tab.controller.terminalColumns)
+            hasher.combine(tab.controller.terminalRows)
         }
         return hasher.finalize()
     }
 
-    private func writeState(synchronous: Bool = false) {
-        guard let workspace else { return }
+    @discardableResult
+    private func writeState(synchronous: Bool = false) -> Bool {
+        guard let workspace else { return false }
         snapshotSequence += 1
+        let sequence = snapshotSequence
         var state = TerminalToolState(
             app: "MuseTerm",
             version: AppVersion.value,
-            snapshotSequence: snapshotSequence,
+            snapshotSequence: sequence,
             updatedAt: Date(),
             selectedTabID: workspace.selectedTab?.id.uuidString,
             sessionTunnelPresets: workspace.sessionTunnelPresets,
@@ -1211,6 +1218,9 @@ final class TerminalToolBridge {
         state.attentionItems = workspace.sessionRegistry.attention.activeItems
         state.projectLayout = workspace.projectLayout
         state.capabilities = ["agent-state-v1", "session-events-v1", "attention-v1", "wait-v1"]
+        // Building the first snapshot materializes the history cache and advances
+        // contentRevision; record what was actually published, not the earlier signature.
+        let publishedSignature = stateSignature(workspace: workspace)
         let data: Data
         do {
             // JSON 编码依赖默认 MainActor 隔离下生成的 Codable conformance；先在主线程完成，
@@ -1221,22 +1231,72 @@ final class TerminalToolBridge {
             data = try encoder.encode(state)
         } catch {
             NSLog("MuseTerm tool bridge failed to encode state: \(error.localizedDescription)")
-            return
+            return false
         }
         let destination = location.stateFile
-        let persist = {
+        let persist = { () -> Bool in
             do {
                 let safe = try TerminalSecretBoundary.redactJSON(data, prettyPrinted: true)
                 try TerminalToolPrivateWriter.write(safe, to: destination)
+                return true
             } catch {
                 NSLog("MuseTerm tool bridge failed to write state: \(error.localizedDescription)")
+                return false
             }
         }
         if synchronous {
-            stateWriteQueue.sync(execute: persist)
-        } else {
-            stateWriteQueue.async(execute: persist)
+            let persisted = stateWriteQueue.sync(execute: persist)
+            if persisted { markPersisted(signature: publishedSignature, sequence: sequence) }
+            return persisted
         }
+        stateWriteQueue.async { [weak self] in
+            guard persist() else { return }
+            Task { @MainActor [weak self] in
+                self?.markPersisted(signature: publishedSignature, sequence: sequence)
+            }
+        }
+        return true
+    }
+
+    private func markPersisted(signature: Int, sequence: Int) {
+        // A queued completion may arrive after a newer synchronous write.
+        guard sequence >= lastPersistedSequence else { return }
+        lastPersistedSignature = signature
+        lastPersistedSequence = sequence
+    }
+
+    /// A refresh with unchanged state only needs a new file timestamp. Wait for any
+    /// pending write first so the response never precedes its published snapshot.
+    private func refreshStateSynchronously() {
+        guard let workspace else { return }
+        let signature = stateSignature(workspace: workspace)
+        if lastPersistedSignature == signature,
+           lastPersistedSequence == snapshotSequence,
+           lastWrittenStructuralSignature == structuralStateSignature(workspace: workspace) {
+            let stateFile = location.stateFile
+            let refreshed = stateWriteQueue.sync { () -> Bool in
+                // A replaced, widened or symlinked file must go back through the private writer.
+                guard Self.isPrivateRegularFile(stateFile) else { return false }
+                do {
+                    try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: stateFile.path)
+                    return true
+                } catch {
+                    NSLog("MuseTerm tool bridge could not refresh state timestamp: \(error.localizedDescription)")
+                    return false
+                }
+            }
+            if refreshed { return }
+        }
+        writeStateIfNeeded(force: true, synchronous: true)
+    }
+
+    private nonisolated static func isPrivateRegularFile(_ url: URL) -> Bool {
+        // lstat deliberately does not follow links: a symlink is not a publishable state file.
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return false }
+        return (info.st_mode & S_IFMT) == S_IFREG
+            && (info.st_mode & 0o777) == 0o600
+            && info.st_uid == getuid()
     }
 
     @discardableResult
@@ -1322,7 +1382,10 @@ final class TerminalToolBridge {
 
             if let response, !suppressResponse { write(response: response) }
             try? manager.removeItem(at: file)
-            handledCount += 1
+            // These actions already publish their own synchronous state before replying.
+            if response?.action != "refresh_state" && response?.action != "create_mobile_tab" {
+                handledCount += 1
+            }
         }
         return handledCount
     }
@@ -1904,7 +1967,7 @@ final class TerminalToolBridge {
             if workspace.sessionRegistry.agentMonitoringEnabled {
                 for session in workspace.sessionRegistry.sessions.values { session.sampleAgentIfControllerExists() }
             }
-            writeStateIfNeeded(force: true, synchronous: true)
+            refreshStateSynchronously()
             return TerminalToolResponse(id: request.id, ok: true, snapshotSequence: snapshotSequence,
                 action: request.action, message: "refreshed", error: nil)
         }
