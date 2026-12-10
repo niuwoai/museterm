@@ -16,10 +16,15 @@ extension TerminalAgentSnapshot {
 
 extension TerminalSession {
     func observedAgentCommandID(kind: TerminalAgentKind) -> UUID? {
+        guard let active = activeObservedAgentCommand(), active.kind == kind else { return nil }
+        return active.id
+    }
+
+    func activeObservedAgentCommand() -> (kind: TerminalAgentKind, id: UUID)? {
         guard let block = commandBlocks.last, block.endedAt == nil,
               block.commandStartSource == .shellIntegration,
-              TerminalAgentScreenRules.launchedKind(command: block.command) == kind else { return nil }
-        return block.id
+              let kind = TerminalAgentScreenRules.launchedKind(command: block.command) else { return nil }
+        return (kind, block.id)
     }
     func bindAgent(kind: TerminalAgentKind, onlyIfUnbound: Bool = false, now: Date = Date()) throws -> TerminalAgentGrant {
         guard case .running = state else { throw TerminalAgentReportError.unavailable }
@@ -46,6 +51,7 @@ extension TerminalSession {
     }
 
     func observeAgentForeground(kind: TerminalAgentKind?, processRunID: UUID, screen: String,
+                                source: TerminalAgentSource = .foregroundProcess,
                                 screenTitle: String? = nil,
                                 detection: TerminalAgentScreenDetection? = nil,
                                 now: Date) {
@@ -60,7 +66,7 @@ extension TerminalSession {
         }
         updateAgent {
             guard let kind else { $0.foregroundLost(now: now); return }
-            $0.observe(kind: kind, runID: processRunID, source: .foregroundProcess,
+            $0.observe(kind: kind, runID: processRunID, source: source,
                        screen: screen, now: now, classify: classify)
         }
     }

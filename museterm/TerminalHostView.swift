@@ -124,6 +124,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             return
         }
         let pid = runtimeHandle == nil ? tcgetpgrp(terminalView.backendChildFileDescriptor) : (runtimeForegroundPID ?? 0)
+        let shellPID = runtimeHandle == nil ? terminalView.backendShellPID : (session?.runtimeInfo?.pid ?? 0)
         if agentForegroundPID != pid {
             agentForegroundPID = pid
             agentForegroundRunID = UUID()
@@ -136,10 +137,13 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         let aliasKind = builtInKind == nil
             ? TerminalPluginScreenRegistry.aliasKind(forExecutable: executable, plugins: screenPlugins)
             : nil
-        let kind = builtInKind ?? aliasKind
+        let activeCommand = builtInKind == nil && aliasKind == nil && pid > 0 && shellPID > 0 && pid != shellPID
+            ? session?.activeObservedAgentCommand() : nil
+        let kind = builtInKind ?? aliasKind ?? activeCommand?.kind
+        let source: TerminalAgentSource = builtInKind != nil || aliasKind != nil ? .foregroundProcess : .shellCommand
         agentForegroundKind = kind
         agentForegroundName = executable
-        let runID = kind.flatMap { session?.observedAgentCommandID(kind: $0) } ?? agentForegroundRunID
+        let runID = activeCommand?.id ?? kind.flatMap { session?.observedAgentCommandID(kind: $0) } ?? agentForegroundRunID
         if pluginScreenEvidence?.runID != runID || pluginScreenEvidence?.kind != kind {
             pluginScreenEvidence = nil
         }
@@ -164,7 +168,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             }
         }
         session?.observeAgentForeground(kind: kind, processRunID: runID,
-            screen: screen, screenTitle: screenTitle, detection: detection, now: now)
+            screen: screen, source: source, screenTitle: screenTitle, detection: detection, now: now)
 
         if let kind, let detection, detection.activity == .unknown, !screen.isEmpty,
            !hasFreshPluginEvidence,
@@ -198,7 +202,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                     detection: pluginDetection, capturedAt: Date()
                 )
                 session.observeAgentForeground(kind: kind, processRunID: runID,
-                    screen: screen, screenTitle: screenTitle,
+                    screen: screen, source: source, screenTitle: screenTitle,
                     detection: pluginDetection, now: Date())
             }
         }
@@ -2386,8 +2390,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             }
             if !handle.createdNewPTY { self.finishStartupPromptDeduplication() }
             session.runtimeOwnsTerminalAttention = handle.features.contains(TerminalRuntimeLimits.terminalAttentionFeature)
-            if session.runtimeOwnsTerminalAttention { session.attentionStore?.markRuntimeAuthorityExternal(tabID: session.id) }
-            else if info.agent != nil || session.runtimeOwnsAgent { session.attentionStore?.markAgentAuthorityExternal(tabID: session.id) }
+            if session.runtimeOwnsTerminalAttention { session.attentionStore?.markTerminalAuthorityExternal(tabID: session.id) }
+            if info.agent != nil || session.runtimeOwnsAgent { session.attentionStore?.markAgentAuthorityExternal(tabID: session.id) }
             if let preferences = self.preferences { handle.configureReminders(.init(preferences: preferences)) }
             session.runtimeRestoreHidden = false
             session.runtimeRequiresExisting = true
@@ -2409,7 +2413,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                 session.runtimeConnectionIssue = nil
             }
             if session.runtimeOwnsAgent || session.runtimeOwnsTerminalAttention {
-                session.attentionStore?.adoptAgentItems(response.attention ?? [], tabID: session.id, cursor: response.eventHead)
+                session.attentionStore?.adoptAgentItems(response.attention ?? [], tabID: session.id, cursor: response.eventHead,
+                    includeAgent: session.runtimeOwnsAgent)
             }
             if let grid = response.outputGrid, appliedGrid != grid {
                 self.terminalView.applyGridSize(cols: grid.columns, rows: grid.rows)
@@ -2503,7 +2508,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                 if case .failure(TerminalRuntimeConnectionError.rejected(let code)) = result,
                    code == TerminalRuntimeSessionHandle.acknowledgementPendingCode { return }
                 if case .success(let response) = result, let session {
-                    session.attentionStore?.adoptAgentItems(response.attention ?? [], tabID: session.id, cursor: response.eventHead)
+                    session.attentionStore?.adoptAgentItems(response.attention ?? [], tabID: session.id, cursor: response.eventHead,
+                        includeAgent: session.runtimeOwnsAgent)
                 } else { session?.runtimeConnectionIssue = .disconnected }
             }
             return true
