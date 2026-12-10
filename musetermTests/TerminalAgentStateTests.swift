@@ -206,6 +206,101 @@ final class TerminalAgentStateTests: XCTestCase {
         XCTAssertNil(monitor.snapshot)
     }
 
+    func testAgyMCPToolApprovalMatchesScreenshotAndVariants() throws {
+        let screenshot = """
+        museterm/read_screen
+
+        Allow calling this tool?
+        > 1. Yes, allow tool call
+          2. Yes, and always allow tool 'museterm/read_screen' in this conversation
+          3. Yes, and always allow tool 'museterm/read_screen' (Persist to settings.json)
+          4. No, deny tool call
+          5. No, and always deny tool 'museterm/read_screen' in this conversation
+          6. No, and always deny tool 'museterm/read_screen' (Persist to settings.json)
+
+        ↑/↓ Navigate · tab Amend
+        """
+        func detection(_ screen: String) -> TerminalAgentScreenDetection {
+            TerminalAgentScreenRules.detect(kind: .agy, screen: screen)
+        }
+
+        let exact = detection(screenshot)
+        XCTAssertEqual(exact.activity, .blocked)
+        XCTAssertEqual(exact.blockReason, .approval)
+        XCTAssertEqual(exact.reason, .screenApproval)
+
+        let differentTool = screenshot.replacingOccurrences(of: "museterm/read_screen", with: "filesystem/write_file")
+        XCTAssertEqual(detection(differentTool).blockReason, .approval)
+
+        let rephrasedOptions = """
+        screenshot/capture
+
+        Allow calling this tool?
+        > 1. Yes, allow this call
+          2. Yes, always allow this call in this conversation
+          3. Yes, always allow this call (Persist to settings.json)
+          4. No, deny this call
+          5. No, deny this call in this conversation
+        """
+        XCTAssertEqual(detection(rephrasedOptions).blockReason, .approval)
+
+        let borderedAndWrapped = """
+        │ Allow calling this tool?                                                     │
+        │ > 1. Yes, allow tool call                                                     │
+        │   2. Yes, and always allow tool 'museterm/read_screen' in this                │
+        │      conversation                                                             │
+        │   3. Yes, and always allow tool 'museterm/read_screen'                        │
+        │      (Persist to settings.json)                                               │
+        │   4. No, deny tool call                                                       │
+        """
+        XCTAssertEqual(detection(borderedAndWrapped).blockReason, .approval)
+
+        let asciiBorder = """
+        | Allow calling this tool? |
+        | > 1. Yes, allow tool call |
+        |   2. Yes, and always allow tool 'museterm/read_screen' in this conversation |
+        |   4. No, deny tool call |
+        """
+        XCTAssertEqual(detection(asciiBorder).blockReason, .approval)
+
+        let movedCursor = """
+        Allow calling this tool?
+          1. Yes, allow tool call
+        > 2. Yes, and always allow tool 'museterm/read_screen' in this conversation
+          4. No, deny tool call
+        """
+        XCTAssertEqual(detection(movedCursor).blockReason, .approval)
+
+        let negatives = [
+            "Allow calling this tool?",
+            "museterm/read_screen\nAllow calling this tool?\n1. Yes, allow tool call\n4. No, deny tool call",
+            "museterm/read_screen\nAllow calling this tool?\n> 1. Yes, allow tool call",
+            "museterm/read_screen\nAllow calling this tool?\n> 1. Yes, allow tool call\n> 4. No, deny tool call",
+            "museterm/read_screen\nAllow calling this tool?\n> 1. Maybe\n4. No, deny tool call",
+            screenshot + String(repeating: "\nordinary output", count: 20),
+            "notes\n> 1. Yes, this tool is allowed\n2. No bug here\nordinary log"
+        ]
+        for screen in negatives {
+            XCTAssertEqual(detection(screen).activity, .unknown, screen)
+        }
+        XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .willdeep, screen: screenshot).activity, .unknown)
+    }
+
+    func testAgyMCPToolApprovalSurvivesTrailingBlankRowsInLiveScreen() {
+        var monitor = TerminalAgentMonitor()
+        let runID = UUID()
+        let screen = """
+        Allow calling this tool?
+        > 1. Yes, allow tool call
+          2. Yes, and always allow tool 'museterm/read_screen' in this conversation
+          4. No, deny tool call
+        """
+        let withBlankRows = screen + "\n\n\n\n\n\n"
+        monitor.observe(kind: .agy, runID: runID, source: .foregroundProcess, screen: withBlankRows, now: now)
+        XCTAssertEqual(monitor.snapshot?.activity, .blocked)
+        XCTAssertEqual(monitor.snapshot?.blockReason, .approval)
+    }
+
     func testSSHRequiresExplicitReportingInsteadOfLocalHeuristics() throws {
         let profile = SSHConnectionProfile(name: "fixture", host: "localhost", user: "fixture")
         let session = TerminalSession(sequence: 1, launchConfiguration: .ssh(profile))

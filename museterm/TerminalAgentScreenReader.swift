@@ -19,10 +19,14 @@ enum TerminalAgentScreenReader {
             if terminal.getScrollInvariantLine(row: middle) == nil { high = middle }
             else { low = middle }
         }
-        let first = max(start, high - min(terminal.rows, TerminalAgentScreenRules.maximumLines))
-        let text = (first..<high).compactMap {
+        // Read only the live viewport; the 16-line budget is applied to non-empty lines so trailing
+        // blank rows in a tall TUI cannot push the approval header or selection out of the window.
+        let limit = TerminalAgentScreenRules.maximumLines
+        let first = max(start, high - terminal.rows)
+        let lines = (first..<high).compactMap {
             terminal.getScrollInvariantLine(row: $0)?.translateToString(trimRight: true)
-        }.joined(separator: "\n")
+        }.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let text = lines.suffix(limit).joined(separator: "\n")
         return String(text.suffix(TerminalAgentScreenRules.maximumCharacters))
     }
 
@@ -31,13 +35,16 @@ enum TerminalAgentScreenReader {
     /// so a scrolled-back viewport is not mistaken for the agent's current screen.
     static func liveTail(_ view: TerminalView) -> String {
         let limit = TerminalAgentScreenRules.maximumLines
-        guard let snapshot = view.terminalContentSnapshot(region: .history(maximumScrollbackRows: limit - 1)) else {
+        // The live viewport only: never scrollback. Blank viewport rows are dropped before the
+        // 16-line budget is applied, so a tall terminal with trailing blanks still yields the menu.
+        guard let snapshot = view.terminalContentSnapshot(region: .history(maximumScrollbackRows: 0)) else {
             return ""
         }
         let live = snapshot.rows
-            .filter { $0.absoluteRow >= snapshot.liveTopRow - (limit - 1) }
-            .suffix(limit)
+            .filter { $0.absoluteRow >= snapshot.liveTopRow }
             .map { terminalReplacingNulls($0.text) }
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .suffix(limit)
             .joined(separator: "\n")
         return String(live.suffix(TerminalAgentScreenRules.maximumCharacters))
     }

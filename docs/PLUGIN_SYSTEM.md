@@ -271,7 +271,7 @@ P0 的校验已经能拒绝：缺字段、缺 `en` 或 `zh-Hans`、四项之外�
 
 **P4，录制观察。宿主已写入。** 只在保存完成之后发元数据。请求只带白名单字段：`id`、`title`、`eventCount`、`durationMilliseconds`、`hasProtectedInput`、`requiresUserAuthentication`、`allowsAutomationPlayback`。测试确认载荷没有 `events` 和 `protectedBytesReference`。回放、Touch ID 和自动化开关的既有测试这次没有重跑。
 
-以后才考虑：按查询动态出行、读屏幕、网络、密码偏好、带哈希确认的项目级插件、插件视图、商店。插件不注册 MCP 工具。外部代理仍走现有工具桥；以后若要让宿主模型调用插件命令，也是宿主去调，不把工具桥令牌交给插件。
+以后才考虑：按查询动态出行、读屏幕、网络、密码偏好、带哈希确认的项目级插件、插件视图、商店。插件不注册 MCP 工具。外部代理仍走现有工具桥；以后若要让宿主模型调用插件命令，也是宿主去调，不把工具桥令牌交给插件。Agent 屏幕探测插件的最小扩展点、权限边界与失败降级见 [AGENT_SCREEN_PLUGINS.md](AGENT_SCREEN_PLUGINS.md)。
 
 ## 不做
 
