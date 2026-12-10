@@ -62,7 +62,9 @@ int museterm_pty_spawn(const char *executable, char *const argv[], char *const e
 int museterm_pty_resize(int fd, int columns, int rows) {
     if (columns < 1 || rows < 1 || columns > 1000 || rows > 1000) { errno = EINVAL; return -1; }
     struct winsize size = {.ws_col = (unsigned short)columns, .ws_row = (unsigned short)rows};
-    return ioctl(fd, TIOCSWINSZ, &size);
+    int result;
+    do { result = ioctl(fd, TIOCSWINSZ, &size); } while (result < 0 && errno == EINTR);
+    return result;
 }
 
 int museterm_pty_echo(int fd) {

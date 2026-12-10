@@ -39,6 +39,7 @@ rescue StandardError
 end
 
 def private_tool_request(path, payload)
+  validate_tool_payload_for_disk!(payload)
   temporary = "#{path}.#{SecureRandom.uuid}.tmp"
   File.open(temporary, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |file| file.write(JSON.generate(payload)) }
   File.rename(temporary, path)

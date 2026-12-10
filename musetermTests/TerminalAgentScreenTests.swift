@@ -38,6 +38,14 @@ final class TerminalAgentScreenTests: XCTestCase {
         let terminal = Terminal(delegate: AgentScreenDelegate(), options: TerminalOptions(cols: 10, rows: 2))
         XCTAssertTrue(TerminalAgentScreenReader.liveTail(terminal).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
+
+    func testLiveTailFindsAgyApprovalInTallTerminalWithTrailingBlankRows() throws {
+        let terminal = Terminal(delegate: AgentScreenDelegate(), options: TerminalOptions(cols: 120, rows: 40))
+        let sample = try XCTUnwrap(TerminalAgentScreenRules.agyApprovalReferenceSamples.first)
+        terminal.feed(text: sample.replacingOccurrences(of: "\n", with: "\r\n") + "\r\n")
+        let live = TerminalAgentScreenReader.liveTail(terminal)
+        XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .agy, screen: live).blockReason, .approval)
+    }
 }
 
 private final class AgentScreenDelegate: TerminalDelegate {

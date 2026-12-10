@@ -72,6 +72,7 @@ struct MuseTermSecretsSettings: View {
         .onDisappear {
             action?.cancel()
             conceal()
+            vault.endReadSession()
         }
         .sheet(item: $editor) { choice in
             MuseTermSecretEditor(entry: choice.entry) { name, value, rotate in
@@ -112,7 +113,7 @@ struct MuseTermSecretsSettings: View {
                     if revealed?.id == entry.id { conceal(); return }
                     run {
                         guard let window = NSApp.keyWindow else { return }
-                        let value = try await vault.read(entry, reason: L10n.format("secrets.auth.reveal", entry.name))
+                        let value = try await vault.read(entry, purpose: .reveal, reason: L10n.format("secrets.auth.reveal", entry.name))
                         try Task.checkCancellation()
                         guard NSApp.isActive, NSApp.keyWindow === window else { return }
                         revealed = (entry.id, value)
@@ -128,7 +129,7 @@ struct MuseTermSecretsSettings: View {
                 Button {
                     run {
                         guard let window = NSApp.keyWindow else { return }
-                        let value = try await vault.read(entry, reason: L10n.format("secrets.auth.copy", entry.name))
+                        let value = try await vault.read(entry, purpose: .copy, reason: L10n.format("secrets.auth.copy", entry.name))
                         try Task.checkCancellation()
                         guard NSApp.isActive, NSApp.keyWindow === window else { return }
                         try MuseTermSecretClipboard.copy(value)
@@ -154,9 +155,7 @@ struct MuseTermSecretsSettings: View {
             }
             .disabled(requesting)
             if let revealed, revealed.id == entry.id {
-                Text(revealed.value)
-                    .font(.system(.callout, design: .monospaced))
-                    .textSelection(.enabled)
+                MuseTermSecretSelectableValue(value: revealed.value)
                     .accessibilityLabel(L10n.string("secrets.revealed"))
             }
             Text(entry.reference)
@@ -254,20 +253,70 @@ private struct MuseTermSecretEditor: View {
     }
 }
 
+private struct MuseTermSecretSelectableValue: NSViewRepresentable {
+    let value: String
+
+    func makeNSView(context: Context) -> MuseTermSecretTextView {
+        let view = MuseTermSecretTextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.isRichText = false
+        view.drawsBackground = false
+        view.textContainerInset = .zero
+        view.textContainer?.lineFragmentPadding = 0
+        view.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        view.textColor = .labelColor
+        return view
+    }
+
+    func updateNSView(_ view: MuseTermSecretTextView, context: Context) {
+        if view.string != value { view.string = value }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MuseTermSecretTextView, context: Context) -> CGSize? {
+        let width = max(1, proposal.width ?? 360)
+        nsView.textContainer?.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+        if let container = nsView.textContainer, let layout = nsView.layoutManager {
+            layout.ensureLayout(for: container)
+            return CGSize(width: width, height: ceil(layout.usedRect(for: container).height))
+        }
+        return nil
+    }
+}
+
 @MainActor
-private enum MuseTermSecretClipboard {
-    static func copy(_ value: String) throws {
-        let pasteboard = NSPasteboard.general
+final class MuseTermSecretTextView: NSTextView {
+    var copySelection: (String) throws -> Void = { try MuseTermSecretClipboard.copy($0) }
+
+    override func copy(_ sender: Any?) {
+        let range = selectedRange()
+        guard range.length > 0, NSMaxRange(range) <= (string as NSString).length else { return }
+        do { try copySelection((string as NSString).substring(with: range)) }
+        catch { NSSound.beep() }
+    }
+
+    // Disable the separate drag/services exporter; only our controlled Copy
+    // action may place a visible selection on the system pasteboard.
+    override func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool { false }
+}
+
+@MainActor
+enum MuseTermSecretClipboard {
+    static func copy(_ value: String, to pasteboard: NSPasteboard = .general,
+                     lifetime: Duration? = nil) throws {
+        let lifetime = lifetime ?? MuseTermSecretVault.displayLifetime
+        clearTask?.cancel()
+        clear()
         let item = NSPasteboardItem()
         item.setString(value, forType: .string)
         item.setString("", forType: .init("org.nspasteboard.ConcealedType"))
         item.setString("", forType: .init("org.nspasteboard.TransientType"))
         let changeCount = pasteboard.prepareForNewContents(with: .currentHostOnly)
         guard pasteboard.writeObjects([item]) else { throw MuseTermSecretError.denied }
+        ownedPasteboard = pasteboard
         ownedChangeCount = changeCount
-        clearTask?.cancel()
         clearTask = Task {
-            do { try await Task.sleep(for: MuseTermSecretVault.displayLifetime) }
+            do { try await Task.sleep(for: lifetime) }
             catch { return }
             clear()
         }
@@ -275,6 +324,7 @@ private enum MuseTermSecretClipboard {
     }
 
     private static var ownedChangeCount: Int?
+    private static var ownedPasteboard: NSPasteboard?
     private static var clearTask: Task<Void, Never>?
     private static let exitObserver = NotificationCenter.default.addObserver(
         forName: NSApplication.willTerminateNotification, object: nil, queue: .main
@@ -283,8 +333,8 @@ private enum MuseTermSecretClipboard {
     }
 
     private static func clear() {
-        let pasteboard = NSPasteboard.general
-        if pasteboard.changeCount == ownedChangeCount { pasteboard.clearContents() }
+        if let pasteboard = ownedPasteboard, pasteboard.changeCount == ownedChangeCount { pasteboard.clearContents() }
+        ownedPasteboard = nil
         ownedChangeCount = nil
         clearTask = nil
     }

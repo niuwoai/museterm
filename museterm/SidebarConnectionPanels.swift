@@ -310,6 +310,9 @@ struct TerminalShortcutSection: View {
     @ObservedObject var sshStore: SSHConnectionStore
     let skin: TerminalVisualSkin
     @State private var renameDraft: TerminalShortcutRenameDraft?
+    @State private var tagsDraft: TerminalShortcut?
+    @State private var externalDraft: TerminalShortcutExternalDraft?
+    @State private var externalDraftEditor: TerminalShortcutExternalEditor?
     @State private var isEditingJSON = false
     @State private var deletionCandidate: TerminalShortcut?
     @State private var shortcutMessage = ""
@@ -387,6 +390,31 @@ struct TerminalShortcutSection: View {
                 }
             )
         }
+        .sheet(item: $tagsDraft) { shortcut in
+            TerminalShortcutTagsSheet(
+                shortcut: shortcut,
+                onCancel: { tagsDraft = nil },
+                onSave: { tags in
+                    try workspace.setShortcutTags(tags, replacing: shortcut.tags, id: shortcut.id)
+                    tagsDraft = nil
+                }
+            )
+        }
+        .sheet(item: $externalDraft) { draft in
+            TerminalShortcutExternalEditSheet(
+                draft: draft,
+                initialEditor: externalDraftEditor,
+                onCancel: { externalDraft = nil },
+                onApply: {
+                    if draft.shortcutID == nil {
+                        try workspace.applyShortcutLibraryDraft(draft)
+                    } else {
+                        try workspace.applyExternalShortcutEdit(draft)
+                    }
+                    externalDraft = nil
+                }
+            )
+        }
         .sheet(isPresented: $isEditingJSON) {
             TerminalShortcutJSONEditorSheet(
                 initialText: workspace.editableShortcutsText(),
@@ -439,16 +467,18 @@ struct TerminalShortcutSection: View {
     }
 
     private func openShortcutJSON(with editor: TerminalShortcutExternalEditor? = nil) {
-        TerminalShortcutStore.save(workspace.shortcuts)
-        let editorName = editor?.name ?? L10n.string("shortcut.open_external.default_app")
-        shortcutMessage = L10n.format("shortcut.open_external.opening", editorName)
-        TerminalShortcutExternalEditor.open(fileURL: TerminalShortcutStore.fileURL, with: editor) { success in
-            if success {
-                shortcutMessage = L10n.format("shortcut.open_external.opened", editorName)
-            } else {
-                NSSound.beep()
-                shortcutMessage = L10n.format("shortcut.open_external.failed", editorName)
-            }
+        do {
+            let library = try workspace.shortcutsForExternalEditing()
+            let draft = try TerminalShortcutExternalDraft(
+                library: library,
+                directory: TerminalShortcutStore.directory.appendingPathComponent(".editor-drafts", isDirectory: true)
+            )
+            externalDraftEditor = editor
+            externalDraft = draft
+            shortcutMessage = ""
+        } catch {
+            NSSound.beep()
+            shortcutMessage = error.localizedDescription
         }
     }
 
@@ -457,34 +487,45 @@ struct TerminalShortcutSection: View {
             Button {
                 playShortcut(shortcut)
             } label: {
-                HStack(spacing: 6) {
+                HStack(alignment: .top, spacing: 6) {
                     Image(systemName: "play.fill")
                         .font(.system(size: 8, weight: .bold))
-                    Text(shortcut.title)
-                        .font(.caption2.weight(.medium))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                        .padding(.top, 2)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(shortcut.title)
+                            .font(.caption2.weight(.medium))
+                            .lineLimit(1)
+                        if !shortcut.tags.isEmpty {
+                            TerminalShortcutTagBadges(tags: shortcut.tags, skin: skin)
+                        }
+                    }
                     Spacer(minLength: 2)
                     if shortcut.requiresUserAuthentication {
                         Image(systemName: "touchid")
                             .font(.system(size: 9))
                             .foregroundStyle(.secondary)
+                            .padding(.top, 1)
                     } else if shortcut.hasProtectedInput {
                         Image(systemName: "lock.shield")
                             .font(.system(size: 9))
                             .foregroundStyle(.secondary)
+                            .padding(.top, 1)
                     }
                     if !shortcut.allowsAutomationPlayback {
                         Image(systemName: "person.fill.checkmark")
                             .font(.system(size: 9))
                             .foregroundStyle(.secondary)
+                            .padding(.top, 1)
                     }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(workspace.isRecording)
-            .help(L10n.string("shortcut.play"))
+            .accessibilityLabel(L10n.format("shortcut.play_named", shortcut.title))
+            .accessibilityValue(shortcut.tags.joined(separator: ", "))
+            .help(shortcutTooltip(shortcut))
 
             Menu {
                 Button {
@@ -495,9 +536,21 @@ struct TerminalShortcutSection: View {
                 .disabled(workspace.isRecording)
 
                 Button {
+                    editShortcut(shortcut.id)
+                } label: {
+                    Label(L10n.string("shortcut.edit.external"), systemImage: "square.and.pencil")
+                }
+
+                Button {
                     renameDraft = TerminalShortcutRenameDraft(shortcut: shortcut)
                 } label: {
                     Label(L10n.string("shortcut.rename"), systemImage: "pencil")
+                }
+
+                Button {
+                    manageShortcutTags(shortcut.id)
+                } label: {
+                    Label(L10n.string("shortcut.tags.manage"), systemImage: "tag")
                 }
 
                 Divider()
@@ -525,7 +578,35 @@ struct TerminalShortcutSection: View {
         .padding(.vertical, 5)
         .background(skin.controlFill)
         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .help(L10n.format("shortcut.tooltip", shortcut.eventCount, max(1, shortcut.durationMilliseconds / 1000)))
+    }
+
+    private func shortcutTooltip(_ shortcut: TerminalShortcut) -> String {
+        let details = L10n.format("shortcut.tooltip", shortcut.eventCount, max(1, shortcut.durationMilliseconds / 1000))
+        return ([shortcut.title, details] + (shortcut.tags.isEmpty ? [] : [shortcut.tags.joined(separator: " · ")]))
+            .joined(separator: "\n")
+    }
+
+    private func editShortcut(_ id: UUID) {
+        do {
+            let shortcut = try workspace.shortcutForEditing(id: id)
+            externalDraftEditor = nil
+            externalDraft = try TerminalShortcutExternalDraft(
+                shortcut: shortcut,
+                directory: TerminalShortcutStore.directory.appendingPathComponent(".editor-drafts", isDirectory: true)
+            )
+            shortcutMessage = ""
+        } catch {
+            shortcutMessage = error.localizedDescription
+        }
+    }
+
+    private func manageShortcutTags(_ id: UUID) {
+        do {
+            tagsDraft = try workspace.shortcutForEditing(id: id)
+            shortcutMessage = ""
+        } catch {
+            shortcutMessage = error.localizedDescription
+        }
     }
 
     private func playShortcut(_ shortcut: TerminalShortcut) {

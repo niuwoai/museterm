@@ -134,9 +134,76 @@ final class TerminalAgentStateTests: XCTestCase {
 
     func testCommandIdentificationRejectsLogsPipelinesAndHelp() {
         XCTAssertEqual(TerminalAgentScreenRules.launchedKind(command: "/usr/local/bin/codex resume"), .codex)
-        for command in ["echo codex", "cat README.md", "codex --help", "codex --version", "codex | tee log", "claude; echo done", "ssh host codex"] {
+        XCTAssertEqual(TerminalAgentScreenRules.launchedKind(command: "/Users/rocky/.local/bin/agy --resume"), .agy)
+        XCTAssertEqual(TerminalAgentScreenRules.kind(executable: "antigravity"), .agy)
+        for command in ["echo codex", "echo agy", "cat README.md", "codex --help", "agy --help", "codex --version", "codex | tee log", "agy | tee log", "claude; echo done", "ssh host codex"] {
             XCTAssertNil(TerminalAgentScreenRules.launchedKind(command: command))
         }
+    }
+
+    func testAgyApprovalDetectionMatchesReferenceSampleAndVariants() {
+        let reference = try! XCTUnwrap(TerminalAgentScreenRules.agyApprovalReferenceSamples.first)
+        let exact = TerminalAgentScreenRules.detect(kind: .agy, screen: reference)
+        XCTAssertEqual(exact.activity, .blocked)
+        XCTAssertEqual(exact.blockReason, .approval)
+        XCTAssertEqual(exact.reason, .screenApproval)
+        XCTAssertGreaterThanOrEqual(TerminalAgentScreenRules.agyApprovalSimilarity(screen: reference), 0.9)
+
+        let differentCommand = """
+        Reason: the auto-run safety check did not reach a decision
+        Requesting permission for:
+          kubectl apply -f deploy/prod.yaml
+
+        Run this command?
+        > 1. Yes, run command
+          2. Yes, and always allow in this conversation for commands that start with 'kubectl apply'
+          3. Yes, and always allow for commands that start with 'kubectl apply' (Persist to settings.json)
+          4. No, cancel
+        """
+        XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .agy, screen: differentCommand).blockReason, .approval)
+
+        let movedCursor = """
+        Run this command?
+          1. Yes, run command
+        > 2. Yes, and always allow in this conversation for commands that start with 'git worktree'
+          3. Yes, and always allow for commands that start with 'git worktree' (Persist to settings.json)
+          4. No, cancel
+        """
+        XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .agy, screen: movedCursor).blockReason, .approval)
+
+        let wrappedAndBordered = """
+        │ Run this command?                                                             │
+        │ > 1. Yes, run command                                                         │
+        │   2. Yes, and always allow in this conversation for commands that start with  │
+        │      'git worktree'                                                           │
+        │   3. Yes, and always allow for commands that start with 'git worktree'        │
+        │      (Persist to settings.json)                                               │
+        │   4. No, cancel                                                               │
+        """
+        XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .agy, screen: wrappedAndBordered).blockReason, .approval)
+
+        let similarRephrased = """
+        Action required:
+        > 1. Yes, run now
+          2. Yes, and always allow in this conversation for commands that start with 'npm test'
+          3. Yes, and always allow for commands that start with 'npm test' (Persist to settings.json)
+          4. No, cancel
+        """
+        XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .agy, screen: similarRephrased).blockReason, .approval)
+
+        let negatives = [
+            "Run this command?",
+            "Requesting permission for:\n  git status",
+            "Run this command?\n1. Yes, run command\n4. No, cancel",
+            "> 1. Yes, run command\n4. No, cancel",
+            "Run this command?\n> 1. Yes, run command",
+            "Run this command?\n> 1. Yes, run command\n> 4. No, cancel",
+            reference + String(repeating: "\nordinary output", count: 20)
+        ]
+        for screen in negatives {
+            XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .agy, screen: screen).activity, .unknown, screen)
+        }
+        XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .willdeep, screen: reference).activity, .unknown)
     }
 
     func testSSHRequiresExplicitReportingInsteadOfLocalHeuristics() throws {

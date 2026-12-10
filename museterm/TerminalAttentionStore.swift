@@ -43,22 +43,29 @@ final class TerminalAttentionStore: ObservableObject {
     var externalAcknowledgement: [UUID: (UUID, Int) -> Bool] = [:]
 
     func markAgentAuthorityExternal(tabID: UUID) { externalAgentTabs.insert(tabID) }
+    func markTerminalAuthorityExternal(tabID: UUID) { externalTerminalTabs.insert(tabID) }
     func markRuntimeAuthorityExternal(tabID: UUID) {
         externalAgentTabs.insert(tabID)
         externalTerminalTabs.insert(tabID)
     }
 
-    func adoptAgentItems(_ values: [TerminalAttentionItem], tabID: UUID, cursor: TerminalEventCursor? = nil) {
+    func adoptAgentItems(_ values: [TerminalAttentionItem], tabID: UUID, cursor: TerminalEventCursor? = nil,
+                         includeAgent: Bool = true) {
         if let cursor {
             if let previous = externalCursors[tabID], previous.appEpoch == cursor.appEpoch, previous.sequence > cursor.sequence { return }
             externalCursors[tabID] = cursor
         }
-        externalAgentTabs.insert(tabID)
+        let adoptAgents = includeAgent || externalAgentTabs.contains(tabID) || values.contains { $0.tabID == tabID && $0.isAgent }
+        if adoptAgents { externalAgentTabs.insert(tabID) }
         let includeTerminal = externalTerminalTabs.contains(tabID)
-        let old = items.filter { $0.tabID == tabID && ($0.isAgent || includeTerminal) }
-        let next = values.filter { $0.tabID == tabID && ($0.isAgent || includeTerminal) && $0.resolvedAt == nil }
+        guard adoptAgents || includeTerminal else { return }
+        let matchesAuthority: (TerminalAttentionItem) -> Bool = { item in
+            item.tabID == tabID && ((adoptAgents && item.isAgent) || (includeTerminal && !item.isAgent))
+        }
+        let old = items.filter(matchesAuthority)
+        let next = values.filter { matchesAuthority($0) && $0.resolvedAt == nil }
         guard old != next else { return }
-        items.removeAll { $0.tabID == tabID && ($0.isAgent || includeTerminal) }
+        items.removeAll(where: matchesAuthority)
         items.append(contentsOf: next)
         for var removed in old where !next.contains(where: { $0.id == removed.id }) {
             removed.resolvedAt = Date(); removed.version += 1

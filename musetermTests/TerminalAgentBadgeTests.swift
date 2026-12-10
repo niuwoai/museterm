@@ -19,7 +19,7 @@ final class TerminalAgentBadgeTests: XCTestCase {
         let cli = try render(TerminalAgentBrandMark(identifier: "codex"))
         let desktop = try render(TerminalAgentBrandMark(identifier: "codex", surface: .desktop))
         XCTAssertGreaterThan(cli.size.width, desktop.size.width)
-        for kind in [TerminalAgentKind.codex, .claude, .willdeep] {
+        for kind in [TerminalAgentKind.codex, .claude, .willdeep, .agy] {
             let badge = try render(TerminalAgentBadge(status: snapshot(kind, .exited)))
             XCTAssertLessThanOrEqual(badge.size.width, 40)
             XCTAssertGreaterThan(badge.size.height, 15)

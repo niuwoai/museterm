@@ -90,4 +90,26 @@ final class TerminalReminderTests: XCTestCase {
         XCTAssertNil(store.recordTerminal(command, tabID: tab))
         XCTAssertEqual(store.activeItems.first?.id, first.id)
     }
+
+    func testTerminalOnlyRuntimeAuthorityPreservesScreenDetectedAgentApprovalUntilRuntimeBinds() throws {
+        let events = TerminalSessionEventStore(), store = TerminalAttentionStore(events: events)
+        let session = TerminalSession(sequence: 1)
+        session.eventStore = events
+        store.markTerminalAuthorityExternal(tabID: session.id)
+        let sample = try XCTUnwrap(TerminalAgentScreenRules.agyApprovalReferenceSamples.first)
+        session.observeAgentForeground(kind: .agy, processRunID: UUID(), screen: sample, now: Date())
+        XCTAssertEqual(session.agentStatus?.kind, .agy)
+        XCTAssertEqual(session.agentStatus?.activity, .blocked)
+        XCTAssertEqual(session.agentStatus?.blockReason, .approval)
+        XCTAssertEqual(store.activeItems.count, 1)
+        XCTAssertEqual(store.activeItems.first?.kind, .approval)
+        // Runtime terminal-only updates must not erase locally observed agent attention.
+        store.adoptAgentItems([], tabID: session.id, cursor: events.cursor, includeAgent: false)
+        XCTAssertEqual(store.activeItems.count, 1)
+        XCTAssertEqual(store.activeItems.first?.kind, .approval)
+        // Once the runtime explicitly owns the agent, adopting its empty list clears old local agent items.
+        store.markAgentAuthorityExternal(tabID: session.id)
+        store.adoptAgentItems([], tabID: session.id, cursor: events.cursor, includeAgent: true)
+        XCTAssertTrue(store.activeItems.isEmpty)
+    }
 }

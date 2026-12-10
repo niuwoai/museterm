@@ -157,6 +157,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         lastAgentSampleUptime = uptime
         guard didStart, terminalView.backendIsRunning else { return }
         let pid = runtimeHandle == nil ? tcgetpgrp(terminalView.backendChildFileDescriptor) : (runtimeForegroundPID ?? 0)
+        let shellPID = runtimeHandle == nil ? terminalView.backendShellPID : (session?.runtimeInfo?.pid ?? 0)
         if agentForegroundPID != pid {
             agentForegroundPID = pid
             agentForegroundRunID = UUID()
@@ -164,10 +165,14 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         var name = [CChar](repeating: 0, count: 1_024)
         let length = pid > 0 ? proc_name(pid, &name, UInt32(name.count)) : 0
         let executable = length > 0 ? String(cString: name) : ""
-        let kind = TerminalAgentScreenRules.kind(executable: executable)
-        let runID = kind.flatMap { session?.observedAgentCommandID(kind: $0) } ?? agentForegroundRunID
+        let foregroundKind = TerminalAgentScreenRules.kind(executable: executable)
+        let activeCommand = foregroundKind == nil && pid > 0 && shellPID > 0 && pid != shellPID
+            ? session?.activeObservedAgentCommand() : nil
+        let kind = foregroundKind ?? activeCommand?.kind
+        let source: TerminalAgentSource = foregroundKind != nil ? .foregroundProcess : .shellCommand
+        let runID = activeCommand?.id ?? kind.flatMap { session?.observedAgentCommandID(kind: $0) } ?? agentForegroundRunID
         session?.observeAgentForeground(kind: kind, processRunID: runID,
-            screen: kind == nil ? "" : liveAgentScreenText(), now: now)
+            screen: kind == nil ? "" : liveAgentScreenText(), source: source, now: now)
     }
 
     private func liveAgentScreenText() -> String {
@@ -530,8 +535,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             state: session?.toolStateText ?? "unknown",
             columns: terminalView.terminalDimensions.cols,
             rows: terminalView.terminalDimensions.rows,
-            screen: visibleScreenText(),
-            history: String(latestHistoryText().suffix(maxHistoryCharacters)),
+            screen: TerminalSecretBoundary.redact(visibleScreenText()),
+            history: String(TerminalSecretBoundary.redact(latestHistoryText()).suffix(maxHistoryCharacters)),
             commandDiagnostics: TerminalToolCommandDiagnosticsSnapshot(
                 diagnostics: CommandBlockDiagnostics(blocks: recentCommandBlocks)
             ),
@@ -590,6 +595,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         // serves the direct process path, so failing here is a caller bug.
         guard runtimeHandle == nil else { throw TerminalAIControlError.inputRejected }
         try session?.authorizeAIInput(owner: owner)
+        guard !TerminalSecretBoundary.rejectsInput(bytes) else { throw TerminalToolError.plaintextSecret }
         guard didStart, terminalView.backendIsRunning else {
             throw TerminalToolError.processUnavailable
         }
@@ -628,6 +634,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                                  afterSettled: (() -> Void)? = nil) throws {
         guard runtimeHandle != nil else { throw TerminalAIControlError.inputRejected }
         try session?.authorizeAIInput(owner: owner)
+        guard !TerminalSecretBoundary.rejectsInput(bytes) else { throw TerminalToolError.plaintextSecret }
         guard didStart, terminalView.backendIsRunning else { throw TerminalToolError.processUnavailable }
         guard activeSessionTunnel == nil else { throw TerminalToolError.sessionTunnelActive }
         guard runtimeInputQueue?.enqueue(bytes, source: .ai, owner: owner, completion: { [weak self] result in
@@ -2118,8 +2125,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             }
             if !handle.createdNewPTY { self.finishStartupPromptDeduplication() }
             session.runtimeOwnsTerminalAttention = handle.features.contains(TerminalRuntimeLimits.terminalAttentionFeature)
-            if session.runtimeOwnsTerminalAttention { session.attentionStore?.markRuntimeAuthorityExternal(tabID: session.id) }
-            else if info.agent != nil || session.runtimeOwnsAgent { session.attentionStore?.markAgentAuthorityExternal(tabID: session.id) }
+            if session.runtimeOwnsTerminalAttention { session.attentionStore?.markTerminalAuthorityExternal(tabID: session.id) }
+            if info.agent != nil || session.runtimeOwnsAgent { session.attentionStore?.markAgentAuthorityExternal(tabID: session.id) }
             if let preferences = self.preferences { handle.configureReminders(.init(preferences: preferences)) }
             session.runtimeRestoreHidden = false
             session.runtimeRequiresExisting = true
@@ -2132,6 +2139,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         }
         var didBecomeReady = false
         var appliedGrid: TerminalRuntimeGrid?
+        var initialReplayHadGap = false
         handle.onOutput = { [weak self, weak handle] response, historicalBytes, consumed in
             guard let self, let handle, self.runtimeHandle === handle, let session = self.session else { consumed(); return }
             self.runtimeForegroundPID = response.foregroundPID
@@ -2140,13 +2148,15 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                 session.runtimeConnectionIssue = nil
             }
             if session.runtimeOwnsAgent || session.runtimeOwnsTerminalAttention {
-                session.attentionStore?.adoptAgentItems(response.attention ?? [], tabID: session.id, cursor: response.eventHead)
+                session.attentionStore?.adoptAgentItems(response.attention ?? [], tabID: session.id, cursor: response.eventHead,
+                    includeAgent: session.runtimeOwnsAgent)
             }
             if let grid = response.outputGrid, appliedGrid != grid {
                 self.terminalView.applyGridSize(cols: grid.columns, rows: grid.rows)
                 appliedGrid = grid
             }
             if response.hasGap == true {
+                initialReplayHadGap = initialReplayThrough != nil
                 self.terminalView.beginTruncatedRuntimeReplay()
                 self.terminalView.feed(text: "\u{1b}[0m\u{1b}[2J\u{1b}[H")
             }
@@ -2165,7 +2175,22 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                     self.terminalView.setRuntimeGridControl(ordered: ordered)
                     if self.canStartProcess {
                         didSynchronizeInitialSize = true
-                        self.terminalView.synchronizeTerminalSizeWithBackend()
+                        // A normal layout resize already requests a repaint. Only
+                        // recover explicitly when the restored PTY is at the same size.
+                        let needsRedraw = initialReplayFinished && initialReplayHadGap && ordered && !self.isTerminating
+                        let requestedRedraw: Bool
+                        if needsRedraw, let grid = appliedGrid, let layout = self.terminalView.layoutGridDimensions,
+                           grid.columns == layout.cols, grid.rows == layout.rows {
+                            requestedRedraw = handle.redrawWillDeepAfterReplayGap(grid: grid, cursor: response.cursor,
+                                                                                   foregroundPID: self.runtimeForegroundPID) { [weak self, weak handle] in
+                                guard let self, let handle, self.runtimeHandle === handle,
+                                      self.canStartProcess, !self.isTerminating else { return }
+                                self.terminalView.synchronizeTerminalSizeWithBackend()
+                            }
+                        } else {
+                            requestedRedraw = false
+                        }
+                        if !requestedRedraw { self.terminalView.synchronizeTerminalSizeWithBackend() }
                     }
                 }
                 consumed()
@@ -2182,6 +2207,13 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             if case TerminalRuntimeConnectionError.sessionMissing = error {
                 session?.runtimeConnectionIssue = .sessionEnded
                 session?.state = .exited(nil)
+            } else if (handle.lastErrorStage == "startup" || handle.lastErrorStage == "subscription"
+                       || handle.lastErrorStage == "input" || handle.lastErrorStage == TerminalRuntimeAction.inspectInput.rawValue),
+                      let connectionError = error as? TerminalRuntimeConnectionError {
+                switch connectionError {
+                case .unavailable, .timedOut: session?.runtimeConnectionIssue = .reconnecting
+                default: session?.runtimeConnectionIssue = .disconnected
+                }
             } else {
                 session?.runtimeConnectionIssue = .disconnected
             }
@@ -2191,9 +2223,9 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         }
         handle.onRecovering = { [weak self, weak handle] in
             guard let self, let handle, self.runtimeHandle === handle else { return }
-            // A slow parse and a manual reconnect both come through here. Neither
-            // means the backend is gone, so the banner has to come down at once
-            // instead of waiting for the next frame to finish rendering.
+            // A slow parse and manual reconnect do not prove the backend is gone.
+            // Keep an active automatic-reconnect notice until the original session
+            // actually delivers output; it also offers an immediate retry.
             if self.session?.runtimeConnectionIssue == .disconnected
                 || self.session?.runtimeConnectionIssue == .connecting {
                 self.session?.runtimeConnectionIssue = nil
@@ -2205,7 +2237,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                 if case .failure(TerminalRuntimeConnectionError.rejected(let code)) = result,
                    code == TerminalRuntimeSessionHandle.acknowledgementPendingCode { return }
                 if case .success(let response) = result, let session {
-                    session.attentionStore?.adoptAgentItems(response.attention ?? [], tabID: session.id, cursor: response.eventHead)
+                    session.attentionStore?.adoptAgentItems(response.attention ?? [], tabID: session.id, cursor: response.eventHead,
+                        includeAgent: session.runtimeOwnsAgent)
                 } else { session?.runtimeConnectionIssue = .disconnected }
             }
             return true

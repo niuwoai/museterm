@@ -202,6 +202,17 @@ nonisolated struct MuseTermSecretRequestProof: Sendable {
 }
 
 @MainActor
+struct MuseTermSecretReadSession {
+    let context: LAContext
+    let entryID: UUID
+    let deadline: ContinuousClock.Instant
+
+    func allows(_ requestedEntry: UUID?, at now: ContinuousClock.Instant) -> Bool {
+        requestedEntry == entryID && now < deadline
+    }
+}
+
+@MainActor
 final class MuseTermSecretVault {
     static let shared = MuseTermSecretVault()
     static let displayLifetime: Duration = .seconds(15)
@@ -211,7 +222,15 @@ final class MuseTermSecretVault {
 
     private let keychain = MuseTermSecretKeychain()
     private var authorizing = false
-    private var reuseCacheExpiry: ContinuousClock.Instant?
+    private var readSession: MuseTermSecretReadSession?
+    private var readSessionExpiry: Task<Void, Never>?
+
+    func endReadSession() {
+        readSessionExpiry?.cancel()
+        readSessionExpiry = nil
+        readSession?.context.invalidate()
+        readSession = nil
+    }
 
     func list() async throws -> [MuseTermSecretEntry] { try await keychain.list() }
 
@@ -227,8 +246,15 @@ final class MuseTermSecretVault {
         return entry
     }
 
-    func read(_ entry: MuseTermSecretEntry, reason: String) async throws -> String {
-        try await authorize(reason: reason) { try await keychain.read(entry.id, authorization: $0) }
+    enum ReadPurpose { case reveal, copy }
+
+    func read(_ entry: MuseTermSecretEntry, purpose: ReadPurpose, reason: String) async throws -> String {
+        switch purpose {
+        case .reveal, .copy:
+            return try await authorize(reason: reason, readScope: entry.id) {
+                try await keychain.read(entry.id, authorization: $0)
+            }
+        }
     }
 
     func update(_ entry: MuseTermSecretEntry, name: String, replacement: String? = nil, rotate: Bool = false) async throws {
@@ -245,22 +271,27 @@ final class MuseTermSecretVault {
         }
     }
 
-    private func authorize<T>(reason: String, perform: (MuseTermSecretAuthorization) async throws -> T) async throws -> T {
+    private func authorize<T>(reason: String, readScope: UUID? = nil,
+                              perform: (MuseTermSecretAuthorization) async throws -> T) async throws -> T {
         guard !authorizing else { throw MuseTermSecretError.busy }
         authorizing = true
+        defer { authorizing = false }
+
+        if let session = readSession, session.allows(readScope, at: .now) {
+            let grant = MuseTermSecretAuthorization(context: session.context,
+                deadline: min(session.deadline, .now + Self.grantLifetime))
+            do { return try await perform(grant) }
+            catch { endReadSession(); throw error }
+        }
+        // Every mutation, automated generation, or change of entry needs a new
+        // biometric match; a device-unlock match is never reused.
+        endReadSession()
         let context = LAContext()
         defer {
-            context.invalidate()
-            authorizing = false
+            if readSession?.context !== context { context.invalidate() }
         }
         context.localizedFallbackTitle = ""
-
-        let now = ContinuousClock.now
-        if let expiry = reuseCacheExpiry, expiry > now {
-            context.touchIDAuthenticationAllowableReuseDuration = 60
-        } else {
-            context.touchIDAuthenticationAllowableReuseDuration = 0
-        }
+        context.touchIDAuthenticationAllowableReuseDuration = 0
 
         let policy = LAPolicy.deviceOwnerAuthenticationWithBiometrics
         guard context.canEvaluatePolicy(policy, error: nil), context.biometryType == .touchID else {
@@ -287,13 +318,26 @@ final class MuseTermSecretVault {
         try Task.checkCancellation()
         timeout.cancel()
 
-        reuseCacheExpiry = ContinuousClock.now + Self.reuseCacheLifetime
-
-        // Use the credential already obtained by this exact context. A failing
-        // keychain operation must not bring up a second or fallback prompt.
+        // Retain this exact authenticated context only for this entry's UI
+        // reads. The absolute deadline is never extended by subsequent reads.
         context.interactionNotAllowed = true
-        let grant = MuseTermSecretAuthorization(context: context, deadline: ContinuousClock.now + Self.grantLifetime)
-        return try await perform(grant)
+        let authenticatedAt = ContinuousClock.now
+        let grant = MuseTermSecretAuthorization(context: context, deadline: authenticatedAt + Self.grantLifetime)
+        let result = try await perform(grant)
+        try Task.checkCancellation()
+        if let readScope {
+            let deadline = authenticatedAt + Self.reuseCacheLifetime
+            if ContinuousClock.now < deadline {
+                readSession = MuseTermSecretReadSession(context: context, entryID: readScope, deadline: deadline)
+                readSessionExpiry = Task { [weak self] in
+                    do { try await ContinuousClock().sleep(until: deadline) }
+                    catch { return }
+                    guard self?.readSession?.context === context else { return }
+                    self?.endReadSession()
+                }
+            }
+        }
+        return result
     }
 
     private static func invalidate(_ context: LAContext, at deadline: ContinuousClock.Instant) async {

@@ -31,6 +31,14 @@ struct TerminalShortcutExternalEditor: Identifiable {
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
+    static func preferredTextEditor(for fileURL: URL) -> TerminalShortcutExternalEditor? {
+        let application = NSWorkspace.shared.urlForApplication(toOpen: fileURL)
+        let bundleID = application.flatMap { Bundle(url: $0)?.bundleIdentifier }
+        return commonEditors.first { editor in
+            bundleID.map(editor.bundleIdentifiers.contains) == true && editor.applicationURL != nil
+        } ?? commonEditors.first { $0.id == "com.apple.textedit" && $0.applicationURL != nil }
+    }
+
     static func open(
         fileURL: URL,
         with editor: TerminalShortcutExternalEditor?,

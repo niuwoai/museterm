@@ -134,7 +134,7 @@ def agent_mcp_tools
     {"name" => "get_agent_state", "description" => "Read fresh Agent state and evidence for an explicit terminal UUID; idle does not mean success.",
      "inputSchema" => {"type" => "object", "properties" => {"tab" => {"type" => "string"}}, "required" => ["tab"]}},
     {"name" => "bind_agent", "description" => "Explicitly bind a new status-only reporter. Requires pairing, replaces the old binding, grants no terminal input permission. Returns a private binding file path, never its secret.",
-     "inputSchema" => {"type" => "object", "properties" => {"tab" => {"type" => "string"}, "kind" => {"type" => "string", "enum" => ["claude", "codex", "willdeep"]}}, "required" => ["tab", "kind"]}},
+     "inputSchema" => {"type" => "object", "properties" => {"tab" => {"type" => "string"}, "kind" => {"type" => "string", "enum" => ["claude", "codex", "willdeep", "agy"]}}, "required" => ["tab", "kind"]}},
     {"name" => "report_agent_state", "description" => "Report lifecycle through a private binding file. Send heartbeats within 120 seconds; silence becomes unknown. This never sends terminal input or renews its lease.",
      "inputSchema" => {"type" => "object", "properties" => {
        "bindingFile" => {"type" => "string"}, "activity" => {"type" => "string", "enum" => ["unknown", "working", "idle", "blocked", "exited"]},

@@ -214,11 +214,11 @@ final class MuseTermScriptTab: NSObject {
         return index + 1
     }
 
-    @objc var title: String { session?.tabTitle ?? "" }
+    @objc var title: String { TerminalSecretBoundary.redact(session?.tabTitle ?? "") }
 
-    @objc var currentDirectory: String? { session?.currentDirectory }
+    @objc var currentDirectory: String? { session?.currentDirectory.map(TerminalSecretBoundary.redact) }
 
-    @objc var shellName: String? { session?.shellName }
+    @objc var shellName: String? { session?.shellName.map(TerminalSecretBoundary.redact) }
 
     @objc var busy: Bool { session?.hasRunningProcess ?? false }
 
@@ -235,13 +235,13 @@ final class MuseTermScriptTab: NSObject {
 
     // 终端 buffer 空单元会以 NUL 出现在文本里，对脚本消费者是陷阱（grep 会按二进制处理），统一替换为空格。
     @objc var screenContents: String {
-        (session?.controller.visibleScreenText() ?? "")
+        TerminalSecretBoundary.redact(session?.controller.visibleScreenText() ?? "")
             .replacingOccurrences(of: "\0", with: " ")
     }
 
     @objc var historyContents: String {
         guard let session else { return "" }
-        return String(session.controller.latestHistoryText().suffix(240_000))
+        return String(TerminalSecretBoundary.redact(session.controller.latestHistoryText()).suffix(240_000))
             .replacingOccurrences(of: "\0", with: " ")
     }
 
@@ -314,12 +314,12 @@ final class MuseTermScriptCommandRecord: NSObject {
     }
 
     @objc var uniqueID: String { block.id.uuidString }
-    @objc var commandText: String { block.command }
+    @objc var commandText: String { TerminalSecretBoundary.redact(block.command) }
     @objc var exitCodeNumber: Int { block.exitCode.map(Int.init) ?? -1 }
     @objc var running: Bool { block.endedAt == nil }
-    @objc var outputTail: String { block.outputTail }
+    @objc var outputTail: String { TerminalSecretBoundary.redact(block.outputTail) }
     @objc var durationSeconds: Double { block.durationMilliseconds.map { Double($0) / 1000 } ?? -1 }
-    @objc var workingDirectory: String? { block.workingDirectory }
+    @objc var workingDirectory: String? { block.workingDirectory.map(TerminalSecretBoundary.redact) }
     @objc var startedAt: Date { block.startedAt }
     @objc var endedAt: Date? { block.endedAt }
 }
@@ -384,9 +384,14 @@ extension NSScriptCommand {
         return workspace.tabs.first { $0.id.uuidString == reference }
     }
 
-    func museSendInput(bytes: [UInt8], to session: TerminalSession) -> Any? {
+    func museSendInput(bytes: [UInt8], to session: TerminalSession) -> Bool {
+        guard !TerminalSecretBoundary.rejectsInput(bytes) else {
+            _ = museFail(MuseTermScriptErrorCode.processUnavailable, TerminalSecretBoundary.rejectionCode)
+            return false
+        }
         guard let workspace = MuseTermScriptingRegistry.workspace else {
-            return museFail(MuseTermScriptErrorCode.noWorkspace, L10n.string("tools.error.no_workspace"))
+            _ = museFail(MuseTermScriptErrorCode.noWorkspace, L10n.string("tools.error.no_workspace"))
+            return false
         }
         session.startProcessIfNeeded()
         // 刚 create tab 的进程要等视图渲染后才真正启动（pending-start），
@@ -398,10 +403,11 @@ extension NSScriptCommand {
         do {
             try session.controller.sendToolInput(bytes: bytes)
         } catch {
-            return museFail(MuseTermScriptErrorCode.processUnavailable, error.localizedDescription)
+            _ = museFail(MuseTermScriptErrorCode.processUnavailable, TerminalSecretBoundary.redact(error.localizedDescription))
+            return false
         }
         workspace.selectedID = session.id
-        return nil
+        return true
     }
 }
 
@@ -504,7 +510,8 @@ final class MuseTermWriteTextScriptCommand: NSScriptCommand {
         guard !bytes.isEmpty else {
             return museFail(MuseTermScriptErrorCode.emptyInput, L10n.string("applescript.error.empty_input"))
         }
-        return museSendInput(bytes: bytes, to: session)
+        _ = museSendInput(bytes: bytes, to: session)
+        return nil
     }
 }
 
@@ -529,7 +536,8 @@ final class MuseTermSendKeyScriptCommand: NSScriptCommand {
                 L10n.format("applescript.error.unknown_key", keyName)
             )
         }
-        return museSendInput(bytes: bytes, to: session)
+        _ = museSendInput(bytes: bytes, to: session)
+        return nil
     }
 }
 
@@ -637,9 +645,7 @@ final class MuseTermExecuteScriptCommand: NSScriptCommand {
         baselineBlockIDs = Set(session.commandBlocks.map(\.id))
         targetSessionID = session.id
 
-        if let failure = museSendInput(bytes: Array(commandText.utf8) + [0x0D], to: session) {
-            return failure
-        }
+        guard museSendInput(bytes: Array(commandText.utf8) + [0x0D], to: session) else { return nil }
 
         let timeout = MuseTermScriptingPolicy.clampedExecuteTimeout(evaluatedArguments?["timeout"] as? Int)
         deadline = Date().addingTimeInterval(timeout)
@@ -675,7 +681,7 @@ final class MuseTermExecuteScriptCommand: NSScriptCommand {
             }
             finish(result: MuseTermScriptRecords.executionResult(
                 exitCode: block.exitCode,
-                output: block.outputTail,
+                output: TerminalSecretBoundary.redact(block.outputTail),
                 durationMilliseconds: block.durationMilliseconds
             ))
             return

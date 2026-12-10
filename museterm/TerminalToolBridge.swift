@@ -437,6 +437,8 @@ struct TerminalToolCommandBlockSnapshot: Codable, Equatable {
 }
 
 struct TerminalToolRequest: Codable {
+    var secretName: String? = nil
+    var secretExpiresAt: TimeInterval? = nil
     var previewRequest: TerminalPreviewRequest? = nil
     var projectRequest: TerminalProjectToolRequest? = nil
     var nativeAgentToken: String? = nil
@@ -501,6 +503,7 @@ struct TerminalToolShortcutSummary: Codable {
 }
 
 struct TerminalToolResponse: Codable {
+    var secretReference: String? = nil
     var projectResult: TerminalProjectToolResult? = nil
     var waitResult: TerminalWaitResult? = nil
     var attentionItems: [TerminalAttentionItem]? = nil
@@ -636,6 +639,7 @@ final class TerminalToolBridge {
     private var lastWrittenStructuralSignature: Int?
     private var lastResponsePrune = Date.distantPast
     private var lastRuntimeWrite = Date.distantPast
+    private var pendingSecretGeneration: (requestFile: URL, task: Task<Void, Never>)?
     // 状态发布同时做脏检查与合并：内容没变时跳过；持续输出时最多每 2 秒生成一次
     // “快照 + JSON + 写盘”。请求仍可强制立即刷新，文件 IO 继续放在后台队列。
     private var stateWriteThrottle = TerminalToolStateWriteThrottle(
@@ -704,6 +708,7 @@ final class TerminalToolBridge {
         timer?.invalidate()
         timer = nil
         workspaceCancellables.removeAll()
+        pendingSecretGeneration?.task.cancel()
     }
 
     private func tick() {
@@ -834,7 +839,8 @@ final class TerminalToolBridge {
         let destination = location.stateFile
         stateWriteQueue.async {
             do {
-                try TerminalToolPrivateWriter.write(data, to: destination)
+                let safe = try TerminalSecretBoundary.redactJSON(data, prettyPrinted: true)
+                try TerminalToolPrivateWriter.write(safe, to: destination)
             } catch {
                 NSLog("MuseTerm tool bridge failed to write state: \(error.localizedDescription)")
             }
@@ -851,15 +857,25 @@ final class TerminalToolBridge {
             )
         else { return 0 }
 
+        if let pending = pendingSecretGeneration, !manager.fileExists(atPath: pending.requestFile.path) {
+            pending.task.cancel()
+        }
         var handledCount = 0
         for file in files where file.pathExtension == "json" {
+            if file == pendingSecretGeneration?.requestFile { continue }
             var response: TerminalToolResponse?
             var suppressResponse = false
             do {
                 let data = try Data(contentsOf: file)
                 let request = try decoder.decode(TerminalToolRequest.self, from: data)
                 suppressResponse = request.noResponse == true && ["cancel_wait", "cancel_all_waits"].contains(request.action)
-                if handleRuntimeAgentRequest(request) || handleRuntimeControlRequest(request) || handleRuntimeInputRequest(request) {
+                if try TerminalSecretBoundary.rejectsRequestJSON(data, bytes: request.bytes) {
+                    response = TerminalToolResponse(id: file.deletingPathExtension().lastPathComponent, ok: false,
+                        snapshotSequence: snapshotSequence, message: nil, error: TerminalSecretBoundary.rejectionCode)
+                } else if request.action == "secret_generate" {
+                    if let rejection = startSecretGeneration(request, file: file, data: data) { response = rejection }
+                    else { handledCount += 1; continue }
+                } else if handleRuntimeAgentRequest(request) || handleRuntimeControlRequest(request) || handleRuntimeInputRequest(request) {
                     response = nil
                 } else if let waiting = try handleWaitRequest(request) {
                     response = waiting
@@ -882,6 +898,65 @@ final class TerminalToolBridge {
         }
         return handledCount
     }
+
+    private func startSecretGeneration(_ request: TerminalToolRequest, file: URL, data: Data) -> TerminalToolResponse? {
+        let fileID = file.deletingPathExtension().lastPathComponent
+        func result(reference: String? = nil, error: String? = nil) -> TerminalToolResponse {
+            var response = TerminalToolResponse(id: fileID, ok: reference != nil, snapshotSequence: snapshotSequence,
+                action: "secret_generate", message: nil, error: error)
+            response.secretReference = reference
+            return response
+        }
+        let allowedFields: Set<String> = ["id", "action", "secretName", "secretExpiresAt", "clientID", "controlID", "authToken"]
+        guard request.id == fileID, UUID(uuidString: fileID) != nil,
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              Set(object.keys).isSubset(of: allowedFields),
+              let name = request.secretName.flatMap({ try? MuseTermSecretFormat.name($0) }),
+              let expiresAt = request.secretExpiresAt else { return result(error: "invalid_secret_request") }
+        let remaining = expiresAt - Date().timeIntervalSince1970
+        guard remaining > 0, remaining <= Self.maximumSecretRequestLifetime else { return result(error: "secret_request_expired") }
+        let deadline = ContinuousClock.now + .seconds(remaining)
+        func authorized() -> Bool {
+            workspace?.preferences?.toolBridgeWritesEnabled == true
+                && TerminalToolAccess.authorizes(clientID: request.clientID, token: request.authToken)
+        }
+        let allowed = authorized()
+        TerminalToolAccess.recordAuthorization(clientID: request.clientID, action: request.action, allowed: allowed)
+        guard allowed else { return result(error: "secret_access_denied") }
+        guard pendingSecretGeneration == nil else { return result(error: "secret_request_busy") }
+
+        let task = Task { @MainActor in
+            defer { pendingSecretGeneration = nil }
+            let reply: TerminalToolResponse
+            do {
+                let entry = try await MuseTermSecretVault.shared.create(name: name,
+                    reason: L10n.format("secrets.auth.tool_generate", name),
+                    requestProof: .init(file: file, deadline: deadline)) {
+                    ContinuousClock.now < deadline && FileManager.default.fileExists(atPath: file.path) && authorized()
+                }
+                NotificationCenter.default.post(name: .museTermSecretVaultDidChange, object: nil)
+                reply = result(reference: entry.reference)
+            } catch let error as MuseTermSecretError {
+                reply = result(error: error.toolCode)
+            } catch is CancellationError {
+                reply = result(error: "secret_request_cancelled")
+            } catch {
+                reply = result(error: "secret_generation_failed")
+            }
+            // A cancelled CLI job unlinks its request; do not publish a stale reply.
+            guard FileManager.default.fileExists(atPath: file.path) else { return }
+            do { try FileManager.default.removeItem(at: file) }
+            catch {
+                NSLog("MuseTerm could not retire a secret generation request")
+                return
+            }
+            write(response: reply)
+        }
+        pendingSecretGeneration = (file, task)
+        return nil
+    }
+
+    private static let maximumSecretRequestLifetime: TimeInterval = 40
 
     /// Runtime operations finish asynchronously. Publishing an OK response when
     /// an operation is merely queued would misrepresent ownership to CLI/MCP.
@@ -1512,7 +1587,7 @@ final class TerminalToolBridge {
 
     private func write(response: TerminalToolResponse) {
         do {
-            let data = try encoder.encode(response)
+            let data = try TerminalSecretBoundary.redactJSON(encoder.encode(response), prettyPrinted: true)
             let url = location.responseDirectory.appendingPathComponent("\(response.id).json")
             try TerminalToolPrivateWriter.write(data, to: url)
         } catch {
@@ -1562,6 +1637,7 @@ struct TerminalToolStateWriteThrottle {
 }
 
 enum TerminalToolError: LocalizedError {
+    case plaintextSecret
     case accessDenied
     case tabNotFound(String)
     case processUnavailable
@@ -1575,6 +1651,7 @@ enum TerminalToolError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .plaintextSecret: return TerminalSecretBoundary.rejectionCode
         case .accessDenied: return L10n.string("tools.error.access_denied")
         case .tabNotFound(let selector):
             return L10n.format("tools.error.tab_not_found", selector)

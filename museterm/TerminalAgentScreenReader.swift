@@ -19,10 +19,16 @@ enum TerminalAgentScreenReader {
             if terminal.getScrollInvariantLine(row: middle) == nil { high = middle }
             else { low = middle }
         }
-        let first = max(start, high - min(terminal.rows, TerminalAgentScreenRules.maximumLines))
-        let text = (first..<high).compactMap {
+        let limit = TerminalAgentScreenRules.maximumLines
+        let window = max(terminal.rows, limit)
+        let first = max(start, high - window)
+        var lines = (first..<high).compactMap {
             terminal.getScrollInvariantLine(row: $0)?.translateToString(trimRight: true)
-        }.joined(separator: "\n")
+        }
+        while let last = lines.last, last.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.removeLast()
+        }
+        let text = lines.suffix(limit).joined(separator: "\n")
         return String(text.suffix(TerminalAgentScreenRules.maximumCharacters))
     }
 
@@ -34,11 +40,13 @@ enum TerminalAgentScreenReader {
         guard let snapshot = view.terminalContentSnapshot(region: .history(maximumScrollbackRows: limit - 1)) else {
             return ""
         }
-        let live = snapshot.rows
+        var lines = snapshot.rows
             .filter { $0.absoluteRow >= snapshot.liveTopRow - (limit - 1) }
-            .suffix(limit)
             .map { terminalReplacingNulls($0.text) }
-            .joined(separator: "\n")
+        while let last = lines.last, last.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.removeLast()
+        }
+        let live = lines.suffix(limit).joined(separator: "\n")
         return String(live.suffix(TerminalAgentScreenRules.maximumCharacters))
     }
 }

@@ -11,10 +11,13 @@ final class TerminalRuntimeViewTests: XCTestCase {
         XCTAssertEqual(policy.nextDelay(for: TerminalRuntimeConnectionError.unavailable, healthyFor: 1), 1)
         XCTAssertEqual(policy.nextDelay(for: TerminalRuntimeConnectionError.timedOut, healthyFor: 2), 3)
         XCTAssertNil(policy.nextDelay(for: TerminalRuntimeConnectionError.unavailable, healthyFor: 0))
-        XCTAssertEqual(policy.nextDelay(for: TerminalRuntimeConnectionError.timedOut, healthyFor: 30), 0.25)
+        XCTAssertEqual(policy.nextDelay(for: TerminalRuntimeConnectionError.unavailable, healthyFor: 0, sustained: true), 5)
+        XCTAssertEqual(policy.nextDelay(for: TerminalRuntimeConnectionError.timedOut, healthyFor: 0, sustained: true), 5)
+        XCTAssertEqual(policy.nextDelay(for: TerminalRuntimeConnectionError.timedOut, healthyFor: 30, sustained: true), 0.25)
         for error in [TerminalRuntimeConnectionError.serviceChanged, .invalidCapability, .invalidResponse,
                       .incompatibleProtocol, .cancelled, .frameTooLarge, .rejected("control_changed")] {
             XCTAssertNil(policy.nextDelay(for: error, healthyFor: 60))
+            XCTAssertNil(policy.nextDelay(for: error, healthyFor: 60, sustained: true))
         }
     }
 
@@ -121,6 +124,65 @@ final class TerminalRuntimeViewTests: XCTestCase {
         XCTAssertEqual(handle.info?.pid, original.pid)
         XCTAssertEqual(handle.info?.generation, original.generation)
         XCTAssertEqual(failures, 1)
+    }
+
+    func testSubscriptionRecoversAutomaticallyAfterFastRetriesAreExhausted() async throws {
+        let (root, helper) = try await startService()
+        let handle = TerminalRuntimeSessionHandle(id: UUID(), root: root, executable: helper)
+        defer { handle.detach() }
+        var failures = 0
+        var breakTransport = true
+        handle.onFailure = { _ in failures += 1 }
+        handle.onOutput = { [weak handle] _, _, completion in
+            completion()
+            if breakTransport { handle?.interruptSubscriptionForTesting() }
+        }
+        handle.start(.init(executable: "/bin/sh", arguments: ["-c", "sleep 30"],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path], directory: root.path))
+        try await waitUntil("initial fast retries exhausted") { failures == 1 }
+        let original = try XCTUnwrap(handle.info)
+        XCTAssertFalse(handle.connected)
+        breakTransport = false
+        try await waitUntil("automatic sustained recovery") { handle.connected }
+        XCTAssertEqual(handle.info?.pid, original.pid)
+        XCTAssertEqual(handle.info?.generation, original.generation)
+        XCTAssertEqual(failures, 1)
+        XCTAssertNil(handle.lastError)
+
+        // Another short-lived outage must report failure again after recovery.
+        breakTransport = true
+        handle.interruptSubscriptionForTesting()
+        try await waitUntil("second prolonged interruption") { failures == 2 }
+        breakTransport = false
+        try await waitUntil("second automatic recovery") { handle.connected }
+        XCTAssertEqual(handle.info?.pid, original.pid)
+        XCTAssertEqual(handle.info?.generation, original.generation)
+    }
+
+    func testAutomaticReconnectNoticePersistsUntilOriginalSessionResumes() async throws {
+        let (root, helper) = try await startService()
+        let session = TerminalSession(sequence: 1)
+        attach(session, launch: .init(executable: "/bin/sh", arguments: ["-c", "printf '__BANNER_READY__'; sleep 30"],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TERM": "xterm-256color"], directory: root.path),
+            root: root, helper: helper)
+        try await waitUntil("initial terminal output") { session.controller.visibleScreenText().contains("__BANNER_READY__") }
+        let handle = try XCTUnwrap(session.controller.runtimeHandle)
+        let original = try XCTUnwrap(handle.info)
+        let showOutput = handle.onOutput
+        var breakTransport = true
+        handle.onOutput = { [weak handle] response, historicalBytes, completion in
+            showOutput?(response, historicalBytes, completion)
+            if breakTransport { handle?.interruptSubscriptionForTesting() }
+        }
+        handle.interruptSubscriptionForTesting()
+        try await waitUntil("automatic reconnect notice") { session.runtimeConnectionIssue == .reconnecting }
+        XCTAssertFalse(handle.connected)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(session.runtimeConnectionIssue, .reconnecting)
+        breakTransport = false
+        try await waitUntil("original session resumed") { handle.connected && session.runtimeConnectionIssue == nil }
+        XCTAssertEqual(handle.info?.pid, original.pid)
+        XCTAssertEqual(handle.info?.generation, original.generation)
     }
 
     func testSlowConsumerAcknowledgementKeepsSubscriptionAndReconnectRestartsIt() async throws {
@@ -297,6 +359,27 @@ final class TerminalRuntimeViewTests: XCTestCase {
         }
     }
 
+    func testModelCandidateRowsWrapIntoBalancedRowsWithoutLosingModels() {
+        let models = ["autodl/DeepSeek-V4.1-Flash-1017", "autodl/GLM-5.3", "autodl/GLM-5.3-flash",
+                      "autodl/claude-opus-4-7", "autodl/claude-opus-4-8-c", "codex/gpt-5.6-sol", "some.im/qwen3-coder"]
+        let wide = SettingsChipLayout.balancedRows(models, availableWidth: 760)
+        XCTAssertGreaterThan(wide.count, 1)
+        XCTAssertEqual(wide.flatMap { $0 }.sorted(), models.sorted())
+        XCTAssertLessThanOrEqual(wide.count, 3)
+        let narrow = SettingsChipLayout.balancedRows(models, availableWidth: 220)
+        XCTAssertEqual(narrow.count, models.count)
+        XCTAssertEqual(narrow.flatMap { $0 }.sorted(), models.sorted())
+        XCTAssertEqual(SettingsChipLayout.balancedRows([], availableWidth: 560), [])
+        XCTAssertEqual(SettingsChipLayout.balancedRows(["only"], availableWidth: 560), [["only"]])
+    }
+
+    func testModelCandidateRowsKeepEveryChipIntact() {
+        let models = (0..<20).map { "provider/model-\($0)" }
+        let rows = SettingsChipLayout.balancedRows(models, availableWidth: 560)
+        XCTAssertEqual(rows.flatMap { $0 }.count, models.count)
+        XCTAssertEqual(Set(rows.flatMap { $0 }), Set(models))
+    }
+
     func testReplayBoundarySplitsOnlyPreviouslyRenderedBytes() throws {
         let generation = UUID()
         var response = TerminalRuntimeResponse(serviceEpoch: UUID(), id: UUID(), action: .subscribe)
@@ -336,6 +419,169 @@ final class TerminalRuntimeViewTests: XCTestCase {
         XCTAssertFalse(restored.controller.visibleScreenText().contains("__TUI_FOOTER__"))
         XCTAssertEqual(restored.runtimeInfo?.pid, info.pid)
         XCTAssertEqual(restored.runtimeInfo?.generation, info.generation)
+    }
+
+    func testSameSizeTruncatedWillDeepReplayRepaintsBlankBackgroundWithoutInput() async throws {
+        let (root, helper) = try await startService()
+        let original = TerminalSession(sequence: 1)
+        let capacity = TerminalRuntimeOutputJournal.defaultCapacity
+        let program = #"""
+        require 'io/console'
+        STDOUT.sync = true
+        abort unless system('stty', 'raw', '-echo')
+        STDOUT.write('__WAITING_FOR_FIXTURE_START__')
+        STDIN.read(1)
+        def paint(label)
+          rows, cols = STDOUT.winsize
+          STDOUT.write("\e[0m\e[2J\e[H#{label}_#{rows}x#{cols}__\e[3;1H\e[48;5;17m" + ' ' * cols + "\e[0m\e[H")
+        end
+        resized = false
+        Signal.trap('WINCH') { resized = true }
+        STDOUT.write("\e[?1049h")
+        last_painted_size = STDOUT.winsize
+        paint('__ORIGINAL_FRAME')
+        STDOUT.write("\e[0m" * \#(capacity / 4 + 1))
+        STDOUT.write("\e[2;1H__RETAINED_DELTA__")
+        loop do
+          if resized
+            resized = false
+            size = STDOUT.winsize
+            if size != last_painted_size
+              last_painted_size = size
+              paint('__REPAINTED_FRAME')
+            end
+          end
+          sleep(0.02)
+        end
+        """#
+        let launch = TerminalRuntimeLaunch(executable: "/usr/bin/ruby", arguments: ["-e", program],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TERM": "xterm-256color"], directory: root.path)
+        attach(original, launch: launch, root: root, helper: helper)
+        let originalView = try XCTUnwrap(original.controller.container.subviews.compactMap { $0 as? FocusableLocalProcessTerminalView }.first)
+        let layout = try XCTUnwrap(originalView.layoutGridDimensions)
+        try await waitUntil("fixture start and stable initial grid") {
+            original.runtimeInfo?.rows == layout.rows && original.runtimeInfo?.columns == layout.cols &&
+                original.controller.visibleScreenText().contains("__WAITING_FOR_FIXTURE_START__")
+        }
+        let initial = try XCTUnwrap(original.runtimeInfo)
+        let connection = try TerminalRuntimeConnection(root: root)
+        defer { connection.close() }
+        var bind = TerminalRuntimeRequest(action: .bindAgent)
+        bind.sessionID = original.id; bind.generation = initial.generation; bind.agentKind = .willdeep
+        let grant = try XCTUnwrap(connection.request(bind).agentGrant)
+        var report = TerminalRuntimeRequest(action: .reportAgent)
+        report.sessionID = original.id; report.generation = initial.generation
+        report.agentReport = .init(instanceID: grant.instanceID, runID: grant.runID, token: grant.token, sequence: 1, activity: .idle)
+        _ = try connection.request(report)
+
+        original.controller.sendProcessInput(bytes: [0x78])
+        try await waitUntil("original frame followed by journal-truncating deltas") {
+            original.controller.visibleScreenText().contains("__RETAINED_DELTA__")
+        }
+        let before = try XCTUnwrap(original.controller.runtimeHandle?.info)
+        XCTAssertGreaterThan(before.outputOffset, UInt64(capacity))
+        XCTAssertEqual(before.outputGridSequence, initial.outputGridSequence)
+        let originalRow = originalView.terminalContentSnapshot(region: .viewport)?.rows.dropFirst(2).first
+        XCTAssertEqual(originalRow?.cells.dropFirst(4).first?.attribute.bg, .ansi256(code: 17))
+        original.controller.detachRuntimeViewer()
+
+        let restored = TerminalSession(sequence: 2, id: original.id)
+        restored.runtimeGenerationToRestore = before.generation
+        attach(restored, launch: .init(executable: "/museterm-must-not-launch", directory: root.path), root: root, helper: helper)
+        let restoredView = try XCTUnwrap(restored.controller.container.subviews.compactMap { $0 as? FocusableLocalProcessTerminalView }.first)
+        let restoredLayout = try XCTUnwrap(restoredView.layoutGridDimensions)
+        XCTAssertEqual(restoredLayout.cols, before.columns)
+        XCTAssertEqual(restoredLayout.rows, before.rows)
+        let expectedFrame = "__REPAINTED_FRAME_\(before.rows)x\(before.columns)__"
+        try await waitUntil("repainted frame at the original PTY dimensions") {
+            restored.controller.visibleScreenText().contains(expectedFrame)
+        }
+        let after = try XCTUnwrap(restored.controller.runtimeHandle?.info)
+        let sequence = try XCTUnwrap(before.outputGridSequence)
+        XCTAssertEqual(after.outputGridSequence, sequence + 2)
+        XCTAssertEqual(after.columns, before.columns)
+        XCTAssertEqual(after.rows, before.rows)
+        XCTAssertEqual(after.pid, before.pid)
+        XCTAssertEqual(after.generation, before.generation)
+        XCTAssertEqual(after.nextInputSequence, before.nextInputSequence)
+        let row = try XCTUnwrap(restoredView.terminalContentSnapshot(region: .viewport)?.rows.dropFirst(2).first)
+        XCTAssertEqual(row.cells.count, before.columns)
+        XCTAssertTrue(row.cells.allSatisfy { $0.text == " " && $0.attribute.bg == .ansi256(code: 17) })
+    }
+
+    func testReplayRedrawSurvivesRequesterDisconnectAndManualResizeSupersedesRestore() async throws {
+        let (root, _) = try await startService()
+        let observer = try TerminalRuntimeConnection(root: root)
+        defer { observer.close() }
+        let id = UUID()
+        let capacity = TerminalRuntimeOutputJournal.defaultCapacity
+        let program = #"""
+        STDOUT.sync = true
+        abort unless system('stty', 'raw', '-echo')
+        Signal.trap('WINCH', 'IGNORE')
+        STDOUT.write("\e[0m" * \#(capacity / 4 + 1))
+        sleep 20
+        """#
+        var create = TerminalRuntimeRequest(action: .create)
+        create.sessionID = id
+        create.launch = .init(executable: "/usr/bin/ruby", arguments: ["-e", program],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TERM": "xterm-256color"], directory: root.path)
+        let initial = try XCTUnwrap(observer.request(create).session)
+        var listed: TerminalRuntimeSessionInfo?
+        func inspect() -> TerminalRuntimeSessionInfo? {
+            (try? observer.request(.init(action: .list)))?.sessions?.first { $0.id == id }
+        }
+        try await waitUntil("journal truncation and no further output") {
+            listed = inspect()
+            return listed?.outputOffset == UInt64(capacity + 4)
+        }
+        var bind = TerminalRuntimeRequest(action: .bindAgent)
+        bind.sessionID = id; bind.generation = initial.generation; bind.agentKind = .willdeep
+        let grant = try XCTUnwrap(observer.request(bind).agentGrant)
+        var report = TerminalRuntimeRequest(action: .reportAgent)
+        report.sessionID = id; report.generation = initial.generation
+        report.agentReport = .init(instanceID: grant.instanceID, runID: grant.runID, token: grant.token, sequence: 1, activity: .idle)
+        let foreground = try XCTUnwrap(observer.request(report).foregroundPID)
+        let before = try XCTUnwrap(listed)
+
+        func requestRedraw(from info: TerminalRuntimeSessionInfo) throws -> TerminalRuntimeSessionInfo {
+            let requester = try TerminalRuntimeConnection(root: root)
+            defer { requester.close() }
+            var redraw = TerminalRuntimeRequest(action: .redrawAfterReplayGap)
+            redraw.sessionID = id; redraw.generation = info.generation
+            redraw.columns = info.columns; redraw.rows = info.rows
+            redraw.after = .init(generation: info.generation, offset: info.outputOffset, gridSequence: info.outputGridSequence)
+            redraw.expectedForegroundPID = foreground; redraw.expectedAgentRunID = grant.runID
+            let response = try requester.request(redraw)
+            XCTAssertTrue(response.features?.contains(TerminalRuntimeLimits.replayRedrawFeature) == true)
+            return try XCTUnwrap(response.session)
+        }
+
+        let temporary = try requestRedraw(from: before)
+        XCTAssertEqual(temporary.columns, before.columns)
+        XCTAssertEqual(temporary.rows, before.rows + 1)
+        let firstSequence = try XCTUnwrap(before.outputGridSequence)
+        try await waitUntil("runtime restores the original grid without requester or foreground output") {
+            listed = inspect()
+            return listed?.outputGridSequence == firstSequence + 2 && listed?.rows == before.rows
+        }
+        let restored = try XCTUnwrap(listed)
+        XCTAssertEqual(restored.pid, before.pid)
+        XCTAssertEqual(restored.nextInputSequence, before.nextInputSequence)
+
+        let secondTemporary = try requestRedraw(from: restored)
+        // A different client can explicitly choose exactly the temporary grid.
+        // That no-op resize must still cancel the scheduled return.
+        var layout = TerminalRuntimeRequest(action: .resize)
+        layout.sessionID = id; layout.generation = restored.generation
+        layout.columns = secondTemporary.columns; layout.rows = secondTemporary.rows
+        _ = try observer.request(layout)
+        try await Task.sleep(for: .milliseconds(1_500))
+        let final = try XCTUnwrap(inspect())
+        XCTAssertEqual(final.outputGridSequence, secondTemporary.outputGridSequence)
+        XCTAssertEqual(final.rows, secondTemporary.rows)
+        XCTAssertEqual(final.pid, before.pid)
+        XCTAssertEqual(final.nextInputSequence, before.nextInputSequence)
     }
 
     func testMouseReportsReachActualPTYThroughHumanInputQueue() async throws {
@@ -1141,6 +1387,60 @@ final class TerminalRuntimeViewTests: XCTestCase {
         }
         XCTAssertEqual(session.runtimeInfo?.controlOwner, "view-probe")
         XCTAssertNil(session.runtimeConnectionIssue)
+    }
+
+    func testKittyRepliesReachActualPTYThroughBackgroundRuntime() async throws {
+        let (root, helper) = try await startService()
+        let session = TerminalSession(sequence: 1)
+        let script = #"""
+        require 'io/console'
+        require 'timeout'
+        STDOUT.sync = true
+        STDIN.raw do
+          print '__KITTY_READY__'
+          STDIN.read(1)
+          {
+            'query' => 'a=q,f=24,t=d,s=1,v=1,i=771;AAAA',
+            'placement' => 'a=p,i=772,p=19,c=2,r=1;',
+            'missing' => 'a=p,i=773,p=20,c=2,r=1;',
+            'medium' => "a=q,f=24,t=f,s=1,v=1,i=774;#{['fixture-only'].pack('m0')}",
+            'numberQuery' => 'a=q,f=24,t=d,s=1,v=1,I=775;AAAA'
+          }.each do |name, request|
+            print "\e_Ga=t,f=24,t=d,s=1,v=1,i=772,q=2;/wAA\e\\" if name == 'placement'
+            print "\e_G#{request}\e\\"
+            reply = ''.b
+            begin
+              Timeout.timeout(1) { reply << STDIN.readpartial(256) until reply.end_with?("\e\\") }
+            rescue Timeout::Error
+              # Record a missing reply so the assertion identifies the failing request.
+            end
+            File.binwrite(File.join(ENV.fetch('HOME'), "kitty-#{name}"), reply)
+          end
+          print "\r\n__KITTY_DONE__"
+          STDIN.read(1)
+        end
+        """#
+        attach(session, launch: .init(executable: "/usr/bin/ruby", arguments: ["-e", script],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TERM": "xterm-256color"],
+            directory: root.path), root: root, helper: helper)
+        try await waitUntil("Kitty probe ready in real PTY") {
+            session.controller.visibleScreenText().contains("__KITTY_READY__")
+        }
+        session.controller.sendProcessInput(bytes: Array("g".utf8))
+        try await waitUntil("Kitty probe collected emulator replies") {
+            session.controller.visibleScreenText().contains("__KITTY_DONE__")
+        }
+        let replies = [
+            "query": "i=771;OK",
+            "placement": "i=772,p=19;OK",
+            "missing": "i=773,p=20;ENOENT: image not found",
+            "medium": "i=774;EINVAL: unsupported medium",
+            "numberQuery": "I=775;EINVAL: image ID required"
+        ]
+        for (name, expected) in replies {
+            let actual = try Data(contentsOf: root.appendingPathComponent("kitty-\(name)"))
+            XCTAssertEqual(actual, Data("\u{1b}_G\(expected)\u{1b}\\".utf8), name)
+        }
     }
 
     func testBackendLeaseReclaimRejectsDelayedAIInput() async throws {

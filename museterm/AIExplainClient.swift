@@ -131,6 +131,8 @@ struct AIExplainClient {
         userPrompt: String,
         onChunk: @escaping @MainActor (String) -> Void
     ) async throws -> String {
+        let systemPrompt = TerminalSecretBoundary.redact(systemPrompt)
+        let userPrompt = TerminalSecretBoundary.redact(userPrompt)
         switch configuration.provider {
         case .anthropic:
             return try await anthropicStream(

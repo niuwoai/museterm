@@ -15,11 +15,17 @@ extension TerminalAgentSnapshot {
 
 extension TerminalSession {
     func observedAgentCommandID(kind: TerminalAgentKind) -> UUID? {
+        guard let active = activeObservedAgentCommand(), active.kind == kind else { return nil }
+        return active.id
+    }
+
+    func activeObservedAgentCommand() -> (kind: TerminalAgentKind, id: UUID)? {
         guard let block = commandBlocks.last, block.endedAt == nil,
               block.commandStartSource == .shellIntegration,
-              TerminalAgentScreenRules.launchedKind(command: block.command) == kind else { return nil }
-        return block.id
+              let kind = TerminalAgentScreenRules.launchedKind(command: block.command) else { return nil }
+        return (kind, block.id)
     }
+
     func bindAgent(kind: TerminalAgentKind, now: Date = Date()) throws -> TerminalAgentGrant {
         guard case .running = state else { throw TerminalAgentReportError.unavailable }
         let commandID = observedAgentCommandID(kind: kind)
@@ -44,12 +50,13 @@ extension TerminalSession {
         updateAgent { $0.observe(kind: kind, runID: runID, source: .shellCommand, screen: nil, now: Date()) }
     }
 
-    func observeAgentForeground(kind: TerminalAgentKind?, processRunID: UUID, screen: String, now: Date) {
+    func observeAgentForeground(kind: TerminalAgentKind?, processRunID: UUID, screen: String,
+                                source: TerminalAgentSource = .foregroundProcess, now: Date) {
         guard !runtimeOwnsAgent else { return }
         guard case .localShell = launchConfiguration else { return }
         updateAgent {
             guard let kind else { $0.foregroundLost(now: now); return }
-            $0.observe(kind: kind, runID: processRunID, source: .foregroundProcess, screen: screen, now: now)
+            $0.observe(kind: kind, runID: processRunID, source: source, screen: screen, now: now)
         }
     }
 }

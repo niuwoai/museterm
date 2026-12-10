@@ -10,6 +10,7 @@ nonisolated enum TerminalRuntimeLimits {
     static let commandLifecycleFeature = "command_lifecycle_v1"
     static let terminalAttentionFeature = "terminal_attention_v1"
     static let outputGridFeature = "output_grid_v1"
+    static let replayRedrawFeature = "replay_redraw_v1"
     static let maximumFrameBytes = 131_072
     // Requests stay small; 64 session projections include bounded command,
     // Agent and escaped path metadata, independently of PTY output chunks.
@@ -44,7 +45,7 @@ nonisolated enum TerminalRuntimeAction: String, Codable {
     case listAttention, acknowledgeAttention, readEvents
     case shutdownIfEmpty, diagnostics
     case bindAgent, reportAgent, getAgentState
-    case configureReminders
+    case configureReminders, redrawAfterReplayGap
 }
 
 nonisolated enum TerminalRuntimeInputSource: String, Codable { case human, ai, protocolReply }
@@ -101,6 +102,7 @@ nonisolated struct TerminalRuntimeRequest: Codable {
     var inputSequence: UInt64? = nil
     var expectedEchoEnabled: Bool? = nil
     var expectedForegroundPID: Int32? = nil
+    var expectedAgentRunID: UUID? = nil
     var attentionID: UUID? = nil
     var attentionVersion: Int? = nil
     var reminderPolicy: TerminalReminderPolicy? = nil
