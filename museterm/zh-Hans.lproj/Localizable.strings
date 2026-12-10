@@ -1804,6 +1804,7 @@
 "plugin.permission.recording_observe" = "录制保存后收到标题、事件数和开关，看不到按键内容。";
 "plugin.permission.agent_screen_read" = "读取声明过的 Agent 位于前台时标签的存活屏幕尾部：最多 16 个非空行、8192 字符，不含滚动历史。内容可能包含屏幕上显示的任何文字，包括输入时回显的密码。MuseTerm 只会把它交给该插件的沙箱进程，但插件自己的代码和日志可能保留。";
 "plugin.permission.unknown" = "未识别的权限。";
+"plugin.permission.review_required" = "插件权限已变化，需要重新确认后才能启用。";
 "plugin.screen.debug.action" = "用当前屏幕测试";
 "plugin.screen.debug.running" = "正在识别当前屏幕…";
 "plugin.screen.debug.unavailable" = "请先选中匹配的本地 Agent 标签，并启用插件。";

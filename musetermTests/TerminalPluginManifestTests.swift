@@ -314,9 +314,45 @@ final class TerminalPluginManifestTests: XCTestCase {
 
         store.reload()
         XCTAssertEqual(store.plugins.first?.enabled, false, "A new permission must require confirmation")
+        XCTAssertEqual(store.plugins.first?.requiresPermissionReview, true)
 
         store.setEnabled(true, id: "@example/museterm-deploy")
         XCTAssertEqual(store.plugins.first?.enabled, true)
+        XCTAssertEqual(store.plugins.first?.requiresPermissionReview, false)
+    }
+
+    func testRemovingTheExtraPermissionClearsTheReviewHint() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("museterm-plugin-review-clear-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let packageURL = source.appendingPathComponent("package.json")
+        try Data(JSONSerialization.data(withJSONObject: example)).write(to: packageURL)
+
+        let pluginsDirectory = root.appendingPathComponent("Plugins")
+        let store = TerminalPluginStore(directory: pluginsDirectory)
+        try store.installLocal(from: source)
+        store.setEnabled(true, id: "@example/museterm-deploy")
+
+        let installedPackage = pluginsDirectory
+            .appendingPathComponent("@example__museterm-deploy", isDirectory: true)
+            .appendingPathComponent("package.json")
+        var updated = try JSONSerialization.jsonObject(with: Data(contentsOf: installedPackage)) as! [String: Any]
+        var manifest = updated["museterm"] as! [String: Any]
+        manifest["permissions"] = ["palette", "terminal.fill", "agent.screen.read"]
+        updated["museterm"] = manifest
+        try Data(JSONSerialization.data(withJSONObject: updated)).write(to: installedPackage)
+        store.reload()
+        XCTAssertEqual(store.plugins.first?.requiresPermissionReview, true)
+
+        // A later plugin update removes the extra permission; the hint should disappear.
+        manifest["permissions"] = ["palette", "terminal.fill"]
+        updated["museterm"] = manifest
+        try Data(JSONSerialization.data(withJSONObject: updated)).write(to: installedPackage)
+        store.reload()
+        XCTAssertEqual(store.plugins.first?.requiresPermissionReview, false)
+        XCTAssertEqual(store.plugins.first?.enabled, false)
     }
 
     func testLegacyEnabledStateWithoutPermissionSnapshotIsGrandfatheredOnce() throws {
@@ -337,6 +373,7 @@ final class TerminalPluginManifestTests: XCTestCase {
 
         let reloaded = TerminalPluginStore(directory: pluginsDirectory)
         XCTAssertEqual(reloaded.plugins.first?.enabled, true)
+        XCTAssertEqual(reloaded.plugins.first?.requiresPermissionReview, false)
         let state = try JSONSerialization.jsonObject(
             with: Data(contentsOf: pluginsDirectory.appendingPathComponent("state.json"))
         ) as! [String: Any]
@@ -367,6 +404,7 @@ final class TerminalPluginManifestTests: XCTestCase {
         let reloaded = TerminalPluginStore(directory: pluginsDirectory)
         XCTAssertEqual(reloaded.plugins.first?.enabled, false,
                        "A legacy enabled plugin must not gain the new screen permission without consent")
+        XCTAssertEqual(reloaded.plugins.first?.requiresPermissionReview, true)
     }
 
     private func issues(_ value: [String: Any]) -> [TerminalPluginIssue] {

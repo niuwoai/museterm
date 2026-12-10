@@ -56,6 +56,8 @@ nonisolated struct TerminalPlugin: Identifiable, Equatable, Sendable {
     let recordingExport: String?
     var enabled: Bool
     var source: String
+    /// True after a manifest gained a permission that the user has not confirmed yet.
+    var requiresPermissionReview: Bool = false
 
     var entryURL: URL {
         directory.appendingPathComponent(entry)

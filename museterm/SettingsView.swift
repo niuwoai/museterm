@@ -1176,6 +1176,12 @@ struct SettingsView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if plugin.requiresPermissionReview {
+                Text(L10n.string("plugin.permission.review_required"))
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if !plugin.screenProviders.isEmpty && plugin.permissions.contains("agent.screen.read") {
                 Button(L10n.string("plugin.screen.debug.action")) {
                     testPluginScreen(plugin)

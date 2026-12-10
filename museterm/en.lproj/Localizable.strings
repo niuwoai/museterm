@@ -1804,6 +1804,7 @@
 "plugin.permission.recording_observe" = "After a recording is saved, receives its title, event count and flags, never the keystrokes.";
 "plugin.permission.agent_screen_read" = "Reads the live tail of tabs where a declared agent is in the foreground: at most 16 non-empty lines and 8192 characters, never scrollback history. It can contain anything shown on screen, including secrets echoed while typing. MuseTerm sends it only to this plugin's sandboxed process, but the plugin's own code and logs may retain it.";
 "plugin.permission.unknown" = "Unrecognized permission.";
+"plugin.permission.review_required" = "Permissions changed. Confirm them again to enable this plugin.";
 "plugin.screen.debug.action" = "Test on current screen";
 "plugin.screen.debug.running" = "Classifying the current screen…";
 "plugin.screen.debug.unavailable" = "Select a local tab with a matching Agent, and enable the plugin first.";
