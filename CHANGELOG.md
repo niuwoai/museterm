@@ -12,6 +12,7 @@
 
 ### Fixed
 - 更新 `SessionTunnelPresetTests` 的 MCP 工具清单快照，补上 `secret_use` 与 `secret_capture_kubernetes`，使全量单元测试与当前工具目录一致。
+- 按当前单窗口合并保存记录的语义更新 `TerminalRuntimeViewTests` 与 `TerminalRuntimeWorkspaceTests`，消除两条长期失败的全量测试。
 
 ## [1.274.0-rc5] - 2026-12-11
 

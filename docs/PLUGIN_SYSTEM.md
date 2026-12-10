@@ -238,13 +238,14 @@ v1 只有 `text`、`boolean`、`dropdown`。值由应用存，按插件隔离，
 
 P0 的校验已经能拒绝：缺字段、缺 `en` 或 `zh-Hans`、四项之外的权限、不是 1 的 `schemaVersion`、空命令、优先级超过 380、重复的命令和偏好、下拉框默认值不在选项里、`preinstall` / `install` / `postinstall` / `prepare`，以及 `file:`、`link:` 和 git 依赖。版本范围只接受精确版本、`*` 和 `>=`；`>=1.262.0` 不覆盖 `1.262.0-rc2`，因为正式版比同号 rc 新。
 
-示例插件不进应用仓库。索引仓库是 <https://github.com/niuwoai/museterm-plugins-manifest>：根目录 `index.json` 列出 `name`、`version`、`description` 和 `repository`，编译结果在 `plugins/<包名>/`。三个示例各自还有独立仓库，`engines.museterm` 都是 `>=1.263.0-rc1`：
+示例插件不进应用仓库。索引仓库是 <https://github.com/niuwoai/museterm-plugins-manifest>：根目录 `index.json` 列出 `name`、`version`、`description` 和 `repository`，编译结果在 `plugins/<包名>/`。四个示例各自还有独立仓库；前三个 `engines.museterm` 是 `>=1.263.0-rc1`，屏幕识别示例要求 `>=1.274.0-rc6`：
 
 | 包 | 权限 | 做什么 |
 | --- | --- | --- |
 | `@example/museterm-repo-daily` | `palette`、`terminal.fill` | 填入 `git status --short`、`git log -5 --oneline`、`git branch --show-current` |
 | `@example/museterm-troubleshoot` | `palette`、`ai.suggest` | 按请求文本匹配本地排查短语，不读目录，不联网；命令面板只报短语数量 |
 | `@example/museterm-recording-ledger` | `palette`、`recording.observe` | 录制保存后把白名单字段写进自己的临时目录，命令面板显示最近一条 |
+| `@example/museterm-agy-screen` | `palette`、`agent.screen.read` | 识别 Antigravity 的 MCP 工具审批菜单，结果作为低置信度观察 |
 
 `ai.suggest` 不能单独出现：清单有命令就必须有 `palette`。排查插件的命令只返回 `message`，候选仍然只来自 `ai.suggest`。
 

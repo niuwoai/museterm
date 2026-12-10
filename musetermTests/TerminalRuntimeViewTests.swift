@@ -1470,7 +1470,9 @@ final class TerminalRuntimeViewTests: XCTestCase {
         let reopened = TerminalRuntimeWorkspaceLifecycle(root: root, enabled: true)
         let a = reopened.makeWorkspace(automaticallyStartProcesses: false)
         try await waitUntil("unopened window record remains reserved") { !a.runtimeDiscoveryInProgress }
-        XCTAssertEqual(a.tabs.count, 1, "Discovery must not take a terminal reserved by the unopened second record")
+        // The app runs one terminal window: the unopened record is folded into the first
+        // recovered window instead of being claimed by a second window.
+        XCTAssertEqual(a.tabs.count, 2, "Discovery must merge the unopened second record into the first window")
         let b = reopened.makeWorkspace(automaticallyStartProcesses: false)
         try await waitUntil("saved records and backend discovery converge") {
             !a.runtimeDiscoveryInProgress && !b.runtimeDiscoveryInProgress
