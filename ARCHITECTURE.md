@@ -4,6 +4,12 @@
 
 MuseTerm 是 macOS SwiftUI/AppKit 应用。SwiftTerm 负责终端渲染；独立 Runtime 可以持有 PTY、会话和回放，让关闭界面不必终止终端进程。Runtime 的升级与兼容边界见 [运行时升级](docs/UPGRADING_QTERM_RUNTIME.md) 和 [事件与等待契约](docs/RUNTIME_EVENTS_WAIT.md)。产品功能及 CLI 分发见 [产品概览](PRODUCT_OVERVIEW.md)。
 
+## 移动接入生命周期与标签目录
+
+移动接入由 App 级 `MobileLANGatewayManager` 管理。用户意愿（`mobileLAN.accessRequested`）、连接方式和防闲置睡眠偏好分别持久化；启动时仅在用户意愿仍开启时恢复探测与网关，异常退出按有上限的指数退避重试，关闭开关清除授权代次并停止子进程。启用时关闭终端窗口只隐藏窗口，保留工作区与工具桥。完整决策见 [移动接入续启与标签目录](docs/decisions/2026-12-07-mobile-continuity.md)。
+
+标签目录由已认证的网关连接通过 `push_tabs` 推送最小投影（标签 UUID、标题、运行状态、选择状态、Agent 类型/活动），手机专用 MCP 在 `capabilities.experimental.museterm_terminal_tabs` 中声明 `list_tabs` / `create_mobile_tab` 能力；`create_mobile_tab` 不在模型可发现工具清单中，Mac 再次校验手机身份与设备授权，只能在用户主目录创建系统 Shell，稳定 UUID 避免重复创建。网关运行时 token 走 0600 临时文件与内存授权，不依赖 Login Keychain ACL。发送终端文本、按键、接管及普通 WillDeep 会话历史均未开放。
+
 ## 发布质量检查
 
 GitHub Actions 的 Release Checks 仅执行 Ruby 元数据／标签检查与回归测试，以 `contents: read` 运行并上传 JSON／Markdown 报告。PR 校验 head 树；历史标签手动检查由默认分支校验器读取独立标签检出，校验版本全等、干净树和默认分支祖先关系。签名、公证、安装包上传、appcast 和 GitHub Release 继续由 new83d 唯一发布引擎处理，CI 不持有发布凭据或写入 Release。操作说明见 [发布说明](docs/RELEASING.md)。
