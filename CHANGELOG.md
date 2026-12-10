@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.274.0-rc4] - 2026-12-10
+
+### Added
+- **Agent 屏幕分类器调试入口（P3）**：设置页每个声明了 `screenProviders` 的插件新增“用当前屏幕测试”按钮，只对当前选中的本地 Agent 标签运行一次分类器，显示 `{plugin, provider, kind, activity, blockReason, confidence, reason, elapsedMilliseconds}`；不写 Agent 快照、不占用生产限流。
+- **开发 CLI**：新增 `museterm plugin screen --plugin <包名> [--tab <id>] [--timeout SECONDS]`，走同一个 `screen` 导出，返回同样的诊断 JSON；只允许已配对的本地 CLI，MCP scoped token 与移动端不可用。
+- **日志脱敏**：分类器日志只记录插件 id、Agent kind、结果枚举、耗时和错误类别；屏幕文本、插件标准错误和原始响应不进入日志。新增对应单元测试和嵌入式 CLI 脚本的 Ruby 语法检查。
+- **插件重新加载按钮**：设置页新增“重新加载”，只重读清单，不执行代码；权限变大仍会触发重新确认。
+
+### Changed
+- 版本更新为 **1.274.0-rc4**（Build **437**）。
+
 ## [1.274.0-rc3] - 2026-12-10
 
 ### Added

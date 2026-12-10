@@ -29,7 +29,7 @@ const issues = checkPluginPackage(packageJson, { appVersion: "1.262.0-rc2" })
 
 清单是 `package.json` 的 `museterm` 字段。用户能看见的文字都要同时给出 `en` 和 `zh-Hans`。权限只有 `palette`、`terminal.fill`、`ai.suggest`、`recording.observe` 和 `agent.screen.read`。
 
-`screenProviders` 用来声明 Agent 屏幕分类器：`id`、`kinds`（`claude`、`codex`、`agy`、`willdeep`）、可选的 `executables` 别名、`export`、可选的 `ruleVersion` 和 `priority`。声明它必须同时有 `agent.screen.read` 权限。`executables` 不能覆盖内置 Agent 的可执行名。分类器返回 `{ activity, blockReason?, confidence }`，只允许 `blocked` 或 `unknown`；宿主会做白名单校验，失败时回退内置规则。运行时接入见仓库的 `docs/AGENT_SCREEN_PLUGINS.md`。
+`screenProviders` 用来声明 Agent 屏幕分类器：`id`、`kinds`（`claude`、`codex`、`agy`、`willdeep`）、可选的 `executables` 别名、`export`、可选的 `ruleVersion` 和 `priority`。声明它必须同时有 `agent.screen.read` 权限。`executables` 不能覆盖内置 Agent 的可执行名。分类器返回 `{ activity, blockReason?, confidence }`，只允许 `blocked` 或 `unknown`；宿主会做白名单校验，失败时回退内置规则。设置页的“用当前屏幕测试”和 `museterm plugin screen --plugin <包名>` 可直接查看诊断结果。运行时接入见仓库的 `docs/AGENT_SCREEN_PLUGINS.md`。
 
 ## 许可
 

@@ -343,7 +343,7 @@ def access_denied_response?(response)
     err.include?("尚未配对")
 end
 
-def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, submit: nil, idempotency_key: nil, column: nil, row: nil, button: nil, directory: nil, profile: nil, shortcut: nil, steps: nil, replace: nil, requires_user_authentication: nil, allows_automation_playback: nil, tunnel_name: nil, target_host: nil, target_port: nil, local_port: nil, timeout_seconds: 3.0, agent_kind: nil, agent_report: nil, event_cursor: nil, event_limit: nil, wait_spec: nil, attention_id: nil, attention_version: nil, project_request: nil, preview_request: nil, secret_name: nil, profile_id: nil, operation_arguments: nil, secret_bindings: nil, capture_request: nil, allow_auth_refresh: true)
+def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, submit: nil, idempotency_key: nil, column: nil, row: nil, button: nil, directory: nil, profile: nil, shortcut: nil, steps: nil, replace: nil, requires_user_authentication: nil, allows_automation_playback: nil, tunnel_name: nil, target_host: nil, target_port: nil, local_port: nil, timeout_seconds: 3.0, agent_kind: nil, agent_report: nil, event_cursor: nil, event_limit: nil, wait_spec: nil, attention_id: nil, attention_version: nil, project_request: nil, preview_request: nil, secret_name: nil, profile_id: nil, operation_arguments: nil, secret_bindings: nil, capture_request: nil, plugin: nil, allow_auth_refresh: true)
   received = false
   timeout_seconds = timeout_seconds.to_f
   raise "timeout must be positive." if timeout_seconds <= 0
@@ -388,6 +388,7 @@ def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, submit: nil
     "operationArguments" => operation_arguments,
     "secretBindings" => secret_bindings,
     "captureRequest" => capture_request,
+    "plugin" => plugin,
     "secretExpiresAt" => (Time.now.to_f + timeout_seconds if action == "secret_generate"),
     "expiresAt" => (Time.now.to_f + timeout_seconds if EXPIRING_TOOL_ACTIONS.include?(action)),
     "waitSpec" => wait_spec, "attentionID" => attention_id, "attentionVersion" => attention_version,
@@ -436,7 +437,7 @@ def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, submit: nil
         project_request: project_request, preview_request: preview_request,
         secret_name: secret_name, profile_id: profile_id,
         operation_arguments: operation_arguments, secret_bindings: secret_bindings,
-        capture_request: capture_request, allow_auth_refresh: false
+        capture_request: capture_request, plugin: plugin, allow_auth_refresh: false
       )
     end
   end
@@ -486,6 +487,35 @@ def command_screen(args)
   else
     puts tail_chars(tab["screen"], chars)
   end
+end
+
+def command_plugin(args)
+  subcommand = args.shift
+  unless subcommand == "screen"
+    raise "Usage: museterm plugin screen --plugin PACKAGE [--tab selected|INDEX|ID] [--timeout SECONDS]"
+  end
+  tab_selector = nil
+  plugin = nil
+  timeout = 8.0
+  until args.empty?
+    item = args.shift
+    case item
+    when "--tab", "-t"
+      tab_selector = args.shift
+    when "--plugin"
+      plugin = args.shift
+    when "--timeout"
+      timeout = args.shift.to_f
+    else
+      raise "Unknown plugin screen option: #{item}"
+    end
+  end
+  raise "Use --plugin <package id>." if plugin.nil? || plugin.empty?
+  state = read_state
+  tab = require_tab(state, tab_selector)
+  response = send_request(action: "plugin_screen_test", tab: tab["id"], plugin: plugin,
+                          timeout_seconds: timeout)
+  print_json(response)
 end
 
 def command_history(args)
@@ -1410,6 +1440,7 @@ def command_help
     Commands:
       museterm tabs
       museterm screen [--tab selected|INDEX|ID] [--chars N] [--json]
+      museterm plugin screen --plugin PACKAGE [--tab selected|INDEX|ID] [--timeout SECONDS]
       museterm history [--tab selected|INDEX|ID] [--chars N] [--json]
       museterm commands [--tab selected|INDEX|ID] [--chars N] [--query QUERY]
       museterm input [--tab selected|INDEX|ID] [--timeout SECONDS] [--json] TEXT
@@ -1454,6 +1485,7 @@ begin
   when "preview" then command_preview(ARGV)
   when "secret" then command_secret(ARGV)
   when "screen" then command_screen(ARGV)
+  when "plugin" then command_plugin(ARGV)
   when "history" then command_history(ARGV)
   when "commands" then command_commands(ARGV)
   when "input" then command_input(ARGV)

@@ -447,6 +447,7 @@ struct TerminalToolRequest: Codable {
     var secretBindings: [String: String]? = nil
     var operationArguments: [String: TerminalSecretOperationValue]? = nil
     var captureRequest: TerminalSecretCaptureRequest? = nil
+    var plugin: String? = nil
     var secretName: String? = nil
     var secretExpiresAt: TimeInterval? = nil
     var expiresAt: TimeInterval? = nil
@@ -921,6 +922,44 @@ final class TerminalToolBridge {
         pushLiveTabsNow()
     }
 
+    /// Builds a diagnostic classifier test for the selected (or explicitly addressed) local tab.
+    /// The caller runs `TerminalPluginScreenDebug.run` off the main thread.
+    func pluginScreenDebugContext(pluginID: String,
+                                  tabSelector: String?) -> TerminalPluginScreenDebugContext? {
+        guard let workspace,
+              let session = try? workspace.toolTab(matching: tabSelector),
+              case .localShell = session.launchConfiguration else { return nil }
+        guard let plugin = TerminalPluginStore.shared.plugins.first(where: {
+            $0.id == pluginID && $0.enabled && $0.permissions.contains("agent.screen.read")
+        }) else { return nil }
+        session.controller.sampleAgentForeground(force: true)
+        let kind = session.controller.agentForegroundKind ?? session.agentStatus?.kind
+        guard let kind,
+              let selection = TerminalPluginScreenRegistry.selection(for: kind, plugins: [plugin]) else {
+            return nil
+        }
+        let screen = session.controller.pluginScreenTailForDebug()
+        guard !screen.isEmpty else { return nil }
+        return TerminalPluginScreenDebugContext(
+            plugin: plugin,
+            provider: selection.provider,
+            kind: kind,
+            screen: screen,
+            tab: TerminalPluginTabContext(
+                id: session.id.uuidString,
+                targetKind: "local",
+                environment: "local",
+                targetName: "",
+                user: nil,
+                host: nil,
+                workingDirectory: nil,
+                shell: nil
+            ),
+            nodePath: UserDefaults.standard.string(forKey: TerminalPluginSettings.nodePathKey) ?? "",
+            sandboxContext: TerminalPluginSandbox.context()
+        )
+    }
+
     func pushLiveTabsNow() {
         guard let workspace else { return }
         let selectedID = workspace.selectedTab?.id
@@ -1253,6 +1292,9 @@ final class TerminalToolBridge {
                 } else if try TerminalSecretBoundary.rejectsRequestJSON(data, bytes: request.bytes) {
                     response = TerminalToolResponse(id: file.deletingPathExtension().lastPathComponent, ok: false,
                         snapshotSequence: snapshotSequence, message: nil, error: TerminalSecretBoundary.rejectionCode)
+                } else if request.action == "plugin_screen_test" {
+                    if let rejection = startPluginScreenTest(request, file: file) { response = rejection }
+                    else { handledCount += 1; continue }
                 } else if request.action == "secret_generate" {
                     if let rejection = startSecretGeneration(request, file: file, data: data) { response = rejection }
                     else { handledCount += 1; continue }
@@ -1283,6 +1325,53 @@ final class TerminalToolBridge {
             handledCount += 1
         }
         return handledCount
+    }
+
+    /// Starts an asynchronous diagnostic classifier run. The request file is retired immediately;
+    /// only this method's background task writes the response.
+    private func startPluginScreenTest(_ request: TerminalToolRequest, file: URL) -> TerminalToolResponse? {
+        func rejection(_ code: String) -> TerminalToolResponse {
+            TerminalToolResponse(
+                id: request.id, ok: false, snapshotSequence: snapshotSequence,
+                action: request.action, tabID: request.tab, message: nil, error: code
+            )
+        }
+        guard requestAuthorized(request), !isScoped(request),
+              request.clientID == TerminalToolAccess.builtInClientID,
+              let pluginID = request.plugin?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !pluginID.isEmpty else {
+            TerminalToolAccess.recordAuthorization(
+                clientID: request.clientID, action: request.action, allowed: false
+            )
+            return rejection("plugin_screen_test_denied")
+        }
+        guard let context = pluginScreenDebugContext(pluginID: pluginID, tabSelector: request.tab) else {
+            TerminalToolAccess.recordAuthorization(
+                clientID: request.clientID, action: request.action, allowed: true
+            )
+            return rejection("plugin_screen_test_unavailable")
+        }
+        TerminalToolAccess.recordAuthorization(
+            clientID: request.clientID, action: request.action, allowed: true
+        )
+        do { try FileManager.default.removeItem(at: file) }
+        catch { /* A cancelled CLI job may already have removed it. */ }
+        let requestID = request.id
+        let action = request.action
+        let tabID = context.tab.id
+        let sequence = snapshotSequence
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let outcome = TerminalPluginScreenDebug.run(context)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.write(response: TerminalToolResponse(
+                    id: requestID, ok: outcome.ok, snapshotSequence: sequence,
+                    action: action, tabID: tabID,
+                    message: outcome.message, error: outcome.ok ? nil : outcome.message
+                ))
+            }
+        }
+        return nil
     }
 
     private func startSecretGeneration(_ request: TerminalToolRequest, file: URL, data: Data) -> TerminalToolResponse? {

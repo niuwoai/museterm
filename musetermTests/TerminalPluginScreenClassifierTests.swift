@@ -317,7 +317,87 @@ final class TerminalPluginScreenClassifierTests: XCTestCase {
         XCTAssertNotEqual(monitor.snapshot?.reason, .pluginScreen)
     }
 
+    func testToolRequestDecodesPluginIDForDebugCLI() throws {
+        let data = try JSONSerialization.data(withJSONObject: [
+            "id": UUID().uuidString,
+            "action": "plugin_screen_test",
+            "tab": "selected",
+            "plugin": "@example/screen",
+        ])
+        let request = try JSONDecoder().decode(TerminalToolRequest.self, from: data)
+        XCTAssertEqual(request.action, "plugin_screen_test")
+        XCTAssertEqual(request.plugin, "@example/screen")
+    }
+
+    func testInstalledCLIScriptIsValidRubyAndContainsPluginCommand() throws {
+        let script = MuseTermCLIInstaller.script
+        XCTAssertTrue(script.contains("def command_plugin"))
+        XCTAssertTrue(script.contains("when \"plugin\" then command_plugin(ARGV)"))
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("museterm-cli-\(UUID().uuidString).rb")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data(script.utf8).write(to: url)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/ruby")
+        process.arguments = ["-c", url.path]
+        let errors = Pipe()
+        process.standardError = errors
+        process.standardOutput = Pipe()
+        try process.run()
+        process.waitUntilExit()
+        let message = String(data: errors.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        XCTAssertEqual(process.terminationStatus, 0, message)
+    }
+
+
+
+    func testScreenDebugProducesSanitizedJSONWithoutScreenText() {
+        let context = debugContext()
+        let detection = approvalDetection
+        let outcome = TerminalPluginScreenDebug.run(context) { _, _, _ in
+            .screen(detection)
+        }
+        XCTAssertTrue(outcome.ok)
+        XCTAssertTrue(outcome.message.contains("\"activity\":\"blocked\""))
+        XCTAssertTrue(outcome.message.contains("\"blockReason\":\"approval\""))
+        XCTAssertFalse(outcome.message.contains("SENTINEL_SECRET_SCREEN"))
+        XCTAssertTrue(outcome.logSummary.contains("plugin=@example/screen"))
+        XCTAssertTrue(outcome.logSummary.contains("kind=agy"))
+        XCTAssertTrue(outcome.logSummary.contains("result=blocked/approval"))
+        XCTAssertFalse(outcome.logSummary.contains("SENTINEL_SECRET_SCREEN"))
+    }
+
+    func testScreenDebugFailureIsSanitized() {
+        let context = debugContext()
+        let outcome = TerminalPluginScreenDebug.run(context) { _, _, _ in
+            throw TerminalPluginError.timedOut
+        }
+        XCTAssertFalse(outcome.ok)
+        XCTAssertTrue(outcome.message.contains("timeout"))
+        XCTAssertFalse(outcome.message.contains("SENTINEL_SECRET_SCREEN"))
+        XCTAssertTrue(outcome.logSummary.contains("result=failed"))
+        XCTAssertTrue(outcome.logSummary.contains("error=timeout"))
+    }
+
     // MARK: - Helpers
+
+    private func debugContext() -> TerminalPluginScreenDebugContext {
+        let provider = screenProvider()
+        return TerminalPluginScreenDebugContext(
+            plugin: screenPlugin(providers: [provider]),
+            provider: provider,
+            kind: .agy,
+            screen: "SENTINEL_SECRET_SCREEN",
+            tab: tabContext(),
+            nodePath: "/tmp/node",
+            sandboxContext: TerminalPluginSandbox.Context(
+                shortcutDirectory: "/tmp/shortcuts",
+                secretDirectory: "/tmp/secrets",
+                toolBridgeDirectory: "/tmp/tools",
+                homeDirectory: "/tmp/home"
+            )
+        )
+    }
 
     private var approvalDetection: TerminalAgentScreenDetection {
         TerminalAgentScreenDetection(activity: .blocked, blockReason: .approval, reason: .pluginScreen)

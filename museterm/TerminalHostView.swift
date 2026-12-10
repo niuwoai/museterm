@@ -94,6 +94,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     private(set) var contentRevision = 0
     private var agentForegroundPID: pid_t?
     private var agentForegroundRunID = UUID()
+    private(set) var agentForegroundKind: TerminalAgentKind?
+    private(set) var agentForegroundName = ""
     private var lastAgentSampleUptime: TimeInterval = -.infinity
     private var pluginScreenEvidence: TerminalPluginScreenEvidence?
 
@@ -135,6 +137,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             ? TerminalPluginScreenRegistry.aliasKind(forExecutable: executable, plugins: screenPlugins)
             : nil
         let kind = builtInKind ?? aliasKind
+        agentForegroundKind = kind
+        agentForegroundName = executable
         let runID = kind.flatMap { session?.observedAgentCommandID(kind: $0) } ?? agentForegroundRunID
         if pluginScreenEvidence?.runID != runID || pluginScreenEvidence?.kind != kind {
             pluginScreenEvidence = nil
@@ -2725,6 +2729,11 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             lines.removeLast()
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// Debug-only: the same bounded live tail the classifier uses, not full scrollback.
+    func pluginScreenTailForDebug() -> String {
+        liveAgentScreenText()
     }
 
     var terminalColumns: Int {

@@ -1,7 +1,7 @@
 # MuseTerm 插件体系
 
-> 状态：P0 至 P4 的宿主已合入。SDK 当前为 `0.2.0-rc1`，包含 `screenProviders` 与 `agent.screen.read` 的清单校验；Agent 屏幕分类器已接入按需异步调用（内置规则优先、结果低置信度）。三个示例插件还没有在应用界面里完整走一遍。
-> 基线：应用 `1.274.0-rc3`（`AppVersion.value`，构建号 436）。
+> 状态：P0 至 P4 的宿主已合入。SDK 当前为 `0.2.0-rc1`，包含 `screenProviders` 与 `agent.screen.read` 的清单校验；Agent 屏幕分类器已接入按需异步调用（内置规则优先、结果低置信度），设置页和 `museterm plugin screen` 提供调试入口。三个示例插件还没有在应用界面里完整走一遍。
+> 基线：应用 `1.274.0-rc4`（`AppVersion.value`，构建号 437）。
 > 语言：插件以 TypeScript 编写、以编译后的 JavaScript 运行。
 > 索引：<https://github.com/niuwoai/museterm-plugins-manifest>，与应用仓库分开。新插件向那个仓库提拉请求。本机检出仍是 `~/Sites/museterm-plugins-manifest/`，应用按这个本地目录安装。
 
@@ -122,7 +122,7 @@ Seatbelt 配置在第一个插件进程之前就要有，不是后续阶段。v1
 
 `schemaVersion` 不是 1，或者 `engines.museterm` 不覆盖当前应用版本，宿主不加载。
 
-`screenProviders` 是可选的屏幕分类器声明，必须与 `agent.screen.read` 权限同时出现。宿主只在内置规则无法判断、声明过的 Agent 位于前台且屏幕变化时，异步调用一次分类器；结果只作为低置信度观察，不能覆盖集成上报。声明格式、运行时接入和安全边界见 [AGENT_SCREEN_PLUGINS.md](AGENT_SCREEN_PLUGINS.md)。
+`screenProviders` 是可选的屏幕分类器声明，必须与 `agent.screen.read` 权限同时出现。宿主只在内置规则无法判断、声明过的 Agent 位于前台且屏幕变化时，异步调用一次分类器；结果只作为低置信度观察，不能覆盖集成上报。设置页的“用当前屏幕测试”和 `museterm plugin screen --plugin <包名>` 可以直接查看同一个导出的诊断结果；两者都不写 Agent 快照。声明格式、运行时接入和安全边界见 [AGENT_SCREEN_PLUGINS.md](AGENT_SCREEN_PLUGINS.md)。
 
 用户能看见的字符串必须同时有 `en` 和 `zh-Hans`。缺当前语言时用 `en`，缺 `en` 则这一条贡献在安装时被拒绝。宿主按应用当前语言取值，不把插件文案写进应用自己的 `Localizable.strings`。
 
