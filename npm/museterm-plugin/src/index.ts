@@ -10,6 +10,7 @@ export {
 } from "./manifest.js"
 
 export type {
+  AgentScreenKind,
   CheckPluginPackageOptions,
   LocalizedText,
   ManifestIssue,
@@ -19,4 +20,5 @@ export type {
   PluginPermission,
   PluginPreference,
   PluginPreferenceChoice,
+  PluginScreenProvider,
 } from "./manifest.js"

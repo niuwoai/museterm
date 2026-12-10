@@ -3,14 +3,21 @@ import Foundation
 /// Reads a plugin package.json without executing it. The rules match `@niuwoai/museterm-plugin`.
 enum TerminalPluginManifest {
     static let schemaVersion = 1
-    static let permissions = ["palette", "terminal.fill", "ai.suggest", "recording.observe"]
+    static let permissions = ["palette", "terminal.fill", "ai.suggest", "recording.observe", "agent.screen.read"]
     private static let lifecycleScripts = ["preinstall", "install", "postinstall", "prepare"]
     private static let dependencyFields = ["dependencies", "devDependencies", "optionalDependencies"]
     private static let remoteDependencyPrefixes = ["file:", "link:", "git+", "git:", "github:", "gitlab:", "bitbucket:"]
     private static let commandID = try! NSRegularExpression(pattern: "^[a-z][a-z0-9]{0,30}(?:-[a-z0-9]{1,31}){0,3}$")
     private static let exportName = try! NSRegularExpression(pattern: "^[A-Za-z][A-Za-z0-9]{0,62}$")
+    private static let executableName = try! NSRegularExpression(pattern: "^[a-z0-9][a-z0-9_-]{0,63}$")
     private static let packageName = try! NSRegularExpression(pattern: "^(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$")
     private static let versionPattern = try! NSRegularExpression(pattern: "^(\\d+)\\.(\\d+)\\.(\\d+)(?:-rc(\\d+))?$")
+    private static let maximumScreenProviders = 8
+    private static let screenKinds: Set<String> = ["claude", "codex", "agy", "willdeep"]
+    private static let reservedExecutables: Set<String> = [
+        "claude", "codex", "agy", "willdeep",
+        "claude-code", "codex-cli", "agy-cli", "antigravity", "antigravity-cli", "willdeep-cli"
+    ]
 
     static func read(packageData: Data, appVersion: String = AppVersion.value) -> Result<PluginDraft, TerminalPluginManifestFailure> {
         guard let value = try? JSONSerialization.jsonObject(with: packageData) as? [String: Any] else {
@@ -47,6 +54,7 @@ enum TerminalPluginManifest {
 
         let commands = ((manifest["commands"] as? [[String: Any]]) ?? []).compactMap(command)
         let preferences = ((manifest["preferences"] as? [[String: Any]]) ?? []).compactMap(preference)
+        let screenProviders = ((manifest["screenProviders"] as? [[String: Any]]) ?? []).compactMap(screenProvider)
         let ai = manifest["ai"] as? [String: Any]
         let recording = manifest["recording"] as? [String: Any]
         return .success(PluginDraft(
@@ -56,6 +64,7 @@ enum TerminalPluginManifest {
             permissions: (manifest["permissions"] as? [String]) ?? [],
             commands: commands,
             preferences: preferences,
+            screenProviders: screenProviders,
             suggestExport: string(ai?["suggest"]),
             recordingExport: string(recording?["onFinished"]),
             entry: string(manifest["entry"])
@@ -68,7 +77,7 @@ enum TerminalPluginManifest {
         if manifest["schemaVersion"] as? Int != schemaVersion {
             issues.append(issue("\(root)/schemaVersion", "schemaVersion \u{5fc5}\u{987b}\u{662f} 1"))
         }
-        let allowed = Set(["schemaVersion", "engines", "entry", "displayName", "permissions", "commands", "preferences", "ai", "recording"])
+        let allowed = Set(["schemaVersion", "engines", "entry", "displayName", "permissions", "commands", "preferences", "ai", "recording", "screenProviders"])
         for key in manifest.keys where !allowed.contains(key) {
             issues.append(issue(root, "\u{4e0d}\u{80fd}\u{6709}\u{989d}\u{5916}\u{5b57}\u{6bb5} \(key)"))
         }
@@ -125,6 +134,10 @@ enum TerminalPluginManifest {
            !matches(exportName, string(recording["onFinished"])) {
             issues.append(issue("\(root)/recording/onFinished", "\u{5bfc}\u{51fa}\u{51fd}\u{6570}\u{540d}\u{683c}\u{5f0f}\u{4e0d}\u{5bf9}"))
         }
+        if manifest["screenProviders"] != nil && !declared.contains("agent.screen.read") {
+            issues.append(issue("\(root)/permissions", "\u{58f0}\u{660e}\u{4e86}\u{5c4f}\u{5e55}\u{5206}\u{7c7b}\u{5c31}\u{5fc5}\u{987b}\u{6709} agent.screen.read \u{6743}\u{9650}"))
+        }
+        issues.append(contentsOf: screenProviderIssues(manifest["screenProviders"]))
         return issues
     }
 
@@ -146,9 +159,99 @@ enum TerminalPluginManifest {
         let permissions: [String]
         let commands: [TerminalPluginCommand]
         let preferences: [TerminalPluginPreference]
+        let screenProviders: [TerminalPluginScreenProvider]
         let suggestExport: String
         let recordingExport: String
         let entry: String
+    }
+
+    private static func screenProviderIssues(_ value: Any?) -> [TerminalPluginIssue] {
+        guard let value else { return [] }
+        guard let providers = value as? [[String: Any]] else {
+            return [issue("/museterm/screenProviders", "屏幕分类器必须是数组")]
+        }
+        if providers.isEmpty || providers.count > maximumScreenProviders {
+            return [issue("/museterm/screenProviders", "屏幕分类器数量必须在 1 到 \(maximumScreenProviders) 之间")]
+        }
+        var issues: [TerminalPluginIssue] = []
+        var ids = Set<String>()
+        let allowed = Set(["id", "kinds", "executables", "export", "ruleVersion", "priority"])
+        for (offset, provider) in providers.enumerated() {
+            let path = "/museterm/screenProviders/\(offset)"
+            for key in provider.keys where !allowed.contains(key) {
+                issues.append(issue(path, "不能有额外字段 \(key)"))
+            }
+            let id = string(provider["id"])
+            if !matches(commandID, id) {
+                issues.append(issue("\(path)/id", "屏幕分类器 id 格式不对"))
+            } else if !ids.insert(id).inserted {
+                issues.append(issue(path, "屏幕分类器 id 重复：\(id)"))
+            }
+            let kinds = provider["kinds"] as? [String] ?? []
+            if kinds.isEmpty || kinds.count > screenKinds.count {
+                issues.append(issue("\(path)/kinds", "kinds 必须有 1 到 \(screenKinds.count) 项"))
+            } else if Set(kinds).count != kinds.count {
+                issues.append(issue("\(path)/kinds", "kinds 有重复项"))
+            } else if let unknown = kinds.first(where: { !screenKinds.contains($0) }) {
+                issues.append(issue("\(path)/kinds", "不支持的 Agent 种类：\(unknown)"))
+            }
+            if let executablesValue = provider["executables"] {
+                guard let executables = executablesValue as? [String] else {
+                    issues.append(issue("\(path)/executables", "executables 必须是字符串数组"))
+                    continue
+                }
+                if executables.count > 8 {
+                    issues.append(issue("\(path)/executables", "executables 不能超过 8 项"))
+                }
+                if Set(executables).count != executables.count {
+                    issues.append(issue("\(path)/executables", "executables 有重复项"))
+                }
+                for (index, executable) in executables.enumerated() {
+                    let itemPath = "\(path)/executables/\(index)"
+                    if !matches(executableName, executable) {
+                        issues.append(issue(itemPath, "可执行名格式不对"))
+                    } else if reservedExecutables.contains(executable) || executable.hasPrefix("willdeep-") {
+                        issues.append(issue(itemPath, "不能覆盖内置 Agent 的可执行名"))
+                    }
+                }
+            }
+            if !matches(exportName, string(provider["export"])) {
+                issues.append(issue("\(path)/export", "导出函数名格式不对"))
+            }
+            if let ruleVersion = provider["ruleVersion"] {
+                guard let number = ruleVersion as? Int, (1...999).contains(number) else {
+                    issues.append(issue("\(path)/ruleVersion", "ruleVersion 必须是 1 到 999 的整数"))
+                    continue
+                }
+            }
+            if let priority = provider["priority"] {
+                guard let number = priority as? Int, (0...TerminalPluginCommand.maximumPriority).contains(number) else {
+                    issues.append(issue("\(path)/priority", "优先级必须在 0 到 \(TerminalPluginCommand.maximumPriority)"))
+                    continue
+                }
+            }
+        }
+        return issues
+    }
+
+    private static func screenProvider(_ value: [String: Any]) -> TerminalPluginScreenProvider? {
+        guard let id = value["id"] as? String,
+              let export = value["export"] as? String,
+              let rawKinds = value["kinds"] as? [String],
+              !rawKinds.isEmpty else { return nil }
+        let kinds = rawKinds.compactMap { TerminalAgentKind(rawValue: $0) }
+        guard kinds.count == rawKinds.count else { return nil }
+        let executables = (value["executables"] as? [String]) ?? []
+        let ruleVersion = value["ruleVersion"] as? Int ?? 1
+        let priority = min(max(value["priority"] as? Int ?? 0, 0), TerminalPluginCommand.maximumPriority)
+        return TerminalPluginScreenProvider(
+            id: id,
+            kinds: kinds,
+            executables: executables,
+            exportName: export,
+            ruleVersion: ruleVersion,
+            priority: priority
+        )
     }
 
     private static func commandIssues(_ commands: [[String: Any]]) -> [TerminalPluginIssue] {

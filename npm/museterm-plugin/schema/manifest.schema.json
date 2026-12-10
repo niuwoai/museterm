@@ -40,9 +40,9 @@
     "permissions": {
       "type": "array",
       "uniqueItems": true,
-      "maxItems": 4,
+      "maxItems": 5,
       "items": {
-        "enum": ["palette", "terminal.fill", "ai.suggest", "recording.observe"]
+        "enum": ["palette", "terminal.fill", "ai.suggest", "recording.observe", "agent.screen.read"]
       }
     },
     "commands": {
@@ -79,6 +79,14 @@
           "$ref": "#/$defs/exportName"
         }
       }
+    },
+    "screenProviders": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+        "$ref": "#/$defs/screenProvider"
+      }
     }
   },
   "$defs": {
@@ -102,6 +110,48 @@
     "exportName": {
       "type": "string",
       "pattern": "^[A-Za-z][A-Za-z0-9]{0,62}$"
+    },
+    "screenProvider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kinds", "export"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]{0,30}(?:-[a-z0-9]{1,31}){0,3}$"
+        },
+        "kinds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "enum": ["claude", "codex", "agy", "willdeep"]
+          }
+        },
+        "executables": {
+          "type": "array",
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+          }
+        },
+        "export": {
+          "$ref": "#/$defs/exportName"
+        },
+        "ruleVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 380
+        }
+      }
     },
     "command": {
       "type": "object",

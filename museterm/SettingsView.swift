@@ -1191,6 +1191,7 @@ struct SettingsView: View {
         case "terminal.fill": return L10n.string("plugin.permission.terminal_fill")
         case "ai.suggest": return L10n.string("plugin.permission.ai_suggest")
         case "recording.observe": return L10n.string("plugin.permission.recording_observe")
+        case "agent.screen.read": return L10n.string("plugin.permission.agent_screen_read")
         default: return L10n.string("plugin.permission.unknown")
         }
     }

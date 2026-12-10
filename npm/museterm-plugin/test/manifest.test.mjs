@@ -100,6 +100,71 @@ test("命令必须带 palette，AI 和录制必须带各自的权限", () => {
   })))).includes("/museterm/recording"))
 })
 
+test("声明屏幕分类必须有 agent.screen.read，并拒绝非法声明", () => {
+  const provider = {
+    id: "agy-mcp",
+    kinds: ["agy"],
+    executables: ["agy-tui"],
+    export: "classifyScreen",
+    ruleVersion: 1,
+    priority: 100,
+  }
+  const valid = manifest({
+    permissions: ["palette", "agent.screen.read"],
+    screenProviders: [provider],
+  })
+  assert.deepEqual(checkPluginPackage(packageFor(valid)), [])
+
+  assert.ok(paths(checkPluginPackage(packageFor(manifest({
+    permissions: ["palette"],
+    screenProviders: [provider],
+  })))).includes("/museterm/permissions"))
+
+  const invalid = [
+    manifest({
+      permissions: ["palette", "agent.screen.read"],
+      screenProviders: [{ ...provider, kinds: ["unknown"] }],
+    }),
+    manifest({
+      permissions: ["palette", "agent.screen.read"],
+      screenProviders: [{ ...provider, export: "classify-screen" }],
+    }),
+    manifest({
+      permissions: ["palette", "agent.screen.read"],
+      screenProviders: [{ ...provider, ruleVersion: 0 }],
+    }),
+    manifest({
+      permissions: ["palette", "agent.screen.read"],
+      screenProviders: [{ ...provider, priority: 999 }],
+    }),
+    manifest({
+      permissions: ["palette", "agent.screen.read"],
+      screenProviders: [{ ...provider, extra: true }],
+    }),
+    manifest({
+      permissions: ["palette", "agent.screen.read"],
+      screenProviders: [{ ...provider, executables: ["agy"] }],
+    }),
+    manifest({
+      permissions: ["palette", "agent.screen.read"],
+      screenProviders: [provider, provider],
+    }),
+    manifest({
+      permissions: ["palette", "agent.screen.read"],
+      screenProviders: [],
+    }),
+  ]
+  for (const value of invalid) {
+    assert.ok(checkPluginPackage(packageFor(value)).length > 0, JSON.stringify(value))
+  }
+
+  const executableIssue = checkPluginPackage(packageFor(manifest({
+    permissions: ["palette", "agent.screen.read"],
+    screenProviders: [{ ...provider, executables: ["willdeep-custom"] }],
+  })))
+  assert.ok(paths(executableIssue).includes("/museterm/screenProviders/0/executables/0"))
+})
+
 test("重复的命令、导出和偏好名称会被拒绝", () => {
   const duplicated = manifest({
     commands: [command(), command({ export: "other" })],

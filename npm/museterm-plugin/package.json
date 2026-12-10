@@ -1,6 +1,6 @@
 {
   "name": "@niuwoai/museterm-plugin",
-  "version": "0.1.0-rc1",
+  "version": "0.2.0-rc1",
   "description": "MuseTerm 插件 SDK：清单类型、JSON Schema 和校验。不连接应用，不下载命令行，不执行插件。",
   "license": "LicenseRef-MuseTerm-Proprietary",
   "type": "module",

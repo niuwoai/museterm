@@ -56,6 +56,7 @@ final class TerminalPluginManifestTests: XCTestCase {
         let plugin = TerminalPlugin(
             id: "@example/ledger", directory: URL(fileURLWithPath: "/tmp"), displayName: "Ledger",
             version: "0.1.0", permissions: ["recording.observe"], commands: [], preferences: [],
+            screenProviders: [],
             suggestExport: nil, recordingExport: "onRecording", enabled: true, source: "local",
             entry: "dist/index.js"
         )
@@ -210,6 +211,159 @@ final class TerminalPluginManifestTests: XCTestCase {
         store.setEnabled(true, id: "@example/museterm-deploy")
         XCTAssertEqual(store.plugins.map(\.enabled), [true])
         try? FileManager.default.removeItem(at: root)
+    }
+
+    func testScreenProvidersRequirePermissionAndRejectInvalidShape() {
+        func providerIssues(_ provider: [String: Any],
+                            permissions: [String] = ["palette", "agent.screen.read"]) -> [TerminalPluginIssue] {
+            var package = example
+            var manifest = package["museterm"] as! [String: Any]
+            manifest["permissions"] = permissions
+            manifest["screenProviders"] = [provider]
+            package["museterm"] = manifest
+            return issues(package)
+        }
+
+        let valid: [String: Any] = [
+            "id": "agy-mcp",
+            "kinds": ["agy"],
+            "executables": ["agy-tui"],
+            "export": "classifyScreen",
+            "ruleVersion": 1,
+            "priority": 100,
+        ]
+        XCTAssertTrue(providerIssues(valid).isEmpty, "\(providerIssues(valid))")
+
+        XCTAssertTrue(providerIssues(valid, permissions: ["palette"])
+            .contains { $0.path == "/museterm/permissions" })
+        XCTAssertTrue(providerIssues(["id": "agy-mcp", "kinds": ["unknown"], "export": "classifyScreen"])
+            .contains { $0.path == "/museterm/screenProviders/0/kinds" })
+        XCTAssertTrue(providerIssues(["id": "agy-mcp", "kinds": ["agy"], "export": "bad-name"])
+            .contains { $0.path == "/museterm/screenProviders/0/export" })
+        XCTAssertTrue(providerIssues(["id": "agy-mcp", "kinds": ["agy"], "export": "classifyScreen", "ruleVersion": 0])
+            .contains { $0.path == "/museterm/screenProviders/0/ruleVersion" })
+        XCTAssertTrue(providerIssues(["id": "agy-mcp", "kinds": ["agy"], "export": "classifyScreen", "priority": 999])
+            .contains { $0.path == "/museterm/screenProviders/0/priority" })
+        XCTAssertTrue(providerIssues(["id": "agy-mcp", "kinds": ["agy"], "export": "classifyScreen", "executables": ["agy"]])
+            .contains { $0.path == "/museterm/screenProviders/0/executables/0" })
+        XCTAssertTrue(providerIssues(["id": "agy-mcp", "kinds": ["agy"], "export": "classifyScreen", "extra": true])
+            .contains { $0.path == "/museterm/screenProviders/0" })
+    }
+
+    func testInstalledPluginCarriesScreenProviders() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("museterm-plugin-screen-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        var package = example
+        var manifest = package["museterm"] as! [String: Any]
+        manifest["permissions"] = ["palette", "agent.screen.read"]
+        manifest["screenProviders"] = [[
+            "id": "agy-mcp",
+            "kinds": ["agy"],
+            "executables": ["agy-tui"],
+            "export": "classifyScreen",
+            "ruleVersion": 2,
+            "priority": 100,
+        ]]
+        package["museterm"] = manifest
+        try Data(JSONSerialization.data(withJSONObject: package))
+            .write(to: source.appendingPathComponent("package.json"))
+
+        let store = TerminalPluginStore(directory: root.appendingPathComponent("Plugins"))
+        try store.installLocal(from: source)
+        let plugin = try XCTUnwrap(store.plugins.first)
+        XCTAssertEqual(plugin.screenProviders, [TerminalPluginScreenProvider(
+            id: "agy-mcp",
+            kinds: [.agy],
+            executables: ["agy-tui"],
+            exportName: "classifyScreen",
+            ruleVersion: 2,
+            priority: 100
+        )])
+    }
+
+    func testPermissionGrowthDisablesPluginUntilReconfirmed() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("museterm-plugin-growth-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let packageURL = source.appendingPathComponent("package.json")
+        try Data(JSONSerialization.data(withJSONObject: example)).write(to: packageURL)
+
+        let pluginsDirectory = root.appendingPathComponent("Plugins")
+        let store = TerminalPluginStore(directory: pluginsDirectory)
+        try store.installLocal(from: source)
+        store.setEnabled(true, id: "@example/museterm-deploy")
+        XCTAssertEqual(store.plugins.first?.enabled, true)
+
+        // Simulate a plugin update that adds a permission without a new confirmation.
+        let installedPackage = pluginsDirectory
+            .appendingPathComponent("@example__museterm-deploy", isDirectory: true)
+            .appendingPathComponent("package.json")
+        var updated = try JSONSerialization.jsonObject(with: Data(contentsOf: installedPackage)) as! [String: Any]
+        var updatedManifest = updated["museterm"] as! [String: Any]
+        updatedManifest["permissions"] = ["palette", "terminal.fill", "agent.screen.read"]
+        updated["museterm"] = updatedManifest
+        try Data(JSONSerialization.data(withJSONObject: updated)).write(to: installedPackage)
+
+        store.reload()
+        XCTAssertEqual(store.plugins.first?.enabled, false, "A new permission must require confirmation")
+
+        store.setEnabled(true, id: "@example/museterm-deploy")
+        XCTAssertEqual(store.plugins.first?.enabled, true)
+    }
+
+    func testLegacyEnabledStateWithoutPermissionSnapshotIsGrandfatheredOnce() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("museterm-plugin-legacy-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try Data(JSONSerialization.data(withJSONObject: example))
+            .write(to: source.appendingPathComponent("package.json"))
+
+        let pluginsDirectory = root.appendingPathComponent("Plugins")
+        let store = TerminalPluginStore(directory: pluginsDirectory)
+        try store.installLocal(from: source)
+        let legacyState = ["@example/museterm-deploy": ["enabled": true, "source": "local"]]
+        try Data(JSONSerialization.data(withJSONObject: legacyState))
+            .write(to: pluginsDirectory.appendingPathComponent("state.json"))
+
+        let reloaded = TerminalPluginStore(directory: pluginsDirectory)
+        XCTAssertEqual(reloaded.plugins.first?.enabled, true)
+        let state = try JSONSerialization.jsonObject(
+            with: Data(contentsOf: pluginsDirectory.appendingPathComponent("state.json"))
+        ) as! [String: Any]
+        let record = state["@example/museterm-deploy"] as! [String: Any]
+        XCTAssertEqual(Set(record["confirmedPermissions"] as? [String] ?? []), Set(["palette", "terminal.fill"]))
+    }
+
+    func testLegacyStateNeverGrandfathersScreenPermission() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("museterm-plugin-legacy-screen-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        var package = example
+        var manifest = package["museterm"] as! [String: Any]
+        manifest["permissions"] = ["palette", "agent.screen.read"]
+        package["museterm"] = manifest
+        try Data(JSONSerialization.data(withJSONObject: package))
+            .write(to: source.appendingPathComponent("package.json"))
+
+        let pluginsDirectory = root.appendingPathComponent("Plugins")
+        let store = TerminalPluginStore(directory: pluginsDirectory)
+        try store.installLocal(from: source)
+        let legacyState = ["@example/museterm-deploy": ["enabled": true, "source": "local"]]
+        try Data(JSONSerialization.data(withJSONObject: legacyState))
+            .write(to: pluginsDirectory.appendingPathComponent("state.json"))
+
+        let reloaded = TerminalPluginStore(directory: pluginsDirectory)
+        XCTAssertEqual(reloaded.plugins.first?.enabled, false,
+                       "A legacy enabled plugin must not gain the new screen permission without consent")
     }
 
     private func issues(_ value: [String: Any]) -> [TerminalPluginIssue] {

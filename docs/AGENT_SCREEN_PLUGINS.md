@@ -1,7 +1,7 @@
-# Agent 屏幕探测插件扩展点（设计稿）
+# Agent 屏幕探测插件扩展点（设计与 P1 实现）
 
-> 状态：设计稿，尚未实现。当前交付只完成内置规则 v3 对 agy MCP 工具审批的识别；本文描述把探测能力开放给插件的最小可行方案，供决定是否进入实现。
-> 基线：MuseTerm `1.274.0-rc1`（Build 434）。
+> 状态：P1（清单 `screenProviders`、`agent.screen.read` 权限、SDK 类型与校验、权限增长重新确认）已实现；运行时分类器（P2）尚未实现。当前交付同时包含内置规则 v3 对 agy MCP 工具审批的识别。
+> 基线：MuseTerm `1.274.0-rc2`（Build 435），SDK `0.2.0-rc1`。
 > 相关文档：[插件体系](PLUGIN_SYSTEM.md)、[架构](../ARCHITECTURE.md)。
 
 ## 结论
@@ -64,7 +64,7 @@ flowchart LR
       {
         "id": "agy-mcp",
         "kinds": ["agy"],
-        "executables": ["antigravity", "antigravity-cli"],
+        "executables": ["agy-tui"],
         "export": "classifyScreen",
         "ruleVersion": 1,
         "priority": 100
@@ -78,7 +78,7 @@ flowchart LR
 
 - `screenProviders` 最多 8 项；`id` 复用命令 id 的正则并在插件内唯一。
 - `kinds` 只能取 `claude`、`codex`、`agy`、`willdeep` 中已存在的值，去重，至少 1 个；`willdeep` 仍由集成上报负责，插件声明它只允许分类 `.unknown`，不改变现状。
-- `executables` 可选，0–8 个，复用可执行名白名单字符（小写字母、数字、`-`、`_`），唯一，不能与内置映射（`claude`、`codex`、`agy`、`willdeep` 及其别名）冲突。它让插件把新的可执行名映射到已有 kind（例如 `antigravity-cli` → `agy`），但不能创建新 kind。
+- `executables` 可选，0–8 个，复用可执行名白名单字符（小写字母、数字、`-`、`_`），唯一，不能与内置映射（`claude`、`codex`、`agy`、`willdeep` 及其别名）冲突。它让插件把新的可执行名映射到已有 kind（例如 `agy-tui` → `agy`），但不能创建新 kind。
 - `export` 复用导出名正则；同一插件内可以与命令导出同名。
 - `ruleVersion` 可选，1–999 的整数，仅用于日志和调试页展示插件自己的规则版本；快照的 `ruleVersion` 仍由宿主规则决定。
 - `priority` 限制 0–380，仅用于多个插件声明同一 kind 时的排序；内置规则永远先跑。
@@ -218,9 +218,9 @@ flowchart LR
 
 ## 分期与验收
 
-- **P0（本 PR）**：内置规则 v3 + 存活视口尾部修正，覆盖 agy MCP 工具审批；不含任何插件执行路径。
-- **P1**：清单 `screenProviders` + `agent.screen.read` 权限 + SDK 类型 + 设置页同意文案。验收：缺权限的清单被拒绝；权限变大重新确认；旧插件不受影响。
-- **P2**：后台限流分类入口（复用 per-call Runner）+ 结果白名单与降级。验收：插件超时/崩溃时内置规则结果不变；集成上报不被覆盖；单标签最多一个在途请求；采样主线程不被阻塞。
+- **P0（已交付）**：内置规则 v3 + 存活视口尾部修正，覆盖 agy MCP 工具审批；不含任何插件执行路径。
+- **P1（已交付）**：清单 `screenProviders` + `agent.screen.read` 权限 + SDK 类型 + 设置页同意文案 + 权限增长重新确认。验收：缺权限的清单被拒绝；权限变大自动禁用并重新确认；旧 `state.json` 没有权限快照时，除 `agent.screen.read` 外按当前权限一次性 grandfather，声明读屏权限的旧插件直接回到关闭状态，必须重新确认。
+- **P2（未实现）**：后台限流分类入口（复用 per-call Runner）+ 结果白名单与降级。验收：插件超时/崩溃时内置规则结果不变；集成上报不被覆盖；单标签最多一个在途请求；采样主线程不被阻塞。
 - **P2.5（可选）**：实测延迟或进程开销不可接受时，升级常驻 screen session。验收：空闲退出、崩溃隔离、全局并发上限。
 - **P3**：调试按钮、开发 CLI、日志脱敏检查。验收：日志与错误信息不包含屏幕文本。
 
