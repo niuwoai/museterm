@@ -7,7 +7,11 @@
 - **插件偏好编辑 UI**：设置页按清单渲染 text / boolean / dropdown 偏好，值写在 `plugin.preferences.<id>`，runner 读取同一份数据。
 - **CLI 安装/更新体验**：已安装时按钮显示“更新 CLI”，检测到内置脚本与已安装脚本不一致时显示更新提示。
 - **调试按钮 UI 测试**：新增 UI 测试夹具插件，启动应用后打开设置 › 插件，点击“用当前屏幕测试”，验证夹具分类器返回的 JSON。
-- 版本 **1.274.0-rc6**（Build 439）。
+### Changed
+- 版本更新为 **1.274.0-rc6**（Build **439**）。
+
+### Fixed
+- 更新 `SessionTunnelPresetTests` 的 MCP 工具清单快照，补上 `secret_use` 与 `secret_capture_kubernetes`，使全量单元测试与当前工具目录一致。
 
 ## [1.274.0-rc5] - 2026-12-11
 
