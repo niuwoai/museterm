@@ -575,6 +575,9 @@ final class MCPTransportFramingTests: XCTestCase {
         XCTAssertEqual(replies.count, 2)
         let error = try XCTUnwrap(replies[1]["error"] as? [String: Any])
         XCTAssertEqual(error["message"] as? String, "MuseTerm did not answer the tool request in time.")
+        let data = try XCTUnwrap(error["data"] as? [String: Any])
+        XCTAssertEqual(data["errorCode"] as? String, "tool_app_not_responding")
+        XCTAssertEqual(data["action"] as? String, "input")
         let requestsDir = fixture.root.appendingPathComponent("Library/Application Support/MuseTerm/Tools/requests")
         let remaining = (try? FileManager.default.contentsOfDirectory(at: requestsDir, includingPropertiesForKeys: nil)) ?? []
         XCTAssertTrue(remaining.isEmpty, "Timed-out write request must be unlinked, found: \(remaining)")

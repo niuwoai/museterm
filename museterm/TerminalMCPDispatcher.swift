@@ -357,10 +357,11 @@ def command_mcp
     begin
       write_mcp_message({"jsonrpc" => "2.0", "id" => id, "result" => mcp_result(method, params)})
     rescue ToolError => error
-      # JSON-RPC -32000 is shared by every transport failure, so a client can only act
-      # on the code field. Keep it alongside the prose instead of replacing it.
-      payload = error.to_payload.merge("message" => redact_tool_text(error.message))
-      write_mcp_message({"jsonrpc" => "2.0", "id" => id, "error" => {"code" => -32000, "data" => payload}})
+      # JSON-RPC requires a message on the error object; keep the stable code and details
+      # alongside it instead of replacing the prose.
+      message = redact_tool_text(error.message)
+      payload = error.to_payload.merge("message" => message)
+      write_mcp_message({"jsonrpc" => "2.0", "id" => id, "error" => {"code" => -32000, "message" => message, "data" => payload}})
     rescue StandardError => error
       write_mcp_message({"jsonrpc" => "2.0", "id" => id, "error" => {"code" => -32000, "message" => redact_tool_text(error.message)}})
     end

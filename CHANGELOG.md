@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.274.0-rc10] - 2026-12-11
+
+### Fixed
+- **MCP ToolError 响应缺少 message**：稳定错误码（`tool_app_not_responding` 等）加入后，`ToolError` 的 JSON-RPC error 对象只带 `data`、没有顶层 `message`，不符合 JSON-RPC 2.0，只读 `error.message` 的客户端拿不到原因。现在同时保留顶层 `message` 与 `data.errorCode`，并补测试断言。
+
+### Changed
+- 版本更新为 **1.274.0-rc10**（Build **443**）。
+
 ## [1.274.0-rc9] - 2026-12-11
 
 ### Added
