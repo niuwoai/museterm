@@ -549,6 +549,13 @@ struct TabRowView: View {
     var contextMenuContent: AnyView? = nil
     @State private var isHovering = false
 
+    private var displayTitle: String {
+        if let taskID = tab.value.agentTaskID, !taskID.isEmpty {
+            return taskID
+        }
+        return tab.value.labels.title
+    }
+
     var body: some View {
         HStack(spacing: 8) {
             Circle()
@@ -567,11 +574,10 @@ struct TabRowView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
-                    Text(tab.value.labels.title)
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .help(tab.value.labels.title)
+                    TabTitleScroller(
+                        title: displayTitle,
+                        font: .caption.weight(.semibold)
+                    )
                     if let shortcutNumber {
                         Text(verbatim: "⌘\(shortcutNumber)")
                             .font(.caption2.monospacedDigit())
@@ -791,6 +797,80 @@ private struct ShellBadge: View {
             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
             .fixedSize(horizontal: true, vertical: false)
             .help(L10n.format("tab.shell.help", shellName))
+    }
+}
+
+private struct TabTitleScroller: View {
+    let title: String
+    let font: Font
+    @State private var isHovering = false
+    @State private var offset: CGFloat = 0
+    @State private var textWidth: CGFloat = 0
+    @State private var containerWidth: CGFloat = 0
+    @State private var animationTask: Task<Void, Never>?
+
+    private var overflow: CGFloat {
+        max(0, textWidth - containerWidth)
+    }
+
+    var body: some View {
+        Text(title)
+            .font(font)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .background(widthReader { textWidth = $0 })
+            .offset(x: isHovering ? -min(offset, overflow) : 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .clipped()
+            .background(widthReader { containerWidth = $0 })
+            .help(title)
+            .onHover { hovering in
+                isHovering = hovering
+                if hovering {
+                    startScrollAnimation()
+                } else {
+                    stopScrollAnimation()
+                }
+            }
+            .onChange(of: overflow) { _ in
+                if isHovering, overflow > 0 {
+                    startScrollAnimation()
+                }
+            }
+    }
+
+    private func widthReader(_ update: @escaping (CGFloat) -> Void) -> some View {
+        GeometryReader { geometry in
+            Color.clear
+                .onAppear { update(geometry.size.width) }
+                .onChange(of: geometry.size.width) { update($0) }
+        }
+    }
+
+    private func startScrollAnimation() {
+        guard overflow > 0 else { return }
+        stopScrollAnimation()
+        let distance = overflow
+        let duration = Double(distance) / 30
+        animationTask = Task {
+            while !Task.isCancelled {
+                withAnimation(.linear(duration: duration)) { offset = distance }
+                try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
+                guard !Task.isCancelled else { break }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard !Task.isCancelled else { break }
+                withAnimation(.linear(duration: duration)) { offset = 0 }
+                try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
+                guard !Task.isCancelled else { break }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+        }
+    }
+
+    private func stopScrollAnimation() {
+        animationTask?.cancel()
+        animationTask = nil
+        withAnimation(.easeOut(duration: 0.15)) { offset = 0 }
     }
 }
 
