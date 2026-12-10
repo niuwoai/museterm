@@ -3,7 +3,7 @@ import Combine
 import Darwin
 import Foundation
 
-struct TerminalToolPaths {
+nonisolated struct TerminalToolPaths {
     static let supportDirectoryName = "MuseTerm/Tools"
     static let stateFileName = "state.json"
     static let requestDirectoryName = "requests"

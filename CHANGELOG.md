@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.274.0-rc3] - 2026-12-10
+
+### Added
+- **Agent 屏幕分类器插件运行时（P2）**：内置 `TerminalAgentScreenRules` 返回 `unknown`、屏幕变化且前台 kind 被插件声明时，在后台队列异步调用 `screenProviders`。每标签 1.5 秒最小间隔、全局单飞、失败退避 30 秒；同一屏结果缓存 15 秒，不重复起进程。插件只允许返回 `blocked`（approval/question/other）或 `unknown` 与 `low`/`medium` 置信度，宿主写入 `.low` 置信度与新的 `.pluginScreen` 原因；超时、崩溃、非法响应、缺 Node 都静默回退内置规则，集成上报仍然优先。
+- **Runner `screen` 方法**：新增按 `screenProviders` 导出调用分类器的 JSON-RPC 方法，请求携带 kind、存活屏幕尾部、bounds、hostRulesVersion 和标签上下文；响应做严格白名单校验。`executables` 别名可在内置无法识别可执行名时映射到已有 kind。
+- **测试**：分类器注册表/别名、限流/单飞/失败退避、证据生命周期、Runner 请求与响应白名单、真实 Node 往返、插件检测写回状态机与集成上报优先。
+
+### Changed
+- 版本更新为 **1.274.0-rc3**（Build **436**）。
+
 ## [1.274.0-rc2] - 2026-12-10
 
 ### Added

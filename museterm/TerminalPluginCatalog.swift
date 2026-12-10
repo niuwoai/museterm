@@ -28,6 +28,6 @@ enum TerminalPluginCatalog {
 }
 
 /// Settings that belong to the host, not to one plugin.
-enum TerminalPluginSettings {
+nonisolated enum TerminalPluginSettings {
     static let nodePathKey = "plugin.node.path"
 }

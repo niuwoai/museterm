@@ -285,6 +285,12 @@ function duplicateIssues(manifest: PluginManifest): ManifestIssue[] {
 function screenProviderIssues(manifest: PluginManifest): ManifestIssue[] {
   const issues: ManifestIssue[] = []
   manifest.screenProviders?.forEach((provider, index) => {
+    if ((provider.executables?.length ?? 0) > 0 && provider.kinds.length !== 1) {
+      issues.push({
+        path: `/museterm/screenProviders/${index}/kinds`,
+        message: "声明 executables 时 kinds 只能有一项",
+      })
+    }
     provider.executables?.forEach((executable, executableIndex) => {
       if (reservedExecutables.has(executable) || executable.startsWith("willdeep-")) {
         issues.push({

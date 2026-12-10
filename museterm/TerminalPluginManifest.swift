@@ -206,6 +206,9 @@ enum TerminalPluginManifest {
                 if Set(executables).count != executables.count {
                     issues.append(issue("\(path)/executables", "executables 有重复项"))
                 }
+                if !executables.isEmpty, kinds.count != 1 {
+                    issues.append(issue("\(path)/kinds", "声明 executables 时 kinds 只能有一项"))
+                }
                 for (index, executable) in executables.enumerated() {
                     let itemPath = "\(path)/executables/\(index)"
                     if !matches(executableName, executable) {

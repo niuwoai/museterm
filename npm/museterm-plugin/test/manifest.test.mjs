@@ -147,6 +147,10 @@ test("声明屏幕分类必须有 agent.screen.read，并拒绝非法声明", ()
     }),
     manifest({
       permissions: ["palette", "agent.screen.read"],
+      screenProviders: [{ ...provider, kinds: ["agy", "codex"], executables: ["agy-tui"] }],
+    }),
+    manifest({
+      permissions: ["palette", "agent.screen.read"],
       screenProviders: [provider, provider],
     }),
     manifest({

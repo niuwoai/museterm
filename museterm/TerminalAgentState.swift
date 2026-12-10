@@ -8,6 +8,7 @@ nonisolated enum TerminalAgentSource: String, Codable { case integration, foregr
 nonisolated enum TerminalAgentConfidence: String, Codable { case high, medium, low }
 nonisolated enum TerminalAgentReason: String, Codable {
     case bound, reported, launched, foregroundDetected, screenApproval, screenQuestion, screenWorking
+    case pluginScreen
     case unrecognizedScreen, expired, processExited, commandEnded, foregroundLost
 }
 
@@ -139,7 +140,8 @@ nonisolated struct TerminalAgentMonitor {
     }
 
     mutating func observe(kind: TerminalAgentKind, runID: UUID, source: TerminalAgentSource,
-                         screen: String?, now: Date) {
+                          screen: String?, now: Date,
+                          classify: (TerminalAgentKind, String) -> TerminalAgentScreenDetection = TerminalAgentScreenRules.detect) {
         guard !isClosed, !retiredObservedRunIDs.contains(runID) else { return }
         if capability != nil {
             // A shell-confirmed replacement must retire the old reporter. Screen guesses cannot.
@@ -158,7 +160,7 @@ nonisolated struct TerminalAgentMonitor {
                 reportSequence: 0, ruleVersion: TerminalAgentScreenRules.version)
         }
         guard var current = snapshot, current.activity != .exited else { return }
-        let detection = screen.map { TerminalAgentScreenRules.detect(kind: kind, screen: $0) }
+        let detection = screen.map { classify(kind, $0) }
         current.activity = detection?.activity ?? .unknown
         current.blockReason = detection?.blockReason
         current.source = source
@@ -224,7 +226,7 @@ nonisolated struct TerminalAgentMonitor {
     }
 }
 
-nonisolated struct TerminalAgentScreenDetection {
+nonisolated struct TerminalAgentScreenDetection: Equatable {
     let activity: TerminalAgentActivity
     var blockReason: TerminalAgentBlockReason? = nil
     let reason: TerminalAgentReason

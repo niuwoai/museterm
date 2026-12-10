@@ -1651,6 +1651,7 @@
 "agent.reason.launched" = "Launch command identified; task state unconfirmed";
 "agent.reason.foregroundDetected" = "Foreground process identified";
 "agent.reason.screenApproval" = "Known approval choices at the live terminal bottom";
+"agent.reason.pluginScreen" = "Plugin screen classifier";
 "agent.reason.screenQuestion" = "Known question at the live terminal bottom";
 "agent.reason.screenWorking" = "Known activity at the live terminal bottom";
 "agent.reason.unrecognizedScreen" = "Screen does not match a known state";
@@ -1800,7 +1801,7 @@
 "plugin.permission.terminal_fill" = "Returns one command to fill. Filling asks first and never presses Return.";
 "plugin.permission.ai_suggest" = "Adds candidates beside the built-in ones. It can see the tab's user, host, directory and shell.";
 "plugin.permission.recording_observe" = "After a recording is saved, receives its title, event count and flags, never the keystrokes.";
-"plugin.permission.agent_screen_read" = "Reads the live tail of tabs where a declared agent is in the foreground: at most 16 non-empty lines and 8192 characters, never scrollback history. It can contain anything shown on screen, including secrets echoed while typing. MuseTerm does not send it anywhere, but the plugin's own code and logs may retain it. The current version records this permission but does not call screen classifiers yet.";
+"plugin.permission.agent_screen_read" = "Reads the live tail of tabs where a declared agent is in the foreground: at most 16 non-empty lines and 8192 characters, never scrollback history. It can contain anything shown on screen, including secrets echoed while typing. MuseTerm sends it only to this plugin's sandboxed process, but the plugin's own code and logs may retain it.";
 "plugin.permission.unknown" = "Unrecognized permission.";
 "plugin.confirm.title" = "Fill this command?";
 "plugin.confirm.message" = "%@ wants to fill:\n%@\n\nThis writes the line only. It does not press Return.";

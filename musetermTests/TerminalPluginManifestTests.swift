@@ -1,6 +1,7 @@
 import XCTest
 @testable import museterm
 
+@MainActor
 final class TerminalPluginManifestTests: XCTestCase {
     func testRejectsMissingChineseIllegalPermissionAndWrongSchemaVersion() throws {
         let missing = try manifest(removing: "schemaVersion")
@@ -246,6 +247,8 @@ final class TerminalPluginManifestTests: XCTestCase {
             .contains { $0.path == "/museterm/screenProviders/0/priority" })
         XCTAssertTrue(providerIssues(["id": "agy-mcp", "kinds": ["agy"], "export": "classifyScreen", "executables": ["agy"]])
             .contains { $0.path == "/museterm/screenProviders/0/executables/0" })
+        XCTAssertTrue(providerIssues(["id": "agy-mcp", "kinds": ["agy", "codex"], "export": "classifyScreen", "executables": ["agy-tui"]])
+            .contains { $0.path == "/museterm/screenProviders/0/kinds" })
         XCTAssertTrue(providerIssues(["id": "agy-mcp", "kinds": ["agy"], "export": "classifyScreen", "extra": true])
             .contains { $0.path == "/museterm/screenProviders/0" })
     }

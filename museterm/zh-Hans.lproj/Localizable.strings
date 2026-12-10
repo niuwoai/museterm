@@ -1651,6 +1651,7 @@
 "agent.reason.launched" = "已识别启动命令，任务状态尚未确认";
 "agent.reason.foregroundDetected" = "已识别前台进程";
 "agent.reason.screenApproval" = "终端底部匹配已知审批选项";
+"agent.reason.pluginScreen" = "插件屏幕分类器";
 "agent.reason.screenQuestion" = "终端底部匹配已知问题";
 "agent.reason.screenWorking" = "终端底部匹配已知运行状态";
 "agent.reason.unrecognizedScreen" = "当前屏幕未匹配已知状态";
@@ -1800,7 +1801,7 @@
 "plugin.permission.terminal_fill" = "返回一行要填入的命令。填入前需要确认，不会按回车。";
 "plugin.permission.ai_suggest" = "在内置候选之外再给候选。能看到当前标签的用户、主机、目录和 shell。";
 "plugin.permission.recording_observe" = "录制保存后收到标题、事件数和开关，看不到按键内容。";
-"plugin.permission.agent_screen_read" = "读取声明过的 Agent 位于前台时标签的存活屏幕尾部：最多 16 个非空行、8192 字符，不含滚动历史。内容可能包含屏幕上显示的任何文字，包括输入时回显的密码。MuseTerm 不会把它发给插件以外的任何地方，但插件自己的代码和日志可能保留。当前版本只记录该权限，尚未调用屏幕分类器。";
+"plugin.permission.agent_screen_read" = "读取声明过的 Agent 位于前台时标签的存活屏幕尾部：最多 16 个非空行、8192 字符，不含滚动历史。内容可能包含屏幕上显示的任何文字，包括输入时回显的密码。MuseTerm 只会把它交给该插件的沙箱进程，但插件自己的代码和日志可能保留。";
 "plugin.permission.unknown" = "未识别的权限。";
 "plugin.confirm.title" = "确认填入命令";
 "plugin.confirm.message" = "%@ 要填入：\n%@\n\n只写入这一行，不按回车。";

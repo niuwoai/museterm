@@ -1,7 +1,7 @@
 # MuseTerm 插件体系
 
-> 状态：P0 至 P4 的宿主已合入。SDK 当前为 `0.2.0-rc1`，包含 `screenProviders` 与 `agent.screen.read` 的清单校验，尚未发布；Agent 屏幕分类器的运行时接入尚未实现。三个示例插件还没有在应用界面里完整走一遍。
-> 基线：应用 `1.274.0-rc2`（`AppVersion.value`，构建号 435）。
+> 状态：P0 至 P4 的宿主已合入。SDK 当前为 `0.2.0-rc1`，包含 `screenProviders` 与 `agent.screen.read` 的清单校验；Agent 屏幕分类器已接入按需异步调用（内置规则优先、结果低置信度）。三个示例插件还没有在应用界面里完整走一遍。
+> 基线：应用 `1.274.0-rc3`（`AppVersion.value`，构建号 436）。
 > 语言：插件以 TypeScript 编写、以编译后的 JavaScript 运行。
 > 索引：<https://github.com/niuwoai/museterm-plugins-manifest>，与应用仓库分开。新插件向那个仓库提拉请求。本机检出仍是 `~/Sites/museterm-plugins-manifest/`，应用按这个本地目录安装。
 
@@ -122,7 +122,7 @@ Seatbelt 配置在第一个插件进程之前就要有，不是后续阶段。v1
 
 `schemaVersion` 不是 1，或者 `engines.museterm` 不覆盖当前应用版本，宿主不加载。
 
-`screenProviders` 是可选的屏幕分类器声明，必须与 `agent.screen.read` 权限同时出现。当前宿主只校验并保存声明，不调用分类器；声明格式、运行时接入和安全边界见 [AGENT_SCREEN_PLUGINS.md](AGENT_SCREEN_PLUGINS.md)。
+`screenProviders` 是可选的屏幕分类器声明，必须与 `agent.screen.read` 权限同时出现。宿主只在内置规则无法判断、声明过的 Agent 位于前台且屏幕变化时，异步调用一次分类器；结果只作为低置信度观察，不能覆盖集成上报。声明格式、运行时接入和安全边界见 [AGENT_SCREEN_PLUGINS.md](AGENT_SCREEN_PLUGINS.md)。
 
 用户能看见的字符串必须同时有 `en` 和 `zh-Hans`。缺当前语言时用 `en`，缺 `en` 则这一条贡献在安装时被拒绝。宿主按应用当前语言取值，不把插件文案写进应用自己的 `Localizable.strings`。
 
@@ -140,7 +140,7 @@ Seatbelt 配置在第一个插件进程之前就要有，不是后续阶段。v1
 | `terminal.fill` | 返回一行要填入的命令 | 回车、按键、鼠标、接管租约 |
 | `ai.suggest` | 在内置候选之外再给候选 | 改系统提示词、读密钥、替换 Provider |
 | `recording.observe` | 录制保存之后收到元数据 | 字节、密码长度、钥匙串账户名、回放、改录制 |
-| `agent.screen.read` | 声明 `screenProviders` 后，未来版本可读取声明 kind 的存活屏幕尾部；当前版本只校验和记录权限，不调用分类器 | 滚动历史、完整 PTY、按键、鼠标、写终端 |
+| `agent.screen.read` | 声明 `screenProviders` 后，宿主在内置规则返回 unknown 时异步读取声明 kind 的存活屏幕尾部，并把插件结果作为低置信度观察 | 滚动历史、完整 PTY、按键、鼠标、写终端 |
 
 没有 `pty.read`，没有网络权限。`agent.screen.read` 只覆盖存活视口尾部（最多 16 个非空行、8192 字符），不含回滚历史；屏幕里可能有回显开着时输入的秘密，所以同意文案明确说明插件自己的代码和日志可能保留它。宿主在接入分类器之前不会读取或发送屏幕。完整设计见 [AGENT_SCREEN_PLUGINS.md](AGENT_SCREEN_PLUGINS.md)。
 

@@ -3,8 +3,17 @@ import Foundation
 /// The Seatbelt profile used before the first plugin process. A named profile such as `no-network`
 /// exits 137, so the rules are written in full. `(deny default)` wins over a later allow of the
 /// same operation, which is why the home-directory denial is narrowed and then reopened.
-enum TerminalPluginSandbox {
-    struct Paths: Equatable {
+nonisolated enum TerminalPluginSandbox {
+    /// The host-owned directories captured on the main actor. The runner must not read the app's
+    /// mutable path overrides from a background queue.
+    nonisolated struct Context: Equatable, Sendable {
+        var shortcutDirectory: String
+        var secretDirectory: String
+        var toolBridgeDirectory: String
+        var homeDirectory: String
+    }
+
+    nonisolated struct Paths: Equatable {
         var pluginDirectory: String
         var temporaryDirectory: String
         var shortcutDirectory: String
@@ -47,10 +56,22 @@ enum TerminalPluginSandbox {
         """
     }
 
-    static func paths(pluginDirectory: URL, temporaryDirectory: URL) -> Paths {
+    nonisolated static func paths(pluginDirectory: URL, temporaryDirectory: URL,
+                                  context: Context) -> Paths {
         Paths(
             pluginDirectory: pluginDirectory.path,
             temporaryDirectory: temporaryDirectory.path,
+            shortcutDirectory: context.shortcutDirectory,
+            secretDirectory: context.secretDirectory,
+            toolBridgeDirectory: context.toolBridgeDirectory,
+            homeDirectory: context.homeDirectory
+        )
+    }
+
+    /// Reads the app-owned directories. Call from the main actor and pass the value to the runner.
+    @MainActor
+    static func context() -> Context {
+        Context(
             shortcutDirectory: TerminalShortcutStore.directory.path,
             secretDirectory: MuseTermLocalSecretStore.defaultDirectory.path,
             toolBridgeDirectory: TerminalToolPaths.rootDirectory.path,
