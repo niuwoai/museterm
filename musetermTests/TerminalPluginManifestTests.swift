@@ -1,6 +1,7 @@
 import XCTest
 @testable import museterm
 
+@MainActor
 final class TerminalPluginManifestTests: XCTestCase {
     func testRejectsMissingChineseIllegalPermissionAndWrongSchemaVersion() throws {
         let missing = try manifest(removing: "schemaVersion")
@@ -246,6 +247,8 @@ final class TerminalPluginManifestTests: XCTestCase {
             .contains { $0.path == "/museterm/screenProviders/0/priority" })
         XCTAssertTrue(providerIssues(["id": "agy-mcp", "kinds": ["agy"], "export": "classifyScreen", "executables": ["agy"]])
             .contains { $0.path == "/museterm/screenProviders/0/executables/0" })
+        XCTAssertTrue(providerIssues(["id": "agy-mcp", "kinds": ["agy", "codex"], "export": "classifyScreen", "executables": ["agy-tui"]])
+            .contains { $0.path == "/museterm/screenProviders/0/kinds" })
         XCTAssertTrue(providerIssues(["id": "agy-mcp", "kinds": ["agy"], "export": "classifyScreen", "extra": true])
             .contains { $0.path == "/museterm/screenProviders/0" })
     }
@@ -311,9 +314,45 @@ final class TerminalPluginManifestTests: XCTestCase {
 
         store.reload()
         XCTAssertEqual(store.plugins.first?.enabled, false, "A new permission must require confirmation")
+        XCTAssertEqual(store.plugins.first?.requiresPermissionReview, true)
 
         store.setEnabled(true, id: "@example/museterm-deploy")
         XCTAssertEqual(store.plugins.first?.enabled, true)
+        XCTAssertEqual(store.plugins.first?.requiresPermissionReview, false)
+    }
+
+    func testRemovingTheExtraPermissionClearsTheReviewHint() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("museterm-plugin-review-clear-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let packageURL = source.appendingPathComponent("package.json")
+        try Data(JSONSerialization.data(withJSONObject: example)).write(to: packageURL)
+
+        let pluginsDirectory = root.appendingPathComponent("Plugins")
+        let store = TerminalPluginStore(directory: pluginsDirectory)
+        try store.installLocal(from: source)
+        store.setEnabled(true, id: "@example/museterm-deploy")
+
+        let installedPackage = pluginsDirectory
+            .appendingPathComponent("@example__museterm-deploy", isDirectory: true)
+            .appendingPathComponent("package.json")
+        var updated = try JSONSerialization.jsonObject(with: Data(contentsOf: installedPackage)) as! [String: Any]
+        var manifest = updated["museterm"] as! [String: Any]
+        manifest["permissions"] = ["palette", "terminal.fill", "agent.screen.read"]
+        updated["museterm"] = manifest
+        try Data(JSONSerialization.data(withJSONObject: updated)).write(to: installedPackage)
+        store.reload()
+        XCTAssertEqual(store.plugins.first?.requiresPermissionReview, true)
+
+        // A later plugin update removes the extra permission; the hint should disappear.
+        manifest["permissions"] = ["palette", "terminal.fill"]
+        updated["museterm"] = manifest
+        try Data(JSONSerialization.data(withJSONObject: updated)).write(to: installedPackage)
+        store.reload()
+        XCTAssertEqual(store.plugins.first?.requiresPermissionReview, false)
+        XCTAssertEqual(store.plugins.first?.enabled, false)
     }
 
     func testLegacyEnabledStateWithoutPermissionSnapshotIsGrandfatheredOnce() throws {
@@ -334,6 +373,7 @@ final class TerminalPluginManifestTests: XCTestCase {
 
         let reloaded = TerminalPluginStore(directory: pluginsDirectory)
         XCTAssertEqual(reloaded.plugins.first?.enabled, true)
+        XCTAssertEqual(reloaded.plugins.first?.requiresPermissionReview, false)
         let state = try JSONSerialization.jsonObject(
             with: Data(contentsOf: pluginsDirectory.appendingPathComponent("state.json"))
         ) as! [String: Any]
@@ -364,6 +404,30 @@ final class TerminalPluginManifestTests: XCTestCase {
         let reloaded = TerminalPluginStore(directory: pluginsDirectory)
         XCTAssertEqual(reloaded.plugins.first?.enabled, false,
                        "A legacy enabled plugin must not gain the new screen permission without consent")
+        XCTAssertEqual(reloaded.plugins.first?.requiresPermissionReview, true)
+    }
+
+    func testPreferenceValuesReadHostOwnedDefaults() {
+        let preferences = [
+            TerminalPluginPreference(name: "region", kind: .text, title: "Region", choices: []),
+            TerminalPluginPreference(name: "notify", kind: .boolean, title: "Notify", choices: []),
+            TerminalPluginPreference(name: "mode", kind: .dropdown, title: "Mode",
+                                     choices: [.init(title: "Fast", value: "fast")]),
+        ]
+        let plugin = TerminalPlugin(
+            id: "@example/prefs", directory: URL(fileURLWithPath: "/tmp"), displayName: "Prefs",
+            version: "0.1.0", permissions: ["palette"], commands: [], preferences: preferences,
+            screenProviders: [], suggestExport: nil, recordingExport: nil,
+            enabled: true, source: "local", entry: "dist/index.js"
+        )
+        let key = "plugin.preferences.\(plugin.id)"
+        UserDefaults.standard.set(["region": "us", "notify": true, "mode": "fast"], forKey: key)
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+
+        let values = TerminalPluginRunner.preferenceValues(plugin)
+        XCTAssertEqual(values["region"] as? String, "us")
+        XCTAssertEqual(values["notify"] as? Bool, true)
+        XCTAssertEqual(values["mode"] as? String, "fast")
     }
 
     private func issues(_ value: [String: Any]) -> [TerminalPluginIssue] {

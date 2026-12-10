@@ -94,7 +94,10 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     private(set) var contentRevision = 0
     private var agentForegroundPID: pid_t?
     private var agentForegroundRunID = UUID()
+    private(set) var agentForegroundKind: TerminalAgentKind?
+    private(set) var agentForegroundName = ""
     private var lastAgentSampleUptime: TimeInterval = -.infinity
+    private var pluginScreenEvidence: TerminalPluginScreenEvidence?
 
     func updateRuntimeForegroundPID(_ pid: pid_t?) {
         guard let pid, pid > 0 else { return }
@@ -128,17 +131,77 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         var name = [CChar](repeating: 0, count: 1_024)
         let length = pid > 0 ? proc_name(pid, &name, UInt32(name.count)) : 0
         let executable = length > 0 ? String(cString: name) : ""
-        let kind = TerminalAgentScreenRules.kind(executable: executable)
+        let builtInKind = TerminalAgentScreenRules.kind(executable: executable)
+        let screenPlugins = TerminalPluginStore.shared.enabledPlugins(with: "agent.screen.read")
+        let aliasKind = builtInKind == nil
+            ? TerminalPluginScreenRegistry.aliasKind(forExecutable: executable, plugins: screenPlugins)
+            : nil
+        let kind = builtInKind ?? aliasKind
+        agentForegroundKind = kind
+        agentForegroundName = executable
         let runID = kind.flatMap { session?.observedAgentCommandID(kind: $0) } ?? agentForegroundRunID
+        if pluginScreenEvidence?.runID != runID || pluginScreenEvidence?.kind != kind {
+            pluginScreenEvidence = nil
+        }
         let screenTitle = kind.flatMap {
             TerminalAgentSessionTitleParser.extractFromScreenTop(
                 TerminalAgentScreenReader.liveTop(terminalView),
                 kind: $0
             )
         }
+        let screen = kind == nil ? "" : liveAgentScreenText()
+        var detection: TerminalAgentScreenDetection?
+        var hasFreshPluginEvidence = false
+        if let kind {
+            let builtInDetection = TerminalAgentScreenRules.detect(kind: kind, screen: screen)
+            if builtInDetection.activity == .unknown,
+               let evidence = pluginScreenEvidence,
+               evidence.matches(runID: runID, kind: kind, screen: screen, now: now) {
+                detection = evidence.detection
+                hasFreshPluginEvidence = true
+            } else {
+                detection = builtInDetection
+            }
+        }
         session?.observeAgentForeground(kind: kind, processRunID: runID,
-            screen: kind == nil ? "" : liveAgentScreenText(),
-            screenTitle: screenTitle, now: now)
+            screen: screen, screenTitle: screenTitle, detection: detection, now: now)
+
+        if let kind, let detection, detection.activity == .unknown, !screen.isEmpty,
+           !hasFreshPluginEvidence,
+           session?.agentStatus?.source != .integration,
+           container.window?.isVisible == true,
+           let selection = TerminalPluginScreenRegistry.selection(for: kind, plugins: screenPlugins) {
+            let tab = TerminalPluginTabContext(
+                id: session?.id.uuidString ?? "",
+                targetKind: "local",
+                environment: "local",
+                targetName: "",
+                user: nil,
+                host: nil,
+                workingDirectory: nil,
+                shell: nil
+            )
+            let tabKey = "\(session?.id.uuidString ?? ""):\(runID.uuidString)"
+            TerminalPluginScreenClassifier.shared.classify(
+                selection: selection, kind: kind, screen: screen, tab: tab, tabKey: tabKey,
+                sandboxContext: TerminalPluginSandbox.context()
+            ) { [weak self] pluginDetection in
+                guard let self, let session = self.session, self.agentForegroundPID == pid else { return }
+                let currentRunID = session.observedAgentCommandID(kind: kind) ?? self.agentForegroundRunID
+                let currentScreen = self.liveAgentScreenText()
+                guard currentRunID == runID, currentScreen == screen,
+                      TerminalAgentScreenRules.detect(kind: kind, screen: currentScreen).activity == .unknown else {
+                    return
+                }
+                self.pluginScreenEvidence = TerminalPluginScreenEvidence(
+                    runID: runID, kind: kind, screen: screen,
+                    detection: pluginDetection, capturedAt: Date()
+                )
+                session.observeAgentForeground(kind: kind, processRunID: runID,
+                    screen: screen, screenTitle: screenTitle,
+                    detection: pluginDetection, now: Date())
+            }
+        }
     }
 
     private func liveAgentScreenText() -> String {
@@ -2666,6 +2729,11 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             lines.removeLast()
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// Debug-only: the same bounded live tail the classifier uses, not full scrollback.
+    func pluginScreenTailForDebug() -> String {
+        liveAgentScreenText()
     }
 
     var terminalColumns: Int {

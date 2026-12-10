@@ -46,13 +46,22 @@ extension TerminalSession {
     }
 
     func observeAgentForeground(kind: TerminalAgentKind?, processRunID: UUID, screen: String,
-                                screenTitle: String? = nil, now: Date) {
+                                screenTitle: String? = nil,
+                                detection: TerminalAgentScreenDetection? = nil,
+                                now: Date) {
         guard !runtimeOwnsAgent else { return }
         guard case .localShell = launchConfiguration else { return }
         setObservedAgentScreenTitle(kind == nil ? nil : screenTitle)
+        let classify: (TerminalAgentKind, String) -> TerminalAgentScreenDetection
+        if let detection {
+            classify = { _, _ in detection }
+        } else {
+            classify = TerminalAgentScreenRules.detect
+        }
         updateAgent {
             guard let kind else { $0.foregroundLost(now: now); return }
-            $0.observe(kind: kind, runID: processRunID, source: .foregroundProcess, screen: screen, now: now)
+            $0.observe(kind: kind, runID: processRunID, source: .foregroundProcess,
+                       screen: screen, now: now, classify: classify)
         }
     }
 }

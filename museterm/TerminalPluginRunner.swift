@@ -2,21 +2,26 @@ import Foundation
 
 /// One short-lived Node process for one declared export. Stdout is newline-delimited JSON-RPC 2.0.
 /// Stderr is discarded as a log and never parsed as a result.
-enum TerminalPluginRunner {
+nonisolated enum TerminalPluginRunner {
     static let protocolVersion = 1
     static let commandTimeout: TimeInterval = 5
     static let suggestionTimeout: TimeInterval = 2
     static let recordingTimeout: TimeInterval = 1
+    static let screenTimeout: TimeInterval = 2
     private static let responseLimit = 64 * 1024
 
     enum Call: Equatable {
         case command(plugin: TerminalPlugin, exportName: String, commandID: String, tab: TerminalPluginTabContext)
         case suggest(plugin: TerminalPlugin, request: String, context: TerminalPluginTabContext)
         case recording(plugin: TerminalPlugin, event: TerminalPluginRecordingEvent)
+        case screen(plugin: TerminalPlugin, provider: TerminalPluginScreenProvider,
+                    kind: TerminalAgentKind, screen: String, tab: TerminalPluginTabContext)
 
         var plugin: TerminalPlugin {
             switch self {
-            case .command(let plugin, _, _, _), .suggest(let plugin, _, _), .recording(let plugin, _): return plugin
+            case .command(let plugin, _, _, _), .suggest(let plugin, _, _), .recording(let plugin, _),
+                 .screen(let plugin, _, _, _, _):
+                return plugin
             }
         }
 
@@ -25,6 +30,7 @@ enum TerminalPluginRunner {
             case .command: return TerminalPluginRunner.commandTimeout
             case .suggest: return TerminalPluginRunner.suggestionTimeout
             case .recording: return TerminalPluginRunner.recordingTimeout
+            case .screen: return TerminalPluginRunner.screenTimeout
             }
         }
 
@@ -33,13 +39,28 @@ enum TerminalPluginRunner {
             case .command: return "command"
             case .suggest: return "suggest"
             case .recording: return "recording"
+            case .screen: return "screen"
             }
         }
     }
 
+    /// Main-actor convenience: existing callers already run on the main thread and can read the
+    /// host-owned sandbox paths safely.
+    @MainActor
     static func run(_ call: Call, nodeExecutable: URL, sandbox: Bool = true) throws -> TerminalPluginResult {
+        try run(call, nodeExecutable: nodeExecutable, sandbox: sandbox,
+                sandboxContext: sandbox ? TerminalPluginSandbox.context() : nil)
+    }
+
+    /// Background implementation. The caller must supply the host-owned sandbox paths captured on
+    /// the main actor; this method never reads UI or test-overridable globals itself.
+    nonisolated static func run(_ call: Call, nodeExecutable: URL, sandbox: Bool,
+                                sandboxContext: TerminalPluginSandbox.Context?) throws -> TerminalPluginResult {
         let plugin = call.plugin
         guard plugin.enabled else { throw TerminalPluginError.disabled(plugin.displayName) }
+        if case .screen = call, !plugin.permissions.contains("agent.screen.read") {
+            throw TerminalPluginError.missingPermission("agent.screen.read")
+        }
         guard FileManager.default.isExecutableFile(atPath: nodeExecutable.path) else {
             throw TerminalPluginError.failed(L10n.string("plugin.error.node"))
         }
@@ -53,7 +74,14 @@ enum TerminalPluginRunner {
 
         let profile = temporary.appendingPathComponent("plugin.sb")
         if sandbox {
-            let paths = TerminalPluginSandbox.paths(pluginDirectory: plugin.directory, temporaryDirectory: temporary)
+            guard let sandboxContext else {
+                throw TerminalPluginError.failed(L10n.string("plugin.error.node"))
+            }
+            let paths = TerminalPluginSandbox.paths(
+                pluginDirectory: plugin.directory,
+                temporaryDirectory: temporary,
+                context: sandboxContext
+            )
             try TerminalPluginSandbox.profile(for: paths).write(to: profile, atomically: true, encoding: .utf8)
         }
 
@@ -133,6 +161,8 @@ enum TerminalPluginRunner {
             return .suggestions(suggestions(result))
         case .recording:
             return .message(title: "", body: nil)
+        case .screen:
+            return .screen(try screenDetection(result))
         }
     }
 
@@ -182,6 +212,52 @@ enum TerminalPluginRunner {
                     ],
                 ],
             ]
+        case let .screen(_, provider, kind, screen, tab):
+            return [
+                "protocol": protocolVersion,
+                "export": provider.exportName,
+                "kind": kind.rawValue,
+                "screen": String(screen.prefix(TerminalAgentScreenRules.maximumCharacters)),
+                "bounds": [
+                    "lines": TerminalAgentScreenRules.maximumLines,
+                    "characters": TerminalAgentScreenRules.maximumCharacters,
+                ],
+                "hostRulesVersion": TerminalAgentScreenRules.version,
+                "tab": [
+                    "id": tab.id,
+                    "targetKind": tab.targetKind,
+                    "environment": tab.environment,
+                ],
+            ]
+        }
+    }
+
+    private static func screenDetection(_ result: [String: Any]) throws -> TerminalAgentScreenDetection {
+        let allowed = Set(["activity", "blockReason", "confidence"])
+        guard result.keys.allSatisfy(allowed.contains) else {
+            throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
+        }
+        guard let activityText = result["activity"] as? String,
+              let confidenceText = result["confidence"] as? String,
+              ["low", "medium"].contains(confidenceText) else {
+            throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
+        }
+        switch activityText {
+        case "unknown":
+            guard result["blockReason"] == nil else {
+                throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
+            }
+            return TerminalAgentScreenDetection(activity: .unknown, reason: .unrecognizedScreen)
+        case "blocked":
+            guard let reasonText = result["blockReason"] as? String,
+                  let blockReason = TerminalAgentBlockReason(rawValue: reasonText) else {
+                throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
+            }
+            return TerminalAgentScreenDetection(activity: .blocked, blockReason: blockReason, reason: .pluginScreen)
+        default:
+            // A screen classifier may only add an approval/question gate. Work/idle guesses and
+            // process lifecycle are host-owned.
+            throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
         }
     }
 
@@ -305,6 +381,8 @@ enum TerminalPluginRunner {
       } else if (request.method === "recording") {
         await exported(params.event)
         reply({ jsonrpc: "2.0", id: request.id, result: { type: "message", title: "ok" } })
+      } else if (request.method === "screen") {
+        reply({ jsonrpc: "2.0", id: request.id, result: await exported({ kind: params.kind, screen: params.screen, bounds: params.bounds, tab: params.tab }) })
       } else {
         reply({ jsonrpc: "2.0", id: request.id, error: { code: -32601, message: "method" } })
       }

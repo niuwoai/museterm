@@ -2,7 +2,7 @@
 
 MuseTerm 插件的 SDK。当前是 `0.2.0-rc1`，包含插件清单的 TypeScript 类型、JSON Schema 和校验。它不连接 MuseTerm，不下载命令行，也不执行插件代码。
 
-应用侧的插件宿主从 `1.263.0-rc1` 起提供命令、填入、AI 候选和录制观察；Agent 屏幕分类器目前只做清单校验和权限记录，尚未接入运行时。插件的进程、权限和安装规则见仓库里的 `docs/PLUGIN_SYSTEM.md`。
+应用侧的插件宿主从 `1.263.0-rc1` 起提供命令、填入、AI 候选和录制观察；Agent 屏幕分类器已接入按需异步调用：内置规则优先，只在内置无法判断时把存活屏幕尾部交给声明过的插件，结果作为低置信度观察。插件的进程、权限和安装规则见仓库里的 `docs/PLUGIN_SYSTEM.md`。
 
 这个包与 `@niuwoai/museterm` 不是同一个东西。后者安装本机命令行，并通过 MCP 操作已经打开的 MuseTerm。
 
@@ -29,7 +29,7 @@ const issues = checkPluginPackage(packageJson, { appVersion: "1.262.0-rc2" })
 
 清单是 `package.json` 的 `museterm` 字段。用户能看见的文字都要同时给出 `en` 和 `zh-Hans`。权限只有 `palette`、`terminal.fill`、`ai.suggest`、`recording.observe` 和 `agent.screen.read`。
 
-`screenProviders` 用来声明 Agent 屏幕分类器：`id`、`kinds`（`claude`、`codex`、`agy`、`willdeep`）、可选的 `executables` 别名、`export`、可选的 `ruleVersion` 和 `priority`。声明它必须同时有 `agent.screen.read` 权限。`executables` 不能覆盖内置 Agent 的可执行名。宿主版本尚未调用分类器，当前包只校验声明；运行时接入见仓库的 `docs/AGENT_SCREEN_PLUGINS.md`。
+`screenProviders` 用来声明 Agent 屏幕分类器：`id`、`kinds`（`claude`、`codex`、`agy`、`willdeep`）、可选的 `executables` 别名、`export`、可选的 `ruleVersion` 和 `priority`。声明它必须同时有 `agent.screen.read` 权限。`executables` 不能覆盖内置 Agent 的可执行名。分类器返回 `{ activity, blockReason?, confidence }`，只允许 `blocked` 或 `unknown`；宿主会做白名单校验，失败时回退内置规则。设置页的“用当前屏幕测试”和 `museterm plugin screen --plugin <包名>` 可直接查看诊断结果。运行时接入见仓库的 `docs/AGENT_SCREEN_PLUGINS.md`。
 
 ## 许可
 

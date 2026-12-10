@@ -1,12 +1,50 @@
 # Changelog
 
+## [1.274.0-rc6] - 2026-12-11
+
+### Added
+- **常驻 Agent 屏幕分类进程**：按插件/Node/沙箱路径复用长驻 Node；只接受 `screen` 方法，首个请求 2 秒启动超时、后续 0.75 秒，空闲 30 秒退出；超时/退出会移除会话并回退内置规则。
+- **插件偏好编辑 UI**：设置页按清单渲染 text / boolean / dropdown 偏好，值写在 `plugin.preferences.<id>`，runner 读取同一份数据。
+- **CLI 安装/更新体验**：已安装时按钮显示“更新 CLI”，检测到内置脚本与已安装脚本不一致时显示更新提示。
+- **调试按钮 UI 测试**：新增 UI 测试夹具插件，启动应用后打开设置 › 插件，点击“用当前屏幕测试”，验证夹具分类器返回的 JSON。
+### Changed
+- 版本更新为 **1.274.0-rc6**（Build **439**）。
+
+### Fixed
+- 更新 `SessionTunnelPresetTests` 的 MCP 工具清单快照，补上 `secret_use` 与 `secret_capture_kubernetes`，使全量单元测试与当前工具目录一致。
+- 按当前单窗口合并保存记录的语义更新 `TerminalRuntimeViewTests` 与 `TerminalRuntimeWorkspaceTests`，消除两条长期失败的全量测试。
+
+## [1.274.0-rc5] - 2026-12-11
+
+### Added
+- **插件权限变化提示**：清单新增权限时插件仍会自动回到关闭状态，设置页现在同时显示“插件权限已变化，需要重新确认后才能启用”。提示持久化在 `state.json`；用户重新启用（确认权限）后清除；如果后续清单移除了多出的权限，提示也会自动消失。
+
+### Changed
+- 版本更新为 **1.274.0-rc5**（Build **438**）。
+
+## [1.274.0-rc4] - 2026-12-10
+
+### Added
+- **Agent 屏幕分类器调试入口（P3）**：设置页每个声明了 `screenProviders` 的插件新增“用当前屏幕测试”按钮，只对当前选中的本地 Agent 标签运行一次分类器，显示 `{plugin, provider, kind, activity, blockReason, confidence, reason, elapsedMilliseconds}`；不写 Agent 快照、不占用生产限流。
+- **开发 CLI**：新增 `museterm plugin screen --plugin <包名> [--tab <id>] [--timeout SECONDS]`，走同一个 `screen` 导出，返回同样的诊断 JSON；只允许已配对的本地 CLI，MCP scoped token 与移动端不可用。
+- **日志脱敏**：分类器日志只记录插件 id、Agent kind、结果枚举、耗时和错误类别；屏幕文本、插件标准错误和原始响应不进入日志。新增对应单元测试和嵌入式 CLI 脚本的 Ruby 语法检查。
+- **插件重新加载按钮**：设置页新增“重新加载”，只重读清单，不执行代码；权限变大仍会触发重新确认。
+
+### Changed
+- 版本更新为 **1.274.0-rc4**（Build **437**）。
+
 ## [1.274.0-rc3] - 2026-12-11
+
+### Added
+- **Agent 屏幕分类器插件运行时（P2）**：内置 `TerminalAgentScreenRules` 返回 `unknown`、屏幕变化且前台 kind 被插件声明时，在后台队列异步调用 `screenProviders`。每标签 1.5 秒最小间隔、全局单飞、失败退避 30 秒；同一屏结果缓存 15 秒，不重复起进程。插件只允许返回 `blocked`（approval/question/other）或 `unknown` 与 `low`/`medium` 置信度，宿主写入 `.low` 置信度与新的 `.pluginScreen` 原因；超时、崩溃、非法响应、缺 Node 都静默回退内置规则，集成上报仍然优先。
+- **Runner `screen` 方法**：新增按 `screenProviders` 导出调用分类器的 JSON-RPC 方法，请求携带 kind、存活屏幕尾部、bounds、hostRulesVersion 和标签上下文；响应做严格白名单校验。`executables` 别名可在内置无法识别可执行名时映射到已有 kind。
+- **测试**：分类器注册表/别名、限流/单飞/失败退避、证据生命周期、Runner 请求与响应白名单、真实 Node 往返、插件检测写回状态机与集成上报优先。
 
 ### Fixed
 - 移动端反复读取未变化的终端状态时，只更新已有状态文件的新鲜度，不再重复构造全量快照、递归脱敏和写出 JSON；快速路径只在最近一次成功落盘的签名与序号仍匹配、且状态文件仍为 `0600` 普通文件时生效，写盘失败、权限被放宽、变为符号链接或文件缺失时会自动重建。请求 watcher 也不再对已经同步发布的刷新或新建移动标签额外强制发布第二次。保留真实状态变化时的同步刷新、私有文件权限及写盘前脱敏。
 
 ### Changed
-- 修复预发布版本更新为 **1.274.0-rc3**（Build **436**）。
+- 版本更新为 **1.274.0-rc3**（Build **436**）。
 
 ## [1.274.0-rc2] - 2026-12-10
 

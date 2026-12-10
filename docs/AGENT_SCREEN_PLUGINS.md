@@ -1,7 +1,7 @@
-# Agent 屏幕探测插件扩展点（设计与 P1 实现）
+# Agent 屏幕探测插件扩展点（设计与 P1/P2 实现）
 
-> 状态：P1（清单 `screenProviders`、`agent.screen.read` 权限、SDK 类型与校验、权限增长重新确认）已实现；运行时分类器（P2）尚未实现。当前交付同时包含内置规则 v3 对 agy MCP 工具审批的识别。
-> 基线：MuseTerm `1.274.0-rc2`（Build 435），SDK `0.2.0-rc1`。
+> 状态：P1（清单、权限、SDK、权限增长重新确认）、P2（异步限流分类器、结果白名单、降级、别名解析）、P2.5（常驻分类进程）与 P3（设置页调试按钮、开发 CLI、日志脱敏、权限变化提示、偏好编辑、CLI 更新）已实现。当前交付同时包含内置规则 v3 对 agy MCP 工具审批的识别。
+> 基线：MuseTerm `1.274.0-rc6`（Build 439），SDK `0.2.0-rc1`。
 > 相关文档：[插件体系](PLUGIN_SYSTEM.md)、[架构](../ARCHITECTURE.md)。
 
 ## 结论
@@ -78,7 +78,7 @@ flowchart LR
 
 - `screenProviders` 最多 8 项；`id` 复用命令 id 的正则并在插件内唯一。
 - `kinds` 只能取 `claude`、`codex`、`agy`、`willdeep` 中已存在的值，去重，至少 1 个；`willdeep` 仍由集成上报负责，插件声明它只允许分类 `.unknown`，不改变现状。
-- `executables` 可选，0–8 个，复用可执行名白名单字符（小写字母、数字、`-`、`_`），唯一，不能与内置映射（`claude`、`codex`、`agy`、`willdeep` 及其别名）冲突。它让插件把新的可执行名映射到已有 kind（例如 `agy-tui` → `agy`），但不能创建新 kind。
+- `executables` 可选，0–8 个，复用可执行名白名单字符（小写字母、数字、`-`、`_`），唯一，不能与内置映射（`claude`、`codex`、`agy`、`willdeep` 及其别名）冲突。它让插件把新的可执行名映射到已有 kind（例如 `agy-tui` → `agy`），但不能创建新 kind；非空时 `kinds` 只能有一项，保证别名映射无歧义。
 - `export` 复用导出名正则；同一插件内可以与命令导出同名。
 - `ruleVersion` 可选，1–999 的整数，仅用于日志和调试页展示插件自己的规则版本；快照的 `ruleVersion` 仍由宿主规则决定。
 - `priority` 限制 0–380，仅用于多个插件声明同一 kind 时的排序；内置规则永远先跑。
@@ -181,7 +181,7 @@ flowchart LR
 
 ### 6. 调试与热更新
 
-- 继续不做代码热重载。设置页“重新加载”只重读清单；权限变大再次确认。现有设置页没有这个按钮，`TerminalPluginStore.reload()` 只被初始化/安装/删除/启停内部调用，需要补一个显式按钮。
+- 继续不做代码热重载。设置页“重新加载”只重读清单；权限变大再次确认。现已提供显式的“重新加载”按钮（`TerminalPluginStore.reload()` 只重读清单，不执行代码）。
 - 新增“用当前屏幕测试”按钮：对当前标签的存活尾部调用一次分类器，显示返回 JSON、校验结果和耗时；不写终端，不产生快照。
 - 日志只记插件 id、kind、耗时、结果枚举、错误类别；不记屏幕文本、不记插件 stderr 负载。
 - 提供一个仅供开发的 CLI 子命令（例如 `museterm-plugin screen --tab <id> --plugin <id>`）读取同一条路径，方便不开界面时复现。
@@ -201,6 +201,10 @@ flowchart LR
 | SDK | `npm/museterm-plugin` 的类型与 JSON Schema | `screenProviders` 类型、`classifyScreen` 入参/返回值类型，版本升到 0.2.0-rc1 |
 | 调试 | 设置页插件列表、宿主日志 | “用当前屏幕测试”按钮与开发 CLI |
 
+## 示例插件
+
+`@example/museterm-agy-screen`（源码：<https://github.com/niuwoai/museterm-plugin-agy-screen>）声明 `kinds: ["agy"]` 和 `agent.screen.read`，识别 `Allow calling this tool?` 菜单。编译结果通过索引仓库的 `plugins/@example/museterm-agy-screen/` 分发；截图正负例测试在插件仓库的 `npm test`。安装并启用后，设置页的“用当前屏幕测试”或 `museterm plugin screen --plugin @example/museterm-agy-screen` 可以直接查看分类器结果。
+
 ## 风险
 
 - **屏幕内容泄露**：存活尾部可能包含回显中的密码、聊天正文、MCP 工具参数、`env`/`cat .env` 输出。现有 `TerminalSecretBoundary.redact` 是尽力而为，识别不了 `AWS_SECRET_ACCESS_KEY`、`MYSQL_PWD`、任意高熵串或 Base64；同意文案不能暗示已脱敏。真正的缓解手段只有：只给存活尾部、只在声明 kind 上调用、明确 opt-in、沙箱禁止网络和保险箱。
@@ -219,10 +223,10 @@ flowchart LR
 ## 分期与验收
 
 - **P0（已交付）**：内置规则 v3 + 存活视口尾部修正，覆盖 agy MCP 工具审批；不含任何插件执行路径。
-- **P1（已交付）**：清单 `screenProviders` + `agent.screen.read` 权限 + SDK 类型 + 设置页同意文案 + 权限增长重新确认。验收：缺权限的清单被拒绝；权限变大自动禁用并重新确认；旧 `state.json` 没有权限快照时，除 `agent.screen.read` 外按当前权限一次性 grandfather，声明读屏权限的旧插件直接回到关闭状态，必须重新确认。
-- **P2（未实现）**：后台限流分类入口（复用 per-call Runner）+ 结果白名单与降级。验收：插件超时/崩溃时内置规则结果不变；集成上报不被覆盖；单标签最多一个在途请求；采样主线程不被阻塞。
-- **P2.5（可选）**：实测延迟或进程开销不可接受时，升级常驻 screen session。验收：空闲退出、崩溃隔离、全局并发上限。
-- **P3**：调试按钮、开发 CLI、日志脱敏检查。验收：日志与错误信息不包含屏幕文本。
+- **P1（已交付）**：清单 `screenProviders` + `agent.screen.read` 权限 + SDK 类型 + 设置页同意文案 + 权限增长重新确认。验收：缺权限的清单被拒绝；权限变大自动禁用并重新确认，设置页显示“权限已变化”提示；旧 `state.json` 没有权限快照时，除 `agent.screen.read` 外按当前权限一次性 grandfather，声明读屏权限的旧插件直接回到关闭状态，必须重新确认。
+- **P2（已交付）**：后台限流分类入口（复用 per-call Runner）+ 结果白名单与降级。验收：插件超时/崩溃时内置规则结果不变；集成上报不被覆盖；单标签最多一个在途请求；采样主线程不被阻塞。实现细节：内置结果优先；只在内置 `unknown`、屏幕变化、前台 kind 已声明时调用；每标签 1.5 秒最小间隔、全局单飞、失败退避 30 秒；结果缓存 15 秒，同一屏不重复起进程；只接受 `blocked`/`unknown` 与 `low`/`medium` 置信度，宿主写入 `.low`；可执行名别名在未识别时映射到已有 kind。
+- **P2.5（已交付）**：常驻 screen session 已接入：按插件/Node/沙箱路径复用长驻 Node，只接受 `screen` 方法；首个请求 2 秒启动超时，后续 0.75 秒；空闲 30 秒退出；进程退出或超时会移除会话并回退内置规则。测试覆盖进程复用、超时清理与空闲退出。
+- **P3（已交付）**：设置页“用当前屏幕测试”按钮 + 开发 CLI + 日志脱敏检查。验收：日志与错误信息不包含屏幕文本；调试结果只包含 activity/blockReason/confidence/reason/耗时。实现细节：调试入口绕过生产限流、直接调用同一个 `screen` 导出，但不写 Agent 快照；CLI 是 `museterm plugin screen --plugin <包名> [--tab <id>]`，只允许已配对的本地 CLI，MCP scoped token 和移动端不可用；日志只记插件 id、kind、结果枚举、耗时和错误类别。
 
 ## 待决定
 

@@ -4,7 +4,12 @@ import Foundation
 /// Installed plugins live under Application Support, one directory each, mode 0700.
 /// A plugin stays disabled until the user confirms its permissions.
 final class TerminalPluginStore: ObservableObject {
-    static let shared = TerminalPluginStore()
+    static let shared: TerminalPluginStore = {
+        if let root = ProcessInfo.processInfo.environment["MUSETERM_PLUGIN_TEST_ROOT"], !root.isEmpty {
+            return TerminalPluginStore(directory: URL(fileURLWithPath: root, isDirectory: true))
+        }
+        return TerminalPluginStore()
+    }()
 
     @Published private(set) var plugins: [TerminalPlugin] = []
     @Published var lastError = ""
@@ -79,6 +84,7 @@ final class TerminalPluginStore: ObservableObject {
         if enabled, let plugin = plugins.first(where: { $0.id == id }) {
             // Enabling means the user just confirmed the permissions shown in the alert.
             state[id]?.confirmedPermissions = plugin.permissions
+            state[id]?.requiresPermissionReview = false
         }
         try? write(state)
         reload()
@@ -117,6 +123,7 @@ final class TerminalPluginStore: ObservableObject {
                     if !Set(draft.permissions).isSubset(of: Set(confirmed)) {
                         enabled = false
                         record?.enabled = false
+                        record?.requiresPermissionReview = true
                         state[draft.id] = record
                         stateChanged = true
                     }
@@ -124,12 +131,25 @@ final class TerminalPluginStore: ObservableObject {
                     // The screen permission is new: an already-enabled plugin must opt in explicitly.
                     enabled = false
                     record?.enabled = false
+                    record?.requiresPermissionReview = true
                     state[draft.id] = record
                     stateChanged = true
                 } else {
                     // Older state files did not record what the user confirmed. Treat the current
                     // permissions as confirmed once, then require confirmation for future growth.
                     record?.confirmedPermissions = draft.permissions
+                    record?.requiresPermissionReview = false
+                    state[draft.id] = record
+                    stateChanged = true
+                }
+            } else if record?.requiresPermissionReview == true {
+                let confirmed = record?.confirmedPermissions ?? []
+                let stillGrowing = confirmed.isEmpty
+                    ? draft.permissions.contains("agent.screen.read")
+                    : !Set(draft.permissions).isSubset(of: Set(confirmed))
+                if !stillGrowing {
+                    // A later manifest update removed the extra permission; the hint is stale.
+                    record?.requiresPermissionReview = false
                     state[draft.id] = record
                     stateChanged = true
                 }
@@ -147,6 +167,7 @@ final class TerminalPluginStore: ObservableObject {
                 recordingExport: draft.recordingExport.isEmpty ? nil : draft.recordingExport,
                 enabled: enabled,
                 source: record?.source ?? "local",
+                requiresPermissionReview: record?.requiresPermissionReview ?? false,
                 entry: draft.entry
             )
         }.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
@@ -158,6 +179,7 @@ final class TerminalPluginStore: ObservableObject {
         var enabled: Bool
         var source: String
         var confirmedPermissions: [String]? = nil
+        var requiresPermissionReview: Bool? = nil
     }
 
     private func readState() -> [String: PluginState]? {
