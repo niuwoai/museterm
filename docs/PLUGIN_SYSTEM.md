@@ -1,7 +1,7 @@
 # MuseTerm 插件体系
 
-> 状态：P0 至 P4 的宿主已合入。SDK 当前为 `0.2.0-rc1`，包含 `screenProviders` 与 `agent.screen.read` 的清单校验；Agent 屏幕分类器已接入按需异步调用（内置规则优先、结果低置信度），设置页和 `museterm plugin screen` 提供调试入口。三个示例插件还没有在应用界面里完整走一遍。
-> 基线：应用 `1.274.0-rc4`（`AppVersion.value`，构建号 437）。
+> 状态：P0 至 P4 的宿主已合入。SDK 当前为 `0.2.0-rc1`，包含 `screenProviders` 与 `agent.screen.read` 的清单校验；Agent 屏幕分类器已接入按需异步调用（内置规则优先、结果低置信度），常驻分类进程、设置页调试按钮、`museterm plugin screen`、插件偏好编辑和 CLI 更新提示均已提供。三个示例插件还没有在应用界面里完整走一遍。
+> 基线：应用 `1.274.0-rc6`（`AppVersion.value`，构建号 439）。
 > 语言：插件以 TypeScript 编写、以编译后的 JavaScript 运行。
 > 索引：<https://github.com/niuwoai/museterm-plugins-manifest>，与应用仓库分开。新插件向那个仓库提拉请求。本机检出仍是 `~/Sites/museterm-plugins-manifest/`，应用按这个本地目录安装。
 

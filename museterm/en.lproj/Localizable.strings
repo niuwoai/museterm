@@ -936,6 +936,8 @@
 "settings.tools.install_path" = "CLI install path";
 "settings.tools.state_path" = "Local bridge data";
 "settings.tools.install_cli" = "Install CLI";
+"settings.tools.update_cli" = "Update CLI";
+"settings.tools.update_available" = "A newer CLI is bundled with this app. Update to get the latest commands.";
 "settings.tools.copy_path" = "Copy path";
 "settings.tools.copy_path_success" = "CLI path copied: %@";
 "settings.tools.copy_path_failed" = "Could not copy the CLI path. Please try again.";
@@ -1798,6 +1800,7 @@
 "plugin.disable" = "Disable";
 "plugin.remove" = "Remove";
 "plugin.permissions" = "Permissions";
+"plugin.preferences.title" = "Preferences";
 "plugin.permission.palette" = "Appears in the command palette and returns a message.";
 "plugin.permission.terminal_fill" = "Returns one command to fill. Filling asks first and never presses Return.";
 "plugin.permission.ai_suggest" = "Adds candidates beside the built-in ones. It can see the tab's user, host, directory and shell.";

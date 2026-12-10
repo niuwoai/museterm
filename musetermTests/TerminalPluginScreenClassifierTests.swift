@@ -379,7 +379,94 @@ final class TerminalPluginScreenClassifierTests: XCTestCase {
         XCTAssertTrue(outcome.logSummary.contains("error=timeout"))
     }
 
+    // MARK: - Resident session
+
+    func testResidentScreenSessionReusesProcess() throws {
+        let node = nodeExecutable
+        try XCTSkipIf(node == "/usr/bin/false", "Node 22 is not installed")
+        let fixture = try residentFixture(script: """
+        export async function classifyScreen() { return { activity: "unknown", confidence: "low" } }
+        """)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let pool = TerminalPluginScreenSessionPool(requestTimeout: 2, startupTimeout: 3, idleInterval: 5)
+        defer { pool.shutdown() }
+        let call = TerminalPluginRunner.Call.screen(
+            plugin: fixture.plugin, provider: fixture.provider, kind: .agy,
+            screen: "approval", tab: tabContext()
+        )
+        let first = try pool.run(call, nodeExecutable: URL(fileURLWithPath: node),
+                                 sandboxContext: sandboxContextForTests)
+        let second = try pool.run(call, nodeExecutable: URL(fileURLWithPath: node),
+                                  sandboxContext: sandboxContextForTests)
+        XCTAssertEqual(first, .screen(TerminalAgentScreenDetection(activity: .unknown, reason: .unrecognizedScreen)))
+        XCTAssertEqual(second, first)
+        XCTAssertEqual(pool.sessionCount, 1, "the second call must reuse the resident process")
+    }
+
+    func testResidentScreenSessionTimesOutAndRemovesSession() throws {
+        let node = nodeExecutable
+        try XCTSkipIf(node == "/usr/bin/false", "Node 22 is not installed")
+        let fixture = try residentFixture(script: """
+        export async function classifyScreen() { await new Promise(() => {}) }
+        """)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let pool = TerminalPluginScreenSessionPool(requestTimeout: 0.2, startupTimeout: 3, idleInterval: 5)
+        defer { pool.shutdown() }
+        let call = TerminalPluginRunner.Call.screen(
+            plugin: fixture.plugin, provider: fixture.provider, kind: .agy,
+            screen: "approval", tab: tabContext()
+        )
+        XCTAssertThrowsError(try pool.run(call, nodeExecutable: URL(fileURLWithPath: node),
+                                          sandboxContext: sandboxContextForTests)) { error in
+            XCTAssertEqual(error as? TerminalPluginError, .timedOut)
+        }
+        XCTAssertEqual(pool.sessionCount, 0)
+    }
+
+    func testResidentScreenSessionExitsWhenIdle() throws {
+        let node = nodeExecutable
+        try XCTSkipIf(node == "/usr/bin/false", "Node 22 is not installed")
+        let fixture = try residentFixture(script: """
+        export async function classifyScreen() { return { activity: "unknown", confidence: "low" } }
+        """)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let pool = TerminalPluginScreenSessionPool(requestTimeout: 2, startupTimeout: 3, idleInterval: 0.2)
+        defer { pool.shutdown() }
+        let call = TerminalPluginRunner.Call.screen(
+            plugin: fixture.plugin, provider: fixture.provider, kind: .agy,
+            screen: "approval", tab: tabContext()
+        )
+        _ = try pool.run(call, nodeExecutable: URL(fileURLWithPath: node),
+                         sandboxContext: sandboxContextForTests)
+        XCTAssertEqual(pool.sessionCount, 1)
+        let waited = expectation(description: "idle")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { waited.fulfill() }
+        wait(for: [waited], timeout: 2)
+        pool.pruneStopped()
+        XCTAssertEqual(pool.sessionCount, 0)
+    }
+
     // MARK: - Helpers
+
+    private var sandboxContextForTests: TerminalPluginSandbox.Context {
+        TerminalPluginSandbox.Context(
+            shortcutDirectory: "/tmp/shortcuts",
+            secretDirectory: "/tmp/secrets",
+            toolBridgeDirectory: "/tmp/tools",
+            homeDirectory: "/tmp/home"
+        )
+    }
+
+    private func residentFixture(script: String) throws -> (root: URL, plugin: TerminalPlugin,
+                                                            provider: TerminalPluginScreenProvider) {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("museterm-resident-\(UUID().uuidString)", isDirectory: true)
+        let dist = root.appendingPathComponent("dist", isDirectory: true)
+        try FileManager.default.createDirectory(at: dist, withIntermediateDirectories: true)
+        try Data(script.utf8).write(to: dist.appendingPathComponent("index.js"))
+        let provider = screenProvider()
+        return (root, screenPlugin(providers: [provider], directory: root), provider)
+    }
 
     private func debugContext() -> TerminalPluginScreenDebugContext {
         let provider = screenProvider()

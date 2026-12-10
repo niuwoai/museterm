@@ -103,8 +103,8 @@ nonisolated final class TerminalPluginScreenClassifier: @unchecked Sendable {
              UserDefaults.standard.string(forKey: TerminalPluginSettings.nodePathKey) ?? ""
          },
          runner: @escaping Runner = { call, node, context in
-             try TerminalPluginRunner.run(call, nodeExecutable: node, sandbox: true,
-                                          sandboxContext: context)
+             try TerminalPluginScreenSessionPool.shared.run(call, nodeExecutable: node,
+                                                            sandboxContext: context)
          }) {
         self.minimumInterval = minimumInterval
         self.failureBackoff = failureBackoff

@@ -899,7 +899,8 @@ struct SettingsView: View {
                 Button {
                     installCLI()
                 } label: {
-                    Label(L10n.string("settings.tools.install_cli"), systemImage: "arrow.down.circle")
+                    Label(L10n.string(MuseTermCLIInstaller.isInstalled()
+                        ? "settings.tools.update_cli" : "settings.tools.install_cli"), systemImage: "arrow.down.circle")
                 }
 
                 Button {
@@ -914,6 +915,12 @@ struct SettingsView: View {
                 } label: {
                     Label(L10n.string("settings.tools.copy_path"), systemImage: "doc.on.doc")
                 }
+            }
+
+            if MuseTermCLIInstaller.isUpdateAvailable() {
+                Text(L10n.string("settings.tools.update_available"))
+                    .font(.caption)
+                    .foregroundStyle(.orange)
             }
 
             Divider()
@@ -1181,6 +1188,14 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if !plugin.preferences.isEmpty {
+                Divider().padding(.vertical, 2)
+                Text(L10n.string("plugin.preferences.title"))
+                    .font(.caption.weight(.semibold))
+                ForEach(plugin.preferences, id: \.name) { preference in
+                    TerminalPluginPreferenceEditor(pluginID: plugin.id, preference: preference)
+                }
             }
             if !plugin.screenProviders.isEmpty && plugin.permissions.contains("agent.screen.read") {
                 Button(L10n.string("plugin.screen.debug.action")) {

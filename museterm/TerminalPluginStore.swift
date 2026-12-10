@@ -4,7 +4,12 @@ import Foundation
 /// Installed plugins live under Application Support, one directory each, mode 0700.
 /// A plugin stays disabled until the user confirms its permissions.
 final class TerminalPluginStore: ObservableObject {
-    static let shared = TerminalPluginStore()
+    static let shared: TerminalPluginStore = {
+        if let root = ProcessInfo.processInfo.environment["MUSETERM_PLUGIN_TEST_ROOT"], !root.isEmpty {
+            return TerminalPluginStore(directory: URL(fileURLWithPath: root, isDirectory: true))
+        }
+        return TerminalPluginStore()
+    }()
 
     @Published private(set) var plugins: [TerminalPlugin] = []
     @Published var lastError = ""

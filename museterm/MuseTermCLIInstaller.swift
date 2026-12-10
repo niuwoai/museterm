@@ -17,6 +17,13 @@ enum MuseTermCLIInstaller {
         FileManager.default.isExecutableFile(atPath: installURL.path)
     }
 
+    /// True when the installed script differs from the one this app version ships.
+    static func isUpdateAvailable() -> Bool {
+        guard isInstalled(),
+              let installed = try? String(contentsOf: installURL, encoding: .utf8) else { return false }
+        return installed != script
+    }
+
     static func install() throws {
         try FileManager.default.createDirectory(at: installDirectory, withIntermediateDirectories: true)
         try script.write(to: installURL, atomically: true, encoding: .utf8)

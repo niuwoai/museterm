@@ -407,6 +407,29 @@ final class TerminalPluginManifestTests: XCTestCase {
         XCTAssertEqual(reloaded.plugins.first?.requiresPermissionReview, true)
     }
 
+    func testPreferenceValuesReadHostOwnedDefaults() {
+        let preferences = [
+            TerminalPluginPreference(name: "region", kind: .text, title: "Region", choices: []),
+            TerminalPluginPreference(name: "notify", kind: .boolean, title: "Notify", choices: []),
+            TerminalPluginPreference(name: "mode", kind: .dropdown, title: "Mode",
+                                     choices: [.init(title: "Fast", value: "fast")]),
+        ]
+        let plugin = TerminalPlugin(
+            id: "@example/prefs", directory: URL(fileURLWithPath: "/tmp"), displayName: "Prefs",
+            version: "0.1.0", permissions: ["palette"], commands: [], preferences: preferences,
+            screenProviders: [], suggestExport: nil, recordingExport: nil,
+            enabled: true, source: "local", entry: "dist/index.js"
+        )
+        let key = "plugin.preferences.\(plugin.id)"
+        UserDefaults.standard.set(["region": "us", "notify": true, "mode": "fast"], forKey: key)
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+
+        let values = TerminalPluginRunner.preferenceValues(plugin)
+        XCTAssertEqual(values["region"] as? String, "us")
+        XCTAssertEqual(values["notify"] as? Bool, true)
+        XCTAssertEqual(values["mode"] as? String, "fast")
+    }
+
     private func issues(_ value: [String: Any]) -> [TerminalPluginIssue] {
         switch TerminalPluginManifest.read(package: value, appVersion: "1.263.0-rc1") {
         case .success: return []

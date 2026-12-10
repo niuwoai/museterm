@@ -936,6 +936,8 @@
 "settings.tools.install_path" = "CLI 安装路径";
 "settings.tools.state_path" = "本机桥接数据";
 "settings.tools.install_cli" = "安装 CLI";
+"settings.tools.update_cli" = "更新 CLI";
+"settings.tools.update_available" = "当前 App 自带更新的 CLI，更新后可获得最新命令。";
 "settings.tools.copy_path" = "复制路径";
 "settings.tools.copy_path_success" = "已复制 CLI 路径：%@";
 "settings.tools.copy_path_failed" = "无法复制 CLI 路径，请重试。";
@@ -1798,6 +1800,7 @@
 "plugin.disable" = "停用";
 "plugin.remove" = "移除";
 "plugin.permissions" = "权限";
+"plugin.preferences.title" = "偏好设置";
 "plugin.permission.palette" = "在命令面板出现，执行后只返回一条消息。";
 "plugin.permission.terminal_fill" = "返回一行要填入的命令。填入前需要确认，不会按回车。";
 "plugin.permission.ai_suggest" = "在内置候选之外再给候选。能看到当前标签的用户、主机、目录和 shell。";
