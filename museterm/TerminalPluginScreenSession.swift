@@ -145,10 +145,11 @@ nonisolated final class TerminalPluginScreenSession: @unchecked Sendable {
         ]
         let input = Pipe()
         let output = Pipe()
-        let errors = Pipe()
         process.standardInput = input
         process.standardOutput = output
-        process.standardError = errors
+        // A resident plugin must never block on an unread stderr pipe. Diagnostics are not part of
+        // the protocol, and the host logs its own metadata separately.
+        process.standardError = FileHandle.nullDevice
         let reader = output.fileHandleForReading
         reader.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
