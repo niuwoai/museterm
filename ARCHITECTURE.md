@@ -8,6 +8,10 @@ MuseTerm 是 macOS SwiftUI/AppKit 应用。SwiftTerm 负责终端渲染；独立
 
 GitHub Actions 的 Release Checks 仅执行 Ruby 元数据／标签检查与回归测试，以 `contents: read` 运行并上传 JSON／Markdown 报告。PR 校验 head 树；历史标签手动检查由默认分支校验器读取独立标签检出，校验版本全等、干净树和默认分支祖先关系。签名、公证、安装包上传、appcast 和 GitHub Release 继续由 new83d 唯一发布引擎处理，CI 不持有发布凭据或写入 Release。操作说明见 [发布说明](docs/RELEASING.md)。
 
+## 分支策略
+
+MuseTerm 只维护 `main`：功能、修复、文档与发布准备均通过 feature 分支 + PR 合入 `main`；`develop` 停止接收提交，仅在需要时快进到 `main`。详见 [分支策略](docs/BRANCH_POLICY.md)。
+
 ## 文件传输
 
 主 App 在当前终端连接上桥接本机和远端的 rz/sz。上传使用 `sz -b -e -vv -w 32768 --`，转义控制字节并限制未被接收端确认的字节窗口。单个后台 stdout 读取器按最多 16 KiB 分块读取；每块等待 `sendBackend` 回调确认后才继续读取，让本机管道产生背压。拒绝或确认超时立即停止本机发送器，不静默跳过分块。该分块上限也给 JSON Base64 编码最坏膨胀保留空间。每次手动传输生成独立 READY/MISSING/MOSH/DONE 标记；独立 `sh -c` 子进程以分段 printf 输出它们并在 EXIT 时输出 DONE，避免当前 shell 语法差异。失败恢复等待取消发送确认后再计时，DONE 后立即释放同批 shell 输出；恢复未获确认时保留原始错误并追加提示。旧传输令牌不能继续写入新传输。原生表示层与控制器分文件存放，以保持单文件不超过 3000 行。
