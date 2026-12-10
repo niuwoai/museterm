@@ -34,6 +34,9 @@ struct SettingsView: View {
     @State private var skinFilter: SkinAppearanceFilter = .all
     @State private var skinEditorScrollRequest = 0
     @State private var cliInstallMessage = ""
+    @State private var archiveOpenMessage = ""
+    @State private var cliStatus: MuseTermCLIInstaller.Status = .missing
+    @State private var cliConfirmation: CLIConfirmation?
     @State private var toolBridgeAccessMessage = ""
     @ObservedObject private var pluginStore = TerminalPluginStore.shared
     @StateObject private var mcpHTTP = MCPHTTPManager.shared
@@ -897,30 +900,38 @@ struct SettingsView: View {
 
             HStack(spacing: 10) {
                 Button {
-                    installCLI()
+                    requestCLIInstall()
                 } label: {
-                    Label(L10n.string(MuseTermCLIInstaller.isInstalled()
-                        ? "settings.tools.update_cli" : "settings.tools.install_cli"), systemImage: "arrow.down.circle")
+                    Label(L10n.string(cliInstallActionKey), systemImage: cliInstallActionSymbol)
                 }
+                .disabled(cliStatusIsDirectory)
 
                 Button {
-                    NSPasteboard.general.clearContents()
-                    let didCopy = NSPasteboard.general.setString(
-                        MuseTermCLIInstaller.installPath,
-                        forType: .string
-                    )
-                    cliInstallMessage = didCopy
-                        ? L10n.format("settings.tools.copy_path_success", MuseTermCLIInstaller.installPath)
-                        : L10n.string("settings.tools.copy_path_failed")
+                    copyCLIPath()
                 } label: {
                     Label(L10n.string("settings.tools.copy_path"), systemImage: "doc.on.doc")
                 }
+
+                Button {
+                    copyCLIPATHCommand()
+                } label: {
+                    Label(L10n.string("settings.tools.copy_path_command"), systemImage: "terminal")
+                }
+                .help(L10n.string("settings.tools.copy_path_command_help"))
             }
 
-            if MuseTermCLIInstaller.isUpdateAvailable() {
-                Text(L10n.string("settings.tools.update_available"))
+            if let hint = cliStatusHint {
+                Text(hint)
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(cliStatusIsWarning ? .orange : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if cliStatusShowsUpdateNote {
+                Text(L10n.string("settings.tools.update_running_note"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Divider()
@@ -952,7 +963,10 @@ struct SettingsView: View {
             Text(L10n.string("settings.tools.mcp"))
                 .font(.subheadline.weight(.semibold))
                 .padding(.top, 4)
-            SettingsCodeBlock(text: L10n.string("settings.tools.mcp_config"))
+            SettingsCodeBlock(text: L10n.format(
+                "settings.tools.mcp_config",
+                MuseTermCLIInstaller.installPath
+            ))
 
             Text(L10n.string("ai_control.archive_description"))
                 .font(.caption)
@@ -961,12 +975,19 @@ struct SettingsView: View {
                 do {
                     try FileManager.default.createDirectory(at: TerminalAIArchive.directory,
                         withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                    archiveOpenMessage = ""
                     NSWorkspace.shared.open(TerminalAIArchive.directory)
                 } catch {
-                    cliInstallMessage = error.localizedDescription
+                    archiveOpenMessage = error.localizedDescription
                 }
             } label: {
                 Label(L10n.string("ai_control.open_archives"), systemImage: "folder")
+            }
+            if !archiveOpenMessage.isEmpty {
+                Text(archiveOpenMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Divider()
@@ -983,26 +1004,258 @@ struct SettingsView: View {
                 .padding(.top, 4)
             SettingsCodeBlock(text: L10n.string("settings.tools.applescript_examples"))
         }
+        .onAppear { refreshCLIStatus() }
+        .alert(
+            cliConfirmation?.title ?? "",
+            isPresented: Binding(
+                get: { cliConfirmation != nil },
+                set: { if !$0 { cliConfirmation = nil } }
+            )
+        ) {
+            Button(L10n.string("action.cancel"), role: .cancel) {
+                cliConfirmation = nil
+            }
+            Button(L10n.string(cliConfirmation?.actionKey ?? "settings.tools.reinstall_cli"), role: .destructive) {
+                cliConfirmation = nil
+                performCLIInstall()
+            }
+        } message: {
+            Text(cliConfirmation?.message ?? "")
+        }
     }
 
-    @ViewBuilder
+    private enum CLIConfirmation: Equatable {
+        case overwriteForeign
+        case downgrade(installed: String)
+
+        var title: String {
+            switch self {
+            case .overwriteForeign:
+                return L10n.string("settings.tools.overwrite_alert_title")
+            case .downgrade:
+                return L10n.string("settings.tools.downgrade_alert_title")
+            }
+        }
+
+        var message: String {
+            switch self {
+            case .overwriteForeign:
+                return L10n.format("settings.tools.overwrite_alert_message", MuseTermCLIInstaller.installPath)
+            case .downgrade(let installed):
+                return L10n.format("settings.tools.downgrade_alert_message", installed, AppVersion.value)
+            }
+        }
+
+        var actionKey: String {
+            switch self {
+            case .overwriteForeign:
+                return "settings.tools.overwrite_cli"
+            case .downgrade:
+                return "settings.tools.downgrade_action"
+            }
+        }
+    }
+
     private var statusBadge: some View {
-        let installed = MuseTermCLIInstaller.isInstalled()
-        Label(
-            installed ? L10n.string("settings.tools.installed") : L10n.string("settings.tools.not_installed"),
-            systemImage: installed ? "checkmark.circle.fill" : "exclamationmark.circle"
-        )
-        .font(.caption.weight(.medium))
-        .foregroundStyle(installed ? preferences.skin.accent : .secondary)
+        let text: String
+        let symbol: String
+        let color: Color
+        switch cliStatus {
+        case .missing:
+            text = L10n.string("settings.tools.not_installed")
+            symbol = "exclamationmark.circle"
+            color = .secondary
+        case .foreign:
+            text = L10n.string("settings.tools.installed_foreign")
+            symbol = "exclamationmark.triangle.fill"
+            color = .orange
+        case .directory:
+            text = L10n.string("settings.tools.installed_directory")
+            symbol = "xmark.circle.fill"
+            color = .orange
+        case .current(let version):
+            text = version.map { L10n.format("settings.tools.installed_version", $0) }
+                ?? L10n.string("settings.tools.installed")
+            symbol = "checkmark.circle.fill"
+            color = preferences.skin.accent
+        case .updateAvailable:
+            text = L10n.string("settings.tools.update_available_badge")
+            symbol = "arrow.down.circle.fill"
+            color = .orange
+        case .newerInstalled(let version):
+            text = version.map { L10n.format("settings.tools.installed_newer", $0) }
+                ?? L10n.string("settings.tools.installed")
+            symbol = "arrow.up.circle.fill"
+            color = .orange
+        }
+        return Label(text, systemImage: symbol)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(color)
     }
 
-    private func installCLI() {
+    private var cliInstallActionKey: String {
+        switch cliStatus {
+        case .missing: return "settings.tools.install_cli"
+        case .foreign: return "settings.tools.overwrite_cli"
+        case .current: return "settings.tools.reinstall_cli"
+        case .updateAvailable: return "settings.tools.update_cli"
+        case .newerInstalled: return "settings.tools.reinstall_cli"
+        case .directory: return "settings.tools.install_cli"
+        }
+    }
+
+    private var cliInstallActionSymbol: String {
+        switch cliStatus {
+        case .missing: return "arrow.down.circle"
+        case .foreign: return "exclamationmark.triangle"
+        case .current: return "arrow.triangle.2.circlepath"
+        case .updateAvailable: return "arrow.down.circle.fill"
+        case .newerInstalled: return "arrow.triangle.2.circlepath"
+        case .directory: return "xmark.circle"
+        }
+    }
+
+    private var cliStatusHint: String? {
+        switch cliStatus {
+        case .updateAvailable(let installed):
+            if installed == AppVersion.value {
+                return L10n.format("settings.tools.reinstall_needed_hint", AppVersion.value)
+            }
+            guard let installed else { return L10n.string("settings.tools.update_available") }
+            return L10n.format("settings.tools.update_available_versions", installed, AppVersion.value)
+        case .newerInstalled(let installed):
+            return L10n.format(
+                "settings.tools.newer_installed_hint",
+                installed ?? AppVersion.value,
+                AppVersion.value
+            )
+        case .foreign:
+            return L10n.format("settings.tools.foreign_file_hint", MuseTermCLIInstaller.installPath)
+        case .directory:
+            return L10n.format("settings.tools.directory_hint", MuseTermCLIInstaller.installPath)
+        case .missing, .current:
+            return nil
+        }
+    }
+
+    private var cliStatusIsDirectory: Bool {
+        if case .directory = cliStatus { return true }
+        return false
+    }
+
+    private var cliStatusShowsUpdateNote: Bool {
+        if case .updateAvailable = cliStatus { return true }
+        return false
+    }
+
+    private var cliStatusIsWarning: Bool {
+        switch cliStatus {
+        case .foreign, .updateAvailable, .newerInstalled, .directory: return true
+        case .missing, .current: return false
+        }
+    }
+
+    private var cliPATHCommand: String {
+        UserLoginShell.name == "fish"
+            ? "fish_add_path ~/.local/bin"
+            : "export PATH=\"$HOME/.local/bin:$PATH\""
+    }
+
+    private func refreshCLIStatus() {
+        cliStatus = MuseTermCLIInstaller.status()
+    }
+
+    private func requestCLIInstall() {
+        // Re-read the path so a change made while Settings stayed open cannot bypass the
+        // overwrite/downgrade confirmation.
+        let current = MuseTermCLIInstaller.status()
+        cliStatus = current
+        switch current {
+        case .foreign:
+            cliConfirmation = .overwriteForeign
+        case .newerInstalled(let version):
+            cliConfirmation = .downgrade(installed: version ?? AppVersion.value)
+        case .directory:
+            break
+        default:
+            performCLIInstall()
+        }
+    }
+
+    private func performCLIInstall() {
+        let previous = cliStatus
         do {
             try MuseTermCLIInstaller.install()
-            cliInstallMessage = L10n.format("settings.tools.install_success", MuseTermCLIInstaller.installPath)
+            refreshCLIStatus()
+            switch previous {
+            case .updateAvailable, .newerInstalled:
+                cliInstallMessage = L10n.format(
+                    "settings.tools.update_success",
+                    MuseTermCLIInstaller.installPath,
+                    AppVersion.value
+                )
+            default:
+                cliInstallMessage = L10n.format("settings.tools.install_success", MuseTermCLIInstaller.installPath)
+            }
         } catch {
-            cliInstallMessage = L10n.format("settings.tools.install_failed", error.localizedDescription)
+            cliInstallMessage = L10n.format("settings.tools.install_failed", cliInstallErrorText(error))
         }
+        announce(cliInstallMessage)
+    }
+
+    private func announce(_ message: String) {
+        guard !message.isEmpty else { return }
+        NSAccessibility.post(
+            element: NSApp as Any,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: message,
+                .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+            ]
+        )
+    }
+
+    private func cliInstallErrorText(_ error: Error) -> String {
+        let path = MuseTermCLIInstaller.installPath
+        if let installError = error as? MuseTermCLIInstaller.CLIInstallError {
+            switch installError {
+            case .notAFile(let path):
+                return L10n.format("settings.tools.install_not_a_file", path)
+            case .writeFailed(_, let code):
+                return L10n.format("settings.tools.install_write_failed", String(cString: strerror(code)))
+            case .verificationFailed(let path):
+                return L10n.format("settings.tools.install_verification_failed", path)
+            }
+        }
+        if let cocoa = error as? CocoaError {
+            switch cocoa.code {
+            case .fileWriteNoPermission:
+                return L10n.format("settings.tools.install_permission_denied", path)
+            case .fileWriteVolumeReadOnly:
+                return L10n.format("settings.tools.install_read_only", path)
+            case .fileWriteOutOfSpace:
+                return L10n.format("settings.tools.install_out_of_space", path)
+            default:
+                break
+            }
+        }
+        return error.localizedDescription
+    }
+
+    private func copyCLIPath() {
+        NSPasteboard.general.clearContents()
+        let didCopy = NSPasteboard.general.setString(MuseTermCLIInstaller.installPath, forType: .string)
+        cliInstallMessage = didCopy
+            ? L10n.format("settings.tools.copy_path_success", MuseTermCLIInstaller.installPath)
+            : L10n.string("settings.tools.copy_path_failed")
+    }
+
+    private func copyCLIPATHCommand() {
+        NSPasteboard.general.clearContents()
+        let didCopy = NSPasteboard.general.setString(cliPATHCommand, forType: .string)
+        cliInstallMessage = didCopy
+            ? L10n.string("settings.tools.copy_path_command_success")
+            : L10n.string("settings.tools.copy_path_command_failed")
     }
 
     private func pairBuiltInToolClient() {
