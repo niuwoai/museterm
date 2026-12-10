@@ -17,7 +17,7 @@ enum SessionTunnelPhase: String, Equatable {
     }
 }
 
-struct SessionTunnelConfiguration: Equatable {
+struct SessionTunnelConfiguration: Equatable, Hashable {
     static let minimumPort = 1
     static let maximumPort = 65_535
 
@@ -109,7 +109,7 @@ enum SessionTunnelStartError: LocalizedError, Equatable {
     }
 }
 
-struct SessionTunnelClientSnapshot: Identifiable, Equatable {
+struct SessionTunnelClientSnapshot: Identifiable, Equatable, Hashable {
     let id: UInt32
     let endpoint: String
     let connectedAt: Date
@@ -117,7 +117,7 @@ struct SessionTunnelClientSnapshot: Identifiable, Equatable {
     var downloadedBytes: Int64
 }
 
-struct SessionTunnelStatus: Equatable {
+struct SessionTunnelStatus: Equatable, Hashable {
     var phase: SessionTunnelPhase
     var configuration: SessionTunnelConfiguration
     var startedAt: Date?

@@ -1,6 +1,6 @@
 # MuseTerm 架构
 
-> 当前版本：v1.274.0-rc2
+> 当前版本：v1.274.0-rc3
 
 MuseTerm 是 macOS SwiftUI/AppKit 应用。SwiftTerm 负责终端渲染；独立 Runtime 可以持有 PTY、会话和回放，让关闭界面不必终止终端进程。Runtime 的升级与兼容边界见 [运行时升级](docs/UPGRADING_QTERM_RUNTIME.md) 和 [事件与等待契约](docs/RUNTIME_EVENTS_WAIT.md)。产品功能及 CLI 分发见 [产品概览](PRODUCT_OVERVIEW.md)。
 
@@ -15,6 +15,8 @@ GitHub Actions 的 Release Checks 仅执行 Ruby 元数据／标签检查与回�
 传输统计来自独立 stderr 流，显式启用本机 sz/rz 的 `-vv`。解析器按 CR/LF 完整记录顺序消费并保留 UTF-8 尾部、当前文件总量和平均 BPS，上传另以所选文件元数据补全总量；主界面更新最多 10 Hz，进程退出前须排空统计与协议两个流。界面先收集远端路径，再选择本地文件夹；下载结果以不覆盖已有文件的移动落盘，名称冲突时递增序号，并展示实际保存文件名。
 
 ## MCP 身份、传输与终端执行上下文
+
+`refresh_state` 读取标签、终端尺寸、隧道状态与 Agent 签名；只有最近一次成功落盘的签名和快照序号仍匹配、且 `state.json` 仍是权限 `0600` 的普通文件时，才等待串行写入队列排空并仅更新时间戳，避免反复生成、脱敏和写出完整快照。其余情况，包括签名变化、写盘失败或文件缺失／被替换，都会重新生成并原子写出脱敏快照，客户端收到响应后读取状态文件。目录 watcher 不对已经同步发布的刷新或移动标签创建再强制写第二次；其他请求的已有强制刷新行为不变。
 
 CLI/MCP 的工具桥按 principal 鉴权：旧 Keychain 配对保留既有行为；独立 token 记录有效期、传输范围、工具权限、录制 UUID 策略与目标上下文策略，文件仅保存 bearer 摘要。stdio 可通过环境 bearer 使用 token，HTTP 入口为 `MCPHTTPManager` 管理的 loopback Streamable HTTP（`2025-11-25`，JSON 或有限 SSE，逐请求鉴权与会话隔离），默认关闭。
 
