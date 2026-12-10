@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.274.0-rc8] - 2026-12-11
+
+### Added
+- **独立网页示例：软糖森林 1.2.0-rc1**：完整 Web Audio 合成音效、共享静音/音量键与 `arcade:audio:state` 上报，详见下方独立网页示例条目。
+
+### Fixed
+- **CLI/MCP 稳定错误码**：读取失败时返回 `tool_state_missing` / `tool_state_stale` / `tool_state_unreadable` / `tool_tab_not_found` / `tool_app_not_responding`，并把 `errorCode` 与 `availableTabIDs` 放进 JSON-RPC `error.data`，代理程序不再需要解析本地化文案。
+- **runtime 仅接管终端权威时保留本地 Agent 审批**：runtime 只接管终端、尚未接管 Agent 时，不再清除屏幕识别到的 Agent 等待审批；runtime 明确接管 Agent 后才清空。
+- **Agent 启动命令回退识别**：前台进程名无法识别时，用当前 shell 命令块识别 `agy` / `codex` / `claude` 等启动命令，避免漏报。
+
+### Changed
+- 修复预发布版本更新为 **1.274.0-rc8**（Build **441**）。
+
+## 独立网页示例：软糖森林 [1.2.0-rc1] - 2026-12-05
+
+### Added
+- 全套 Web Audio 合成音效：选关/开始、挥剑、命中、击败、冲刺、受伤、星星、升级、波次、首领预警、暂停/继续与胜负；音效总线加入主增益与压限器。
+- 静音与音量写入共享键 `arcade.sound` / `arcade.volume`，并暴露 `window.__arcadeAudio` 与 `postMessage` 控制，供 App 壳统一管理。
+- 首次手势解锁、页面隐藏挂起、`pagehide` 淡出；音效异常静默降级。
+- 游戏内开关改动通过 `arcade:audio:state` 上报壳；消息来源校验，音频不可用时状态报 `context:'unavailable'`。
+
+## 独立网页示例：软糖森林 [1.1.0-rc1] - 2026-11-25
+
+### Added
+- 三关使用各自独立的背景构图：糖果草甸的花圃与软糖树、蘑菇小径的巨型蘑菇与林间石径、星光营地的月夜与暖灯帐篷。
+- 地面、边缘装饰和环境光配合关卡切换，暂停、升级及原关重玩保留对应场景；所有图形仍内嵌于离线网页中。本版本仅属于网页示例。
+
 ## [1.274.0-rc7] - 2026-12-11
 
 ### Added
