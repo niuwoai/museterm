@@ -31,6 +31,17 @@ struct TerminalPluginCommand: Equatable, Sendable {
     let exportName: String
 }
 
+/// A screen classifier declared by the manifest. The host never calls it until the
+/// `agent.screen.read` permission is granted and the runtime classifier is enabled.
+struct TerminalPluginScreenProvider: Equatable, Sendable {
+    let id: String
+    let kinds: [TerminalAgentKind]
+    let executables: [String]
+    let exportName: String
+    let ruleVersion: Int
+    let priority: Int
+}
+
 /// One installed plugin, read from its package.json. `enabled` is the user's switch and defaults to off.
 struct TerminalPlugin: Identifiable, Equatable, Sendable {
     let id: String
@@ -40,6 +51,7 @@ struct TerminalPlugin: Identifiable, Equatable, Sendable {
     let permissions: [String]
     let commands: [TerminalPluginCommand]
     let preferences: [TerminalPluginPreference]
+    let screenProviders: [TerminalPluginScreenProvider]
     let suggestExport: String?
     let recordingExport: String?
     var enabled: Bool

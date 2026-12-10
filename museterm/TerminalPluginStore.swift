@@ -76,6 +76,10 @@ final class TerminalPluginStore: ObservableObject {
     func setEnabled(_ enabled: Bool, id: String) {
         guard var state = readState(), state[id] != nil else { return }
         state[id]?.enabled = enabled
+        if enabled, let plugin = plugins.first(where: { $0.id == id }) {
+            // Enabling means the user just confirmed the permissions shown in the alert.
+            state[id]?.confirmedPermissions = plugin.permissions
+        }
         try? write(state)
         reload()
     }
@@ -95,16 +99,41 @@ final class TerminalPluginStore: ObservableObject {
     }
 
     private func load() -> [TerminalPlugin] {
-        let state = readState() ?? [:]
+        var state = readState() ?? [:]
         guard let entries = try? fileManager.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         ) else { return [] }
-        return entries.compactMap { entry in
+        var stateChanged = false
+        let plugins = entries.compactMap { entry -> TerminalPlugin? in
             guard let data = try? Data(contentsOf: entry.appendingPathComponent("package.json")),
                   case .success(let draft) = TerminalPluginManifest.read(packageData: data) else { return nil }
-            let record = state[draft.id]
+            var record = state[draft.id]
+            var enabled = record?.enabled ?? false
+            if enabled {
+                if let confirmed = record?.confirmedPermissions {
+                    // A plugin that gains a permission must be confirmed again before it runs.
+                    if !Set(draft.permissions).isSubset(of: Set(confirmed)) {
+                        enabled = false
+                        record?.enabled = false
+                        state[draft.id] = record
+                        stateChanged = true
+                    }
+                } else if draft.permissions.contains("agent.screen.read") {
+                    // The screen permission is new: an already-enabled plugin must opt in explicitly.
+                    enabled = false
+                    record?.enabled = false
+                    state[draft.id] = record
+                    stateChanged = true
+                } else {
+                    // Older state files did not record what the user confirmed. Treat the current
+                    // permissions as confirmed once, then require confirmation for future growth.
+                    record?.confirmedPermissions = draft.permissions
+                    state[draft.id] = record
+                    stateChanged = true
+                }
+            }
             return TerminalPlugin(
                 id: draft.id,
                 directory: entry,
@@ -113,18 +142,22 @@ final class TerminalPluginStore: ObservableObject {
                 permissions: draft.permissions,
                 commands: draft.commands,
                 preferences: draft.preferences,
+                screenProviders: draft.screenProviders,
                 suggestExport: draft.suggestExport.isEmpty ? nil : draft.suggestExport,
                 recordingExport: draft.recordingExport.isEmpty ? nil : draft.recordingExport,
-                enabled: record?.enabled ?? false,
+                enabled: enabled,
                 source: record?.source ?? "local",
                 entry: draft.entry
             )
         }.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+        if stateChanged { try? write(state) }
+        return plugins
     }
 
     private struct PluginState: Codable {
         var enabled: Bool
         var source: String
+        var confirmedPermissions: [String]? = nil
     }
 
     private func readState() -> [String: PluginState]? {

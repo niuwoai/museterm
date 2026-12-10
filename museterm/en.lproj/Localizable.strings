@@ -1800,6 +1800,7 @@
 "plugin.permission.terminal_fill" = "Returns one command to fill. Filling asks first and never presses Return.";
 "plugin.permission.ai_suggest" = "Adds candidates beside the built-in ones. It can see the tab's user, host, directory and shell.";
 "plugin.permission.recording_observe" = "After a recording is saved, receives its title, event count and flags, never the keystrokes.";
+"plugin.permission.agent_screen_read" = "Reads the live tail of tabs where a declared agent is in the foreground: at most 16 non-empty lines and 8192 characters, never scrollback history. It can contain anything shown on screen, including secrets echoed while typing. MuseTerm does not send it anywhere, but the plugin's own code and logs may retain it. The current version records this permission but does not call screen classifiers yet.";
 "plugin.permission.unknown" = "Unrecognized permission.";
 "plugin.confirm.title" = "Fill this command?";
 "plugin.confirm.message" = "%@ wants to fill:\n%@\n\nThis writes the line only. It does not press Return.";
