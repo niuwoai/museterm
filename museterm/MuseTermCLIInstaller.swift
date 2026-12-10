@@ -1,9 +1,19 @@
 import Foundation
 
 enum MuseTermCLIInstaller {
-    static let installDirectory = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".local/bin", isDirectory: true)
-    static let installURL = installDirectory.appendingPathComponent("museterm")
+    /// Test-only override; mirrors MUSETERM_PLUGIN_TEST_ROOT so UI tests never touch the real CLI.
+    static var installDirectory: URL {
+        #if DEBUG
+        if let root = ProcessInfo.processInfo.environment["MUSETERM_CLI_TEST_ROOT"], !root.isEmpty {
+            return URL(fileURLWithPath: root, isDirectory: true)
+        }
+        #endif
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin", isDirectory: true)
+    }
+
+    static var installURL: URL {
+        installDirectory.appendingPathComponent("museterm")
+    }
 
     static var installPath: String {
         installURL.path
@@ -13,21 +23,246 @@ enum MuseTermCLIInstaller {
         TerminalToolPaths.rootDirectory.path
     }
 
-    static func isInstalled() -> Bool {
-        FileManager.default.isExecutableFile(atPath: installURL.path)
+    enum InstalledFileState: Equatable {
+        case missing
+        case museTerm(version: String?)
+        case foreign
+        case directory
     }
 
-    /// True when the installed script differs from the one this app version ships.
+    /// What Settings should offer for the CLI at the install path.
+    enum Status: Equatable {
+        case missing
+        case foreign
+        case directory
+        case current(version: String?)
+        case updateAvailable(version: String?)
+        case newerInstalled(version: String?)
+    }
+
+    /// Header written by every MuseTerm CLI build. Used to tell our script apart from a
+    /// different program the user or a package manager placed at the same path.
+    static let scriptMarker = "# MuseTerm CLI and MCP bridge."
+
+    static func status(at url: URL = installURL) -> Status {
+        switch installedFileState(at: url) {
+        case .missing:
+            return .missing
+        case .foreign:
+            return .foreign
+        case .directory:
+            return .directory
+        case .museTerm(let version):
+            let manager = FileManager.default
+            let executable = manager.isExecutableFile(atPath: url.path)
+            guard let installed = try? String(contentsOf: url, encoding: .utf8) else {
+                return .updateAvailable(version: version)
+            }
+            if installed == script && executable {
+                return .current(version: version)
+            }
+            if let version, compareVersions(version, AppVersion.value) == .orderedDescending {
+                return .newerInstalled(version: version)
+            }
+            return .updateAvailable(version: version)
+        }
+    }
+
+    static func installedFileState(at url: URL = installURL) -> InstalledFileState {
+        let manager = FileManager.default
+        // Check the path entry itself first: fileExists follows links, so a dangling link
+        // would otherwise look missing and be replaced without the overwrite confirmation.
+        // A directory or a symlink is never replaced silently either: updating would fail or
+        // sever a link the user created on purpose.
+        guard !isSymbolicLink(url) else { return .foreign }
+        var isDirectory: ObjCBool = false
+        guard manager.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return .missing }
+        guard !isDirectory.boolValue else { return .directory }
+        guard let data = try? Data(contentsOf: url),
+              let text = String(data: data, encoding: .utf8),
+              text.contains(scriptMarker) else { return .foreign }
+        return .museTerm(version: embeddedVersion(in: text))
+    }
+
+    private static func isSymbolicLink(_ url: URL) -> Bool {
+        var info = stat()
+        return url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return false }
+            return lstat(path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFLNK
+        }
+    }
+
+    static func embeddedVersion(in text: String) -> String? {
+        let prefix = "VERSION = \""
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            guard line.hasPrefix(prefix), line.hasSuffix("\"") else { continue }
+            let value = line.dropFirst(prefix.count).dropLast()
+            return value.isEmpty ? nil : String(value)
+        }
+        return nil
+    }
+
+    /// Compares the version scheme this app ships (`1.274.0-rc7`). Returns nil when either
+    /// side is not a version this scheme can understand.
+    static func compareVersions(_ lhs: String, _ rhs: String) -> ComparisonResult? {
+        guard let left = parseVersion(lhs), let right = parseVersion(rhs) else { return nil }
+        for (a, b) in zip(left.numbers, right.numbers) where a != b {
+            return a < b ? .orderedAscending : .orderedDescending
+        }
+        switch (left.prerelease, right.prerelease) {
+        case (nil, nil):
+            return .orderedSame
+        case (nil, _):
+            return .orderedDescending
+        case (_, nil):
+            return .orderedAscending
+        case (let a?, let b?):
+            return comparePrerelease(a, b)
+        }
+    }
+
+    private struct ParsedVersion {
+        let numbers: [Int]
+        let prerelease: String?
+    }
+
+    private static func parseVersion(_ value: String) -> ParsedVersion? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let parts = trimmed.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        let core = parts[0].split(separator: ".")
+        guard (1...3).contains(core.count) else { return nil }
+        var numbers: [Int] = []
+        for part in core {
+            guard let number = Int(part), number >= 0 else { return nil }
+            numbers.append(number)
+        }
+        while numbers.count < 3 { numbers.append(0) }
+        return ParsedVersion(numbers: numbers, prerelease: parts.count > 1 ? String(parts[1]) : nil)
+    }
+
+    private static func comparePrerelease(_ lhs: String, _ rhs: String) -> ComparisonResult {
+        let left = lhs.split(separator: ".").map(String.init)
+        let right = rhs.split(separator: ".").map(String.init)
+        for (a, b) in zip(left, right) {
+            let result = comparePrereleaseSegment(a, b)
+            if result != .orderedSame { return result }
+        }
+        if left.count == right.count { return .orderedSame }
+        return left.count < right.count ? .orderedAscending : .orderedDescending
+    }
+
+    private static func comparePrereleaseSegment(_ lhs: String, _ rhs: String) -> ComparisonResult {
+        let (leftPrefix, leftNumber) = splitTrailingNumber(lhs)
+        let (rightPrefix, rightNumber) = splitTrailingNumber(rhs)
+        if leftPrefix != rightPrefix {
+            return leftPrefix < rightPrefix ? .orderedAscending : .orderedDescending
+        }
+        switch (leftNumber, rightNumber) {
+        case (let a?, let b?):
+            return a == b ? .orderedSame : (a < b ? .orderedAscending : .orderedDescending)
+        case (nil, nil):
+            return .orderedSame
+        case (nil, _):
+            return .orderedAscending
+        case (_, nil):
+            return .orderedDescending
+        }
+    }
+
+    private static func splitTrailingNumber(_ value: String) -> (String, Int?) {
+        let digits = String(value.reversed().prefix { $0.isNumber }.reversed())
+        let prefix = String(value.dropLast(digits.count))
+        return (prefix, digits.isEmpty ? nil : Int(digits))
+    }
+
+    static func installedVersion(at url: URL = installURL) -> String? {
+        guard case .museTerm(let version) = installedFileState(at: url) else { return nil }
+        return version
+    }
+
+    static func isInstalled() -> Bool {
+        isInstalled(at: installURL)
+    }
+
+    static func isInstalled(at url: URL) -> Bool {
+        installedFileState(at: url) != .missing
+    }
+
+    /// True when the installed script differs from the one this app version ships,
+    /// is not executable, or cannot be read.
     static func isUpdateAvailable() -> Bool {
-        guard isInstalled(),
-              let installed = try? String(contentsOf: installURL, encoding: .utf8) else { return false }
-        return installed != script
+        isUpdateAvailable(at: installURL)
+    }
+
+    static func isUpdateAvailable(at url: URL) -> Bool {
+        if case .updateAvailable = status(at: url) { return true }
+        return false
     }
 
     static func install() throws {
-        try FileManager.default.createDirectory(at: installDirectory, withIntermediateDirectories: true)
-        try script.write(to: installURL, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: installURL.path)
+        try install(at: installURL)
+    }
+
+    static func install(at url: URL) throws {
+        let manager = FileManager.default
+        let directory = url.deletingLastPathComponent()
+        var directoryIsDirectory: ObjCBool = false
+        let directoryExists = manager.fileExists(atPath: directory.path, isDirectory: &directoryIsDirectory)
+        if directoryExists && !directoryIsDirectory.boolValue {
+            throw CLIInstallError.notAFile(directory.path)
+        }
+        // Create a missing directory with explicit permissions instead of inheriting a
+        // permissive umask; an existing directory is left exactly as the user configured it.
+        try manager.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true,
+            attributes: directoryExists ? nil : [.posixPermissions: 0o755]
+        )
+        var isDirectory: ObjCBool = false
+        if manager.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            throw CLIInstallError.notAFile(url.path)
+        }
+        // Stage an executable next to the destination, then rename it over the old script.
+        // The old file stays intact if writing, chmod or rename fails.
+        let staged = directory.appendingPathComponent(".museterm-\(UUID().uuidString).tmp")
+        defer { try? manager.removeItem(at: staged) }
+        try Data(script.utf8).write(to: staged, options: .withoutOverwriting)
+        try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: staged.path)
+        var renameError: Int32 = 0
+        let renamed = staged.withUnsafeFileSystemRepresentation { from in
+            url.withUnsafeFileSystemRepresentation { to in
+                guard let from, let to else { return false }
+                guard rename(from, to) == 0 else {
+                    renameError = errno
+                    return false
+                }
+                return true
+            }
+        }
+        guard renamed else {
+            throw CLIInstallError.writeFailed(url.path, renameError)
+        }
+        guard manager.isExecutableFile(atPath: url.path) else {
+            throw CLIInstallError.verificationFailed(url.path)
+        }
+    }
+
+    enum CLIInstallError: LocalizedError {
+        case notAFile(String)
+        case writeFailed(String, Int32)
+        case verificationFailed(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .notAFile(let path):
+                return "Cannot install the MuseTerm CLI: \(path) is a directory."
+            case .writeFailed(let path, let code):
+                return "Cannot install the MuseTerm CLI at \(path): \(String(cString: strerror(code)))."
+            case .verificationFailed(let path):
+                return "Cannot install the MuseTerm CLI: \(path) is not executable after writing."
+            }
+        }
     }
 
     static func prepareMobileControl(at root: URL) throws -> (stateDirectory: URL, helper: URL) {
@@ -77,6 +312,8 @@ ARGV.map! { |arg| arg.dup.force_encoding(Encoding::UTF_8) }
 ROOT = File.expand_path("~/Library/Application Support/MuseTerm/Tools")
 LEGACY_ROOT = File.expand_path("~/Library/Application Support/QTerm/Tools")
 ROOT.replace(LEGACY_ROOT) if !File.exist?(ROOT) && File.exist?(LEGACY_ROOT)
+# Bumped by the app build; `museterm --version` and Settings use this to detect stale installs.
+VERSION = "\#(AppVersion.value)"
 STATE = File.join(ROOT, "state.json")
 REQUESTS = File.join(ROOT, "requests")
 RESPONSES = File.join(ROOT, "responses")
@@ -1445,6 +1682,7 @@ def command_help
     MuseTerm CLI
 
     Commands:
+      museterm --version
       museterm tabs
       museterm screen [--tab selected|INDEX|ID] [--chars N] [--json]
       museterm plugin screen --plugin PACKAGE [--tab selected|INDEX|ID] [--timeout SECONDS]
@@ -1473,7 +1711,7 @@ def command_help
       museterm agent events [--after CURSOR_JSON] [--limit N]
 
     MCP config example:
-      {"mcpServers":{"museterm":{"command":"museterm","args":["mcp"]}}}
+      {"mcpServers":{"museterm":{"command":"#{File.expand_path(__FILE__)}","args":["mcp"]}}}
   HELP
 end
 """#
@@ -1484,6 +1722,7 @@ command = ARGV.shift
 command = "mcp" if MOBILE_CONTROL_ONLY
 begin
   case command
+  when "--version", "-v", "version" then puts VERSION
   when "tabs" then command_tabs(ARGV)
   when "agent" then command_agent(ARGV)
   when "attention" then command_attention(ARGV)

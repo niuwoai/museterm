@@ -2751,19 +2751,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     }
 
     private static func loginShell() -> String {
-        let bufferSize = sysconf(_SC_GETPW_R_SIZE_MAX)
-        guard bufferSize > 0 else { return "/bin/zsh" }
-
-        let buffer = UnsafeMutablePointer<Int8>.allocate(capacity: bufferSize)
-        defer { buffer.deallocate() }
-
-        var password = passwd()
-        var result: UnsafeMutablePointer<passwd>?
-        guard getpwuid_r(getuid(), &password, buffer, bufferSize, &result) == 0 else {
-            return "/bin/zsh"
-        }
-
-        return String(cString: password.pw_shell)
+        UserLoginShell.path
     }
 
     private static func localShellLaunchDescriptor(profile: TerminalProfile? = nil) -> LocalShellLaunchDescriptor {
