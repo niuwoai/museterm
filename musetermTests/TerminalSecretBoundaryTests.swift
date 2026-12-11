@@ -55,6 +55,51 @@ final class TerminalSecretBoundaryTests: XCTestCase {
         XCTAssertEqual((result["items"] as? [[String: Any]])?.first?["output"] as? String, "result='[REDACTED]'")
     }
 
+    func testFastPathRedactionMatchesAllSecretPatternsWithoutFalseNegatives() {
+        let cases: [(String, String)] = [
+            ("muse_secret_abc123", "[REDACTED]"),
+            ("MUSE_SECRET_XYZ", "[REDACTED]"),
+            ("SK-\nMUSETERM-abcdef123456", "[REDACTED]"),
+            ("-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----", "[REDACTED]"),
+            ("Authorization: Bearer secret-bearer-token-123", "Authorization: Bearer [REDACTED]"),
+            ("API_KEY=plain123", "API_KEY=[REDACTED]"),
+            ("cmd --password=mysecret", "cmd --password=[REDACTED]"),
+            ("https://alice:topsecret@example.com/path", "https://alice:[REDACTED]@example.com/path"),
+            ("AKIA1234567890ABCDEF", "[REDACTED]"),
+            ("ASIA1234567890ABCDEF", "[REDACTED]"),
+            ("ghp_" + String(repeating: "a", count: 24), "[REDACTED]"),
+            ("github_pat_" + String(repeating: "b", count: 24), "[REDACTED]"),
+            ("sk-" + String(repeating: "c", count: 24), "[REDACTED]"),
+            ("sk_live_" + String(repeating: "d", count: 20), "[REDACTED]"),
+            ("rk_test_" + String(repeating: "e", count: 20), "[REDACTED]"),
+            ("AIza" + String(repeating: "f", count: 35), "[REDACTED]"),
+            ("npm_" + String(repeating: "g", count: 36), "[REDACTED]"),
+            ("XOXB-" + String(repeating: "h", count: 22), "[REDACTED]"),
+            ("eyJ" + String(repeating: "a", count: 12) + "." + String(repeating: "b", count: 12) + "." + String(repeating: "c", count: 12), "[REDACTED]")
+        ]
+        for (input, expected) in cases {
+            XCTAssertEqual(TerminalSecretBoundary.redact(input), expected, "Failed redaction for \(input)")
+        }
+        let benign = "ordinary terminal output 12345 /Users/rocky/Sites/museterm fish idle"
+        XCTAssertEqual(TerminalSecretBoundary.redact(benign), benign)
+    }
+
+    func testRedactJSONSkipKeysPreservesPreRedactedFieldsWhileRedactingOthers() throws {
+        let object: [String: Any] = [
+            "screen": "already-clean-\(fixtureValue)",
+            "history": "already-clean-history",
+            "title": "token=\(fixtureValue)",
+            "commandBlocks": [["command": "export API_KEY=supersecret"]]
+        ]
+        let raw = try JSONSerialization.data(withJSONObject: object)
+        let data = try TerminalSecretBoundary.redactJSON(raw, skipKeys: ["screen", "history"])
+        let result = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(result["screen"] as? String, "already-clean-\(fixtureValue)")
+        XCTAssertEqual(result["history"] as? String, "already-clean-history")
+        XCTAssertEqual(result["title"] as? String, "token=[REDACTED]")
+        XCTAssertEqual((result["commandBlocks"] as? [[String: Any]])?.first?["command"] as? String, "export API_KEY=[REDACTED]")
+    }
+
     func testAppRejectsRawBytesAndNestedTextRatherThanRewritingCommands() throws {
         let benign = try JSONSerialization.data(withJSONObject: ["text": "pwd", "authToken": fixtureValue])
         XCTAssertFalse(try TerminalSecretBoundary.rejectsRequestJSON(benign, bytes: nil))

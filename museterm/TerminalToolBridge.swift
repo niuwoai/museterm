@@ -1175,7 +1175,27 @@ final class TerminalToolBridge {
         hasher.combine(workspace.sessionTunnelPresets)
         hasher.combine(workspace.sessionRegistry.events.sequence)
         for session in workspace.sessionRegistry.sessions.values.sorted(by: { $0.sequence < $1.sequence }) {
-            hasher.combine(session.agentStatus?.updatedAt)
+            // Hash semantic Agent evidence (matching TerminalAgentSnapshot.sameEvidence)
+            // rather than heartbeat-only updatedAt/expiresAt timestamps, so idle polling
+            // does not force continuous full state.json rewrites.
+            if let agent = session.agentStatus {
+                hasher.combine(true)
+                hasher.combine(agent.instanceID)
+                hasher.combine(agent.runID)
+                hasher.combine(agent.kind)
+                hasher.combine(agent.activity)
+                hasher.combine(agent.blockReason)
+                hasher.combine(agent.lastResult)
+                hasher.combine(agent.source)
+                hasher.combine(agent.confidence)
+                hasher.combine(agent.reason)
+                hasher.combine(agent.context?.sessionID)
+                hasher.combine(agent.context?.taskID)
+                hasher.combine(agent.context?.gateID)
+                hasher.combine(agent.context?.title)
+            } else {
+                hasher.combine(false)
+            }
         }
         for tab in workspace.tabs {
             hasher.combine(tab.id)
@@ -1236,7 +1256,14 @@ final class TerminalToolBridge {
         let destination = location.stateFile
         let persist = { () -> Bool in
             do {
-                let safe = try TerminalSecretBoundary.redactJSON(data, prettyPrinted: true)
+                // `screen` and `history` are already redacted (and cached per tab) in
+                // TerminalHostController.toolSnapshot; skip re-scanning them here while
+                // keeping full defense-in-depth redaction across all other JSON fields.
+                let safe = try TerminalSecretBoundary.redactJSON(
+                    data,
+                    prettyPrinted: true,
+                    skipKeys: ["screen", "history"]
+                )
                 try TerminalToolPrivateWriter.write(safe, to: destination)
                 return true
             } catch {

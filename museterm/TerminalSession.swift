@@ -312,7 +312,10 @@ final class TerminalSession: ObservableObject, Identifiable {
     }
     @Published var state: State = .running {
         didSet {
-            sidebarRow.update(\.isRunning, to: sidebarShowsRunning)
+            sidebarRow.update { value in
+                value.isRunning = sidebarShowsRunning
+                value.canManuallyReconnectSSH = canManuallyReconnectSSH
+            }
             if case .exited = state {
                 if !runtimeOwnsAgent { updateAgent { $0.exit(now: Date()) } }
                 if case .running = oldValue { eventStore?.publish(tabID: id, kind: .processExited) }
@@ -337,7 +340,11 @@ final class TerminalSession: ObservableObject, Identifiable {
     weak var attentionStore: TerminalAttentionStore?
     let nativeAgentContext = TerminalNativeAgentContext()
     @Published private(set) var runtimeInfo: TerminalRuntimeSessionInfo?
-    @Published var runtimeConnectionIssue: TerminalRuntimePresentationIssue?
+    @Published var runtimeConnectionIssue: TerminalRuntimePresentationIssue? {
+        didSet {
+            sidebarRow.update(\.canManuallyReconnectSSH, to: canManuallyReconnectSSH)
+        }
+    }
     @Published var runtimeSessionWasReopened = false
     /// Only ordinary local shells restored from a known workspace may be opened
     /// anew after the service confirms the saved process no longer exists.
@@ -1222,7 +1229,8 @@ final class TerminalSession: ObservableObject, Identifiable {
             isRunning: sidebarShowsRunning,
             hasUnreadAttention: hasUnreadAttention,
             hasActiveTunnel: sessionTunnelStatus?.occupiesTerminal == true,
-            isAIControlled: aiLease != nil
+            isAIControlled: aiLease != nil,
+            canManuallyReconnectSSH: canManuallyReconnectSSH
         )
     )
 

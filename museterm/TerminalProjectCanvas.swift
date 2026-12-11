@@ -116,17 +116,31 @@ private struct TerminalProjectDivider: View {
 private struct TerminalProjectLeaf: View {
     @ObservedObject var workspace: TerminalWorkspace
     @ObservedObject var preferences: TerminalPreferences
-    @ObservedObject var session: TerminalSession
+    let session: TerminalSession
+    @ObservedObject private var row: TerminalSidebarRowState
     let visible: Bool
+
+    init(
+        workspace: TerminalWorkspace,
+        preferences: TerminalPreferences,
+        session: TerminalSession,
+        visible: Bool
+    ) {
+        self.workspace = workspace
+        self.preferences = preferences
+        self.session = session
+        self._row = ObservedObject(wrappedValue: session.sidebarRow)
+        self.visible = visible
+    }
 
     var body: some View {
         let focused = workspace.selectedID == session.id
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Button { workspace.select(session) } label: { Text(session.tabTitle).lineLimit(1) }
+                Button { workspace.select(session) } label: { Text(row.value.labels.title).lineLimit(1) }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("pane-focus-\(session.id)")
-                if let state = session.agentStatus { TerminalAgentBadge(status: state, compact: true) }
+                if let state = row.value.agent?.status { TerminalAgentBadge(status: state, compact: true) }
                 if session.runtimeAttachOnly { Text(L10n.string("runtime.attach_only")).font(.caption2) }
                 Spacer(minLength: 0)
                 Button { split(.horizontal) } label: { Image(systemName: "rectangle.split.2x1") }
@@ -159,8 +173,8 @@ private struct TerminalProjectLeaf: View {
             TerminalRuntimeIssueView(session: session)
             ZStack {
                 TerminalHostView(session: session, preferences: preferences, isActive: visible, focusesInput: focused)
-                    .allowsHitTesting(session.sessionTunnelStatus?.occupiesTerminal != true)
-                if session.canManuallyReconnectSSH { SSHReconnectOverlay(tab: session, skin: preferences.skin) }
+                    .allowsHitTesting(!row.value.hasActiveTunnel)
+                if row.value.canManuallyReconnectSSH { SSHReconnectOverlay(tab: session, skin: preferences.skin) }
                 TerminalAIControlMask(tab: session, skin: preferences.skin)
                 SessionTunnelMaskContainer(tab: session, skin: preferences.skin)
             }
