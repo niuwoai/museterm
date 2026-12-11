@@ -59,8 +59,10 @@ final class TerminalAgentAutoRespondCoordinator {
         guard case .localShell = session.launchConfiguration else {
             return .ignore(reason: "not_local")
         }
-        guard session.runtimeInfo == nil else {
-            return .ignore(reason: "runtime_backed")
+        // Local shells still carry Mobile Control `runtimeInfo` when the runtime
+        // service is enabled. Only attach-only recovered terminals are out of scope.
+        guard !session.runtimeAttachOnly else {
+            return .ignore(reason: "attach_only")
         }
         if let lease = session.aiLease, !lease.owner.hasPrefix(Self.ownerPrefix) {
             return .ignore(reason: "foreign_lease")
@@ -107,12 +109,29 @@ final class TerminalAgentAutoRespondCoordinator {
             return .skip(reason: "plugin_skip")
         }
 
+        // Reserve the fingerprint before the host sends. Local Mobile Control
+        // writes are acknowledged asynchronously; without this, the next 1s
+        // sample can double-fire while the first write is still in flight.
+        handledFingerprints[tabKey] = fingerprint
+        lastDecisionByTab[tabKey] = "pending:\(prompt.kind.rawValue)"
         return .send(
             choice: prompt.selectedNumber,
             prompt: prompt,
             fingerprint: fingerprint,
             tabKey: tabKey
         )
+    }
+
+    func clearPendingSend(tabKey: String) {
+        handledFingerprints.removeValue(forKey: tabKey)
+        lastDecisionByTab[tabKey] = "failed"
+    }
+
+    /// Drops a reserved fingerprint when the live screen changed before send.
+    /// Distinct from `clearPendingSend`, which records a write failure.
+    func abortPendingSend(tabKey: String) {
+        handledFingerprints.removeValue(forKey: tabKey)
+        lastDecisionByTab[tabKey] = "aborted"
     }
 
     /// Confirms the live screen still matches the evaluated approval before the caller sends keys.

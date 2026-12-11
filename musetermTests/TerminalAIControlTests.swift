@@ -194,6 +194,51 @@ final class TerminalAIControlTests: XCTestCase {
         XCTAssertFalse(tab.aiRequiresTakeover)
     }
 
+    func testShortRuntimeLeaseDoesNotArmTakeoverGate() throws {
+        let tab = TerminalSession(sequence: 1, launchConfiguration: .localShell())
+        let generation = UUID()
+        let epoch = UUID()
+        let deadline = Date().addingTimeInterval(TerminalAILease.duration)
+        // Seed a runtime-backed tab without an existing control owner.
+        tab.applyRuntimeInfo(runtimeSnapshot(tab: tab, generation: generation, epoch: epoch, revision: 1))
+
+        let shortLease = try tab.runtimeToolInputOwner(requested: nil)
+        XCTAssertTrue(shortLease.releaseAfterWrite)
+        XCTAssertTrue(shortLease.owner.hasPrefix("assistant-"))
+        XCTAssertFalse(tab.aiRequiresTakeover)
+
+        // Subscription frames the short lease before release is confirmed.
+        tab.applyRuntimeInfo(runtimeSnapshot(
+            tab: tab,
+            generation: generation,
+            epoch: epoch,
+            revision: 2,
+            owner: shortLease.owner,
+            deadline: deadline
+        ))
+        XCTAssertEqual(tab.aiLease?.owner, shortLease.owner)
+        XCTAssertFalse(
+            tab.aiRequiresTakeover,
+            "assistant short leases must not arm retake, or the next fill/auto-respond fails"
+        )
+        XCTAssertNoThrow(try tab.authorizeAIInput(owner: shortLease.owner))
+
+        let named = try tab.runtimeToolInputOwner(requested: "plugin-auto-respond:agy")
+        XCTAssertFalse(named.releaseAfterWrite)
+        tab.applyRuntimeInfo(runtimeSnapshot(
+            tab: tab,
+            generation: generation,
+            epoch: UUID(),
+            revision: 3,
+            owner: named.owner,
+            deadline: deadline
+        ))
+        XCTAssertTrue(
+            tab.aiRequiresTakeover,
+            "named leases are takeover-style and must arm the retake gate"
+        )
+    }
+
     func testArchiveRedactsSecretsAcrossInputChunksAndOmitsHiddenInput() throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

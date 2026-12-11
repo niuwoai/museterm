@@ -1,7 +1,7 @@
 # Agent 审批自动应答（官方插件 + 宿主受控发送）
 
 > 状态：宿主权限、策略引擎、设置开关与官方示例插件已实现。默认关闭；仅本地 shell；插件只能提议，不能直接写终端。
-> 基线：MuseTerm `1.274.0-rc11`（Build 444），SDK `0.2.0-rc2`。
+> 基线：MuseTerm `1.274.0-rc12`（Build 445），SDK `0.2.0-rc2`。
 > 相关文档：[插件体系](PLUGIN_SYSTEM.md)、[Agent 屏幕探测](AGENT_SCREEN_PLUGINS.md)、[架构](../ARCHITECTURE.md)。
 
 ## 结论
@@ -11,7 +11,7 @@
 1. 新增闭集权限 `agent.auto_respond` 与清单字段 `autoRespondProviders`。
 2. 插件导出 `proposeAutoRespond`，只允许返回 `{ decision: "approve" | "skip", reason? }`。
 3. 宿主在总开关开启、本地 shell、无外来租约、通过危险命令/工具黑名单后，才用短租约发送**当前选中的肯定编号 + CR**。
-4. 不做 Always allow / 持久写入 agy 配置；SSH / runtime-backed / 文件传输 / 捷径回放中一律不动作。
+4. 不做 Always allow / 持久写入 agy 配置；SSH、仅 attach-only 恢复的 runtime、文件传输 / 捷径回放、外来 AI 租约中一律不动作。本机 Mobile Control 的本地 shell（带 `runtimeInfo`）可以自动应答。
 
 ## 数据流
 
@@ -41,9 +41,10 @@ flowchart TD
 ### 发送边界
 
 - 协调器 [`TerminalAgentAutoRespondCoordinator`](../museterm/TerminalAgentAutoRespondCoordinator.swift) **只决策**，不持有私有 `terminalView`。
-- [`TerminalHostView`](../museterm/TerminalHostView.swift) 在观察完成后调用 `evaluate` → 再读存活屏幕 → `confirmStillSendable` → `sendToolInput`，owner 为 `plugin-auto-respond:<kind>`。
+- [`TerminalHostView`](../museterm/TerminalHostView.swift) 在观察完成后调用 `evaluate` → 再读存活屏幕 → `confirmStillSendable` → 发送。无 `runtimeHandle` 时走同步 `sendToolInput`（authorize owner 为 `plugin-auto-respond:<kind>`，不占租约）；本机 Mobile Control 有 runtime 时走与助手填入相同的短租约：`runtimeToolInputOwner(requested: nil)` + `enqueueRuntimeToolInput`，仅在 `releaseAfterWrite` 时于 ACK 后 `releaseAIControl(reason: "plugin-auto-respond")`，避免命名租约把 `aiRequiresTakeover` 永久顶真。
 - 发送内容固定为 `"\(selectedNumber)\r"`；插件不能指定任意文本或多键序列。
-- 同一 `tabID:runID` + 屏幕指纹只处理一次；离开审批菜单后清除指纹。
+- 同一 `tabID:runID` + 屏幕指纹在 `evaluate` 决定发送时即占位，避免 1s 采样双发；发送失败会清掉 pending 指纹。离开审批菜单后清除指纹。
+- **不会**因为本机标签带有 `runtimeInfo` 就跳过；仅 `runtimeAttachOnly`、SSH、外来租约、文件传输/捷径回放会 ignore。
 
 ### 权限与清单
 
@@ -61,7 +62,7 @@ flowchart TD
 
 - 包名：`@niuwoai/museterm-agy-auto-respond`
 - 权限：`palette` + `agent.auto_respond`
-- `engines.museterm`: `>=1.274.0-rc11`
+- `engines.museterm`: `>=1.274.0-rc12`
 - `proposeAutoRespond`：非 agy / dangerous command / 命中 deniedTools → `skip`；其余 `approve`
 - 不声明 `agent.screen.read`：读屏与菜单解析由宿主完成
 
@@ -71,7 +72,7 @@ flowchart TD
 
 - 不给插件通用 `pty.write` / 任意 `send_key`。
 - 不自动选 Always allow / Persist。
-- 不在 SSH 或 runtime 接管的标签自动应答。
+- 不在 SSH 标签、或仅 attach-only 恢复的 runtime 标签自动应答（本机 Mobile Control runtime 的本地 shell 可以）。
 - 不让自动应答覆盖集成上报状态机或屏幕分类结果。
 
 ## 验收

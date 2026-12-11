@@ -250,16 +250,61 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             kind: kind,
             liveScreen: liveScreen,
             prompt: prompt
-        ) else { return }
-        let owner = "\(TerminalAgentAutoRespondCoordinator.ownerPrefix):\(kind.rawValue)"
+        ) else {
+            TerminalAgentAutoRespondCoordinator.shared.abortPendingSend(tabKey: tabKey)
+            return
+        }
+        // Sync path only needs a stable authorize owner; it does not take a lease.
+        let syncOwner = "\(TerminalAgentAutoRespondCoordinator.ownerPrefix):\(kind.rawValue)"
+        let bytes = Array("\(choice)\r".utf8)
         do {
-            try sendToolInput(bytes: Array("\(choice)\r".utf8), owner: owner)
-            TerminalAgentAutoRespondCoordinator.shared.markSent(
-                tabKey: tabKey,
-                fingerprint: fingerprint,
-                prompt: prompt
-            )
+            if runtimeHandle != nil {
+                // Local Mobile Control rejects the sync PTY write path. Use the same
+                // short-lease contract as the assistant fill (`requested: nil`): it
+                // sets assistantLeaseOwner, keeps aiRequiresTakeover false, and asks
+                // the caller to release after ACK. A named owner would arm retake and
+                // permanently break the next auto-respond on this tab.
+                let lease = try session.runtimeToolInputOwner(requested: nil)
+                do {
+                    try enqueueRuntimeToolInput(
+                        bytes,
+                        owner: lease.owner,
+                        completion: { result in
+                            switch result {
+                            case .success:
+                                TerminalAgentAutoRespondCoordinator.shared.markSent(
+                                    tabKey: tabKey,
+                                    fingerprint: fingerprint,
+                                    prompt: prompt
+                                )
+                            case .failure(let error):
+                                TerminalAgentAutoRespondCoordinator.shared.clearPendingSend(tabKey: tabKey)
+                                TerminalAgentAutoRespondCoordinator.shared.markSendFailed(
+                                    reason: error.localizedDescription
+                                )
+                            }
+                        },
+                        afterSettled: lease.releaseAfterWrite ? { [weak session] in
+                            guard let session, session.aiLease?.owner == lease.owner else { return }
+                            session.releaseAIControl(reason: "plugin-auto-respond")
+                        } : nil
+                    )
+                } catch {
+                    if lease.releaseAfterWrite {
+                        session.releaseAIControl(reason: "plugin-auto-respond")
+                    }
+                    throw error
+                }
+            } else {
+                try sendToolInput(bytes: bytes, owner: syncOwner)
+                TerminalAgentAutoRespondCoordinator.shared.markSent(
+                    tabKey: tabKey,
+                    fingerprint: fingerprint,
+                    prompt: prompt
+                )
+            }
         } catch {
+            TerminalAgentAutoRespondCoordinator.shared.clearPendingSend(tabKey: tabKey)
             TerminalAgentAutoRespondCoordinator.shared.markSendFailed(reason: error.localizedDescription)
         }
     }

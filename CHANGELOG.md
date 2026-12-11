@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.274.0-rc12] - 2026-12-11
+
+### Fixed
+- **Agent 自动应答不再误拦本机 Mobile Control runtime**：本地 shell 启用 runtime 服务后仍会带 `runtimeInfo`，旧门禁按 `runtime_backed` 直接忽略，导致调试版上永不动手。现仅跳过 `runtimeAttachOnly` / SSH；有 `runtimeHandle` 时走与助手填入相同的短租约（`requested: nil` + `releaseAfterWrite`）发送肯定编号 + CR，避免命名租约把 `aiRequiresTakeover` 永久顶真导致第二次及以后全部 retake 失败；enqueue 失败会对称释放，pending 指纹在失败/中止时清掉避免卡死。
+
+### Changed
+- 版本更新为 **1.274.0-rc12**（Build **445**）；官方示例插件 `engines.museterm` 对齐为 `>=1.274.0-rc12`。
+
 ## [1.274.0-rc11] - 2026-12-11
 
 ### Added

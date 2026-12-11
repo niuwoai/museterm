@@ -18,7 +18,7 @@
   "museterm": {
     "schemaVersion": 1,
     "engines": {
-      "museterm": ">=1.274.0-rc11"
+      "museterm": ">=1.274.0-rc12"
     },
     "entry": "dist/index.js",
     "displayName": {
