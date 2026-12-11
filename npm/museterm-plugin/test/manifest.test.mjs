@@ -169,6 +169,51 @@ test("声明屏幕分类必须有 agent.screen.read，并拒绝非法声明", ()
   assert.ok(paths(executableIssue).includes("/museterm/screenProviders/0/executables/0"))
 })
 
+test("声明自动应答必须有 agent.auto_respond，并拒绝非法声明", () => {
+  const provider = {
+    id: "agy-default",
+    kinds: ["agy"],
+    export: "proposeAutoRespond",
+    priority: 100,
+  }
+  const valid = manifest({
+    permissions: ["palette", "agent.auto_respond"],
+    autoRespondProviders: [provider],
+  })
+  assert.deepEqual(checkPluginPackage(packageFor(valid)), [])
+
+  assert.ok(paths(checkPluginPackage(packageFor(manifest({
+    permissions: ["palette"],
+    autoRespondProviders: [provider],
+  })))).includes("/museterm/permissions"))
+
+  const invalid = [
+    manifest({
+      permissions: ["palette", "agent.auto_respond"],
+      autoRespondProviders: [{ ...provider, kinds: ["unknown"] }],
+    }),
+    manifest({
+      permissions: ["palette", "agent.auto_respond"],
+      autoRespondProviders: [{ ...provider, export: "propose-auto" }],
+    }),
+    manifest({
+      permissions: ["palette", "agent.auto_respond"],
+      autoRespondProviders: [{ ...provider, priority: 999 }],
+    }),
+    manifest({
+      permissions: ["palette", "agent.auto_respond"],
+      autoRespondProviders: [provider, provider],
+    }),
+    manifest({
+      permissions: ["palette", "agent.auto_respond"],
+      autoRespondProviders: [],
+    }),
+  ]
+  for (const value of invalid) {
+    assert.ok(checkPluginPackage(packageFor(value)).length > 0, JSON.stringify(value))
+  }
+})
+
 test("重复的命令、导出和偏好名称会被拒绝", () => {
   const duplicated = manifest({
     commands: [command(), command({ export: "other" })],

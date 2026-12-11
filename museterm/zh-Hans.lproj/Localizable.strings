@@ -1691,6 +1691,9 @@
 "agent.reason.commandEnded" = "启动命令已结束，任务结果未知";
 "agent.reason.foregroundLost" = "前台进程身份未确认";
 "settings.agent_monitoring" = "Agent 状态与待处理跟踪";
+"settings.agent_auto_respond" = "自动同意 Agent 的命令与工具审批";
+"settings.agent_auto_respond.help" = "开启后，本机 agy 审批菜单可由 MuseTerm 自动按下当前选中的「是」。危险命令和下列 MCP 工具仍会跳过。默认关闭。";
+"settings.agent_auto_respond.denied_tools" = "永不自动同意的 MCP 工具（每行一个名称或前缀）";
 "settings.notifications.agent_attention" = "Agent 需要处理时通知";
 "attention.entry" = "待处理（%d）";
 "attention.title" = "待处理事项";
@@ -1835,6 +1838,7 @@
 "plugin.permission.ai_suggest" = "在内置候选之外再给候选。能看到当前标签的用户、主机、目录和 shell。";
 "plugin.permission.recording_observe" = "录制保存后收到标题、事件数和开关，看不到按键内容。";
 "plugin.permission.agent_screen_read" = "读取声明过的 Agent 位于前台时标签的存活屏幕尾部：最多 16 个非空行、8192 字符，不含滚动历史。内容可能包含屏幕上显示的任何文字，包括输入时回显的密码。MuseTerm 只会把它交给该插件的沙箱进程，但插件自己的代码和日志可能保留。";
+"plugin.permission.agent_auto_respond" = "可提议自动应答已识别的 Agent 审批菜单。是否真正按下当前选中的「是」仍由 MuseTerm 决定，并会套用拒绝列表；插件不能指定任意按键。";
 "plugin.permission.unknown" = "未识别的权限。";
 "plugin.permission.review_required" = "插件权限已变化，需要重新确认后才能启用。";
 "plugin.screen.debug.action" = "用当前屏幕测试";

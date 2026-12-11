@@ -14,6 +14,7 @@ export type {
   CheckPluginPackageOptions,
   LocalizedText,
   ManifestIssue,
+  PluginAutoRespondProvider,
   PluginCommand,
   PluginManifest,
   PluginPackage,

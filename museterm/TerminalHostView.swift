@@ -170,6 +170,17 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         session?.observeAgentForeground(kind: kind, processRunID: runID,
             screen: screen, source: source, screenTitle: screenTitle, detection: detection, now: now)
 
+        if let session, let kind, let detection, let preferences {
+            considerAutoRespond(
+                session: session,
+                kind: kind,
+                runID: runID,
+                screen: screen,
+                detection: detection,
+                preferences: preferences
+            )
+        }
+
         if let kind, let detection, detection.activity == .unknown, !screen.isEmpty,
            !hasFreshPluginEvidence,
            session?.agentStatus?.source != .integration,
@@ -210,6 +221,47 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
 
     private func liveAgentScreenText() -> String {
         TerminalAgentScreenReader.liveTail(terminalView)
+    }
+
+    private func considerAutoRespond(
+        session: TerminalSession,
+        kind: TerminalAgentKind,
+        runID: UUID,
+        screen: String,
+        detection: TerminalAgentScreenDetection,
+        preferences: TerminalPreferences
+    ) {
+        let action = TerminalAgentAutoRespondCoordinator.shared.evaluate(
+            session: session,
+            kind: kind,
+            runID: runID,
+            screen: screen,
+            detection: detection,
+            preferences: preferences,
+            nodeExecutable: {
+                let path = UserDefaults.standard.string(forKey: TerminalPluginSettings.nodePathKey) ?? ""
+                let url = URL(fileURLWithPath: path)
+                return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
+            }()
+        )
+        guard case let .send(choice, prompt, fingerprint, tabKey) = action else { return }
+        let liveScreen = liveAgentScreenText()
+        guard TerminalAgentAutoRespondCoordinator.shared.confirmStillSendable(
+            kind: kind,
+            liveScreen: liveScreen,
+            prompt: prompt
+        ) else { return }
+        let owner = "\(TerminalAgentAutoRespondCoordinator.ownerPrefix):\(kind.rawValue)"
+        do {
+            try sendToolInput(bytes: Array("\(choice)\r".utf8), owner: owner)
+            TerminalAgentAutoRespondCoordinator.shared.markSent(
+                tabKey: tabKey,
+                fingerprint: fingerprint,
+                prompt: prompt
+            )
+        } catch {
+            TerminalAgentAutoRespondCoordinator.shared.markSendFailed(reason: error.localizedDescription)
+        }
     }
 
     init(session: TerminalSession) {

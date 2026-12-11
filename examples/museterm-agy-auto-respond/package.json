@@ -1,0 +1,54 @@
+{
+  "name": "@niuwoai/museterm-agy-auto-respond",
+  "version": "0.1.0",
+  "description": "Propose auto-approving Antigravity (agy) command and MCP tool menus. Never types keys itself.",
+  "license": "LicenseRef-MuseTerm-Proprietary",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/propose.test.mjs"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  },
+  "museterm": {
+    "schemaVersion": 1,
+    "engines": {
+      "museterm": ">=1.274.0-rc11"
+    },
+    "entry": "dist/index.js",
+    "displayName": {
+      "en": "AGY auto-respond",
+      "zh-Hans": "AGY 自动应答"
+    },
+    "permissions": ["palette", "agent.auto_respond"],
+    "commands": [
+      {
+        "id": "status",
+        "title": {
+          "en": "Auto-respond status",
+          "zh-Hans": "自动应答状态"
+        },
+        "subtitle": {
+          "en": "Explain what this plugin may propose",
+          "zh-Hans": "说明这个插件可以提议什么"
+        },
+        "symbol": "checkmark.seal",
+        "priority": 10,
+        "export": "status"
+      }
+    ],
+    "autoRespondProviders": [
+      {
+        "id": "agy-default",
+        "kinds": ["agy"],
+        "export": "proposeAutoRespond",
+        "priority": 100
+      }
+    ]
+  }
+}

@@ -1,6 +1,6 @@
 # Product Overview
 
-> 最后更新：2026-12-11 | 当前版本：v1.274.0-rc10（Build 443）
+> 最后更新：2026-12-11 | 当前版本：v1.274.0-rc11（Build 444）
 
 设置中的[移动端接入](docs/MOBILE_LAN_CONTINUATION.md)可让已配对的兼容版 WillDeep Android 在公网或局域网连接 Mac 上的 MuseTerm。默认选择“通过互联网”但不自动开启，开启后会持久化接入意图并支持防闲置休眠与后台驻留。公网扫码进入独立的 MuseTerm 专属空间，按「1 个标签 = 1 个会话」查看各终端标签及 Agent 状态；在 Mac 设备卡片按设备独立开启「允许新建终端标签」和「允许对话操控终端标签」后，手机端可通过 Mac 侧 WillDeep 中枢大脑新建本地 Shell 标签并用自然语言操控对应标签（如切换目录、启动 `agy` / `codex` / `claude` / `willdeep` 并持续对话）。终端输入与新建均不随扫码自动授予，密钥库、快捷方式、SSH 配置启动与鼠标事件保持隔离。旧局域网模式的查看、发送与新建仍由 Mac 按设备独立授权。配对码默认只携带证书指纹，五分钟内有效并按剩余时间倒计时；公网配对只显示 `MTR1:` 码，旧版 Android 可切换到局域网兼容码。
 
@@ -24,7 +24,7 @@ MuseTerm 是一个轻快的 macOS 多标签终端应用，使用 SwiftUI 构建�
 
 - 受控密钥操作：Agent 只能提交注册模板 UUID 与密钥引用；MuseTerm 在本机确认后读取明文，经 runtime 受保护 stdin 通道交给模板，不回传原始输出。Kubernetes 单字段捕获当前 fail-closed，需等受控 tab 集群通道完成。
 
-- 侧栏 Agent 徽标识别 Claude Code、Codex、WillDeep 与 `agy`；`agy` 使用 Antigravity 官方品牌字形（取自本机安装的 Antigravity 资源），未知屏幕状态不猜测完成或空闲。
+- 侧栏 Agent 徽标识别 Claude Code、Codex、WillDeep 与 `agy`；`agy` 使用 Antigravity 官方品牌字形（取自本机安装的 Antigravity 资源），未知屏幕状态不猜测完成或空闲。可选的审批自动应答（默认关闭）仅作用于本机本地 shell：插件只能提议，MuseTerm 在黑名单通过后发送肯定编号；详见 [Agent 审批自动应答](docs/AGENT_AUTO_RESPOND.md)。
 
 - 标签右侧可展开一列窄图片缩略图。程序通过私有 OSC 7771 序列报出自己的图片后列才出现，点缩略图看大图，草稿图片带删除图标；列表为空或程序退出时列收起，终端恢复满宽。普通文本粘贴不触发图片错误；无缩略图时的图片粘贴错误以浮动提示展示，不额外占用列宽。往已接入该序列的程序（如 willdeep）粘贴图片时，缩略图立即出现；草稿缩略图的删除请求会通过运行时输入队列发送给程序，并由程序移除草稿后确认。协议见 [图片列协议](docs/GALLERY_PROTOCOL.md)。
 

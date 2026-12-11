@@ -232,6 +232,21 @@ nonisolated struct TerminalAgentScreenDetection: Equatable {
     let reason: TerminalAgentReason
 }
 
+nonisolated enum TerminalAgentApprovalKind: String, Equatable, Sendable {
+    case command
+    case tool
+}
+
+/// A live numbered approval menu captured from the agent screen. The host uses this for
+/// auto-respond policy; plugins never receive the raw keystroke to send.
+nonisolated struct TerminalAgentApprovalPrompt: Equatable, Sendable {
+    let kind: TerminalAgentApprovalKind
+    let subject: String
+    let selectedNumber: Int
+    let selectedLabel: String
+    let selectedIsAffirmative: Bool
+}
+
 nonisolated enum TerminalAgentScreenRules {
     static let version = 3
     static let maximumCharacters = 8_192
@@ -331,6 +346,71 @@ nonisolated enum TerminalAgentScreenRules {
 
     static func agyApprovalSimilarity(screen: String) -> Double {
         agyApprovalSimilarity(lines: normalizedLines(screen))
+    }
+
+    /// Parses a live approval menu into a subject and the currently selected numbered choice.
+    /// Returns nil when the screen is not a recognizable approval prompt with exactly one selection.
+    static func parseApprovalPrompt(screen: String) -> TerminalAgentApprovalPrompt? {
+        let lines = normalizedLines(screen)
+        let choices = lines.enumerated().compactMap { parseChoice(line: $0.element, lineIndex: $0.offset) }
+        guard let selected = choices.first(where: \.isSelected),
+              choices.filter(\.isSelected).count == 1,
+              choices.contains(where: { isAffirmativeChoice($0.label) }),
+              choices.contains(where: { isRejectionChoice($0.label) }) else {
+            return nil
+        }
+        let headerLines = Array(lines.prefix(selected.lineIndex))
+        guard let kind = approvalKind(in: headerLines) else { return nil }
+        let subject = approvalSubject(kind: kind, headerLines: headerLines)
+        guard !subject.isEmpty else { return nil }
+        return TerminalAgentApprovalPrompt(
+            kind: kind,
+            subject: subject,
+            selectedNumber: selected.number,
+            selectedLabel: selected.label,
+            selectedIsAffirmative: isAffirmativeChoice(selected.label)
+        )
+    }
+
+    private static func approvalKind(in headerLines: [String]) -> TerminalAgentApprovalKind? {
+        let toolHeaders: Set<String> = ["Allow calling this tool?", "允许调用此工具？"]
+        if headerLines.contains(where: { toolHeaders.contains($0) }) { return .tool }
+        let commandHeaders: Set<String> = [
+            "Run this command?",
+            "Requesting permission for:",
+            "Do you want to proceed?",
+            "Would you like to run the following command?",
+            "是否继续？",
+        ]
+        if headerLines.contains(where: {
+            commandHeaders.contains($0) || $0.lowercased().hasPrefix("requesting permission")
+        }) {
+            return .command
+        }
+        if headerLines.contains(where: isApprovalHeader) { return .command }
+        return nil
+    }
+
+    private static func approvalSubject(kind: TerminalAgentApprovalKind, headerLines: [String]) -> String {
+        switch kind {
+        case .tool:
+            return headerLines.last(where: {
+                !isApprovalHeader($0) && parseChoice(line: $0, lineIndex: 0) == nil
+            }) ?? ""
+        case .command:
+            if let index = headerLines.lastIndex(where: {
+                $0 == "Requesting permission for:" || $0.lowercased().hasPrefix("requesting permission")
+            }) {
+                let payload = headerLines.suffix(from: headerLines.index(after: index))
+                    .prefix { !isApprovalHeader($0) && parseChoice(line: $0, lineIndex: 0) == nil }
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                if !payload.isEmpty { return payload.joined(separator: " ") }
+            }
+            return headerLines.last(where: {
+                !isApprovalHeader($0) && parseChoice(line: $0, lineIndex: 0) == nil
+            }) ?? ""
+        }
     }
 
     private static func normalizedLines(_ screen: String) -> [String] {

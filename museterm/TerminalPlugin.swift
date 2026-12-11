@@ -52,6 +52,7 @@ nonisolated struct TerminalPlugin: Identifiable, Equatable, Sendable {
     let commands: [TerminalPluginCommand]
     let preferences: [TerminalPluginPreference]
     let screenProviders: [TerminalPluginScreenProvider]
+    let autoRespondProviders: [TerminalPluginAutoRespondProvider]
     let suggestExport: String?
     let recordingExport: String?
     var enabled: Bool
@@ -73,6 +74,7 @@ nonisolated enum TerminalPluginResult: Equatable, Sendable {
     case fill(command: String)
     case suggestions([(command: String, explanation: String)])
     case screen(TerminalAgentScreenDetection)
+    case autoRespond(TerminalPluginAutoRespondDecision)
 
     static func == (lhs: TerminalPluginResult, rhs: TerminalPluginResult) -> Bool {
         switch (lhs, rhs) {
@@ -83,6 +85,8 @@ nonisolated enum TerminalPluginResult: Equatable, Sendable {
         case let (.suggestions(left), .suggestions(right)):
             return left.map { "\($0.command)\n\($0.explanation)" } == right.map { "\($0.command)\n\($0.explanation)" }
         case let (.screen(left), .screen(right)):
+            return left == right
+        case let (.autoRespond(left), .autoRespond(right)):
             return left == right
         default:
             return false

@@ -94,13 +94,13 @@ flowchart LR
 
 设置页在安装和权限变大时列出该文案；用户确认前插件保持关闭。该权限不能与 `pty.read` 混用：没有滚动历史、没有完整屏幕、没有按键/鼠标/回车能力。
 
-新增一个权限需要同步改五处，缺一不可：
+新增一个闭集权限需要同步改五处，缺一不可（`agent.auto_respond` 同样适用，见 [AGENT_AUTO_RESPOND.md](AGENT_AUTO_RESPOND.md)）：
 
 1. `TerminalPluginManifest.permissions` 闭集（[TerminalPluginManifest.swift:6](../museterm/TerminalPluginManifest.swift)）；
-2. `SettingsView.permissionDescription` 的权限说明 switch（[SettingsView.swift:1188](../museterm/SettingsView.swift)）；
+2. `SettingsView.permissionDescription` 的权限说明 switch（[SettingsView.swift](../museterm/SettingsView.swift)）；
 3. `en.lproj` 与 `zh-Hans.lproj` 的 `plugin.permission.<id>` 两段文案；
-4. 清单校验：出现 `screenProviders` 但没声明该权限时拒绝；
-5. 宿主运行时的权限检查：分类调用前再次确认权限，不能只依赖设置页展示。
+4. 清单校验：出现配套声明字段但没声明该权限时拒绝；
+5. 宿主运行时的权限检查：调用前再次确认权限，不能只依赖设置页展示。
 
 另外，现有 `state.json` 只保存 `enabled` 与 `source`，重新加载只重读清单，不比较权限集合；文档承诺的“权限变大再次确认”目前没有持久化依据。启用读屏权限前必须补上权限快照，权限增长时自动禁用并重新征求同意。
 

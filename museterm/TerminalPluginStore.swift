@@ -127,8 +127,9 @@ final class TerminalPluginStore: ObservableObject {
                         state[draft.id] = record
                         stateChanged = true
                     }
-                } else if draft.permissions.contains("agent.screen.read") {
-                    // The screen permission is new: an already-enabled plugin must opt in explicitly.
+                } else if draft.permissions.contains("agent.screen.read")
+                            || draft.permissions.contains("agent.auto_respond") {
+                    // New sensitive permissions: an already-enabled plugin must opt in explicitly.
                     enabled = false
                     record?.enabled = false
                     record?.requiresPermissionReview = true
@@ -145,7 +146,8 @@ final class TerminalPluginStore: ObservableObject {
             } else if record?.requiresPermissionReview == true {
                 let confirmed = record?.confirmedPermissions ?? []
                 let stillGrowing = confirmed.isEmpty
-                    ? draft.permissions.contains("agent.screen.read")
+                    ? (draft.permissions.contains("agent.screen.read")
+                        || draft.permissions.contains("agent.auto_respond"))
                     : !Set(draft.permissions).isSubset(of: Set(confirmed))
                 if !stillGrowing {
                     // A later manifest update removed the extra permission; the hint is stale.
@@ -163,6 +165,7 @@ final class TerminalPluginStore: ObservableObject {
                 commands: draft.commands,
                 preferences: draft.preferences,
                 screenProviders: draft.screenProviders,
+                autoRespondProviders: draft.autoRespondProviders,
                 suggestExport: draft.suggestExport.isEmpty ? nil : draft.suggestExport,
                 recordingExport: draft.recordingExport.isEmpty ? nil : draft.recordingExport,
                 enabled: enabled,

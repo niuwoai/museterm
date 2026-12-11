@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.274.0-rc11] - 2026-12-11
+
+### Added
+- **Agent 审批自动应答**：新增闭集权限 `agent.auto_respond` 与清单字段 `autoRespondProviders`；官方示例 `@niuwoai/museterm-agy-auto-respond` 可提议批准本地 agy 的命令/MCP 工具菜单。宿主默认关闭总开关，仅在本地 shell、通过危险命令与工具黑名单、并再次确认存活屏幕后发送选中的肯定编号 + CR；插件不能指定任意按键。详见 [AGENT_AUTO_RESPOND.md](docs/AGENT_AUTO_RESPOND.md)。
+- **设置项**：`agentAutoRespondEnabled`（默认关）与 `agentAutoRespondDeniedTools`（默认拒绝 `secret_` / `museterm/secret_`）。
+
+### Changed
+- 插件 SDK `@niuwoai/museterm-plugin` 升至 `0.2.0-rc2`，同步校验 `agent.auto_respond`。
+- 版本更新为 **1.274.0-rc11**（Build **444**）。
+
 ## [1.274.0-rc10] - 2026-12-11
 
 ### Fixed
