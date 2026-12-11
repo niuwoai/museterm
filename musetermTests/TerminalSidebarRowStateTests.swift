@@ -101,7 +101,7 @@ final class TerminalSidebarRowStateTests: XCTestCase {
     }
 
     func testAgentBadgeUpdatesForVisibleChangesButNotHeartbeatMetadata() throws {
-        let session = TerminalSession(sequence: 1)
+        let session = TerminalSession(sequence: 1, launchConfiguration: .localShell(startDirectory: "/tmp/project"))
         let now = Date(timeIntervalSince1970: 100)
         let grant = try session.bindAgent(kind: .codex, now: now)
         var values: [TerminalSidebarRowState.Value] = []
@@ -112,19 +112,19 @@ final class TerminalSidebarRowStateTests: XCTestCase {
             try session.reportAgent(.init(
                 instanceID: grant.instanceID, runID: grant.runID, token: grant.token,
                 sequence: sequence, activity: activity,
-                context: .init(sessionID: session.id, taskID: "task-\(sequence)", title: title)
+                context: .init(sessionID: session.id, taskID: "947cea7b-e12a-47a1-b3c2-537c7025482\(sequence)", title: title)
             ), now: now.addingTimeInterval(Double(sequence)))
         }
         try report(1, title: "Build", activity: .working)
         try report(2, title: " Build ", activity: .working)
-        XCTAssertEqual(values.count, 2)
+        XCTAssertEqual(values.count, 1)
         XCTAssertEqual(session.agentStatus?.reportSequence, 2)
         try report(3, title: "Test", activity: .working)
         try report(4, title: "Test", activity: .idle)
-        XCTAssertEqual(values.count, 4)
-        XCTAssertEqual(values.map { $0.agent?.status.context?.title }, ["Build", " Build ", "Test", "Test"])
-        XCTAssertEqual(values.map(\.agentTaskID), ["task-1", "task-2", "task-3", "task-4"])
-        XCTAssertEqual(values.map(\.agentSessionTitle), ["Build", "Build", "Test", "Test"])
+        XCTAssertEqual(values.count, 3)
+        XCTAssertEqual(values.map(\.labels.title), ["project", "project", "project"])
+        XCTAssertEqual(values.map { $0.agent?.status.context?.title }, ["Build", "Test", "Test"])
+        XCTAssertEqual(values.map(\.agentSessionTitle), ["Build", "Test", "Test"])
         XCTAssertEqual(values.last?.agent?.status.activity, .idle)
     }
 
