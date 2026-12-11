@@ -20,6 +20,7 @@ final class TerminalSidebarRowState: ObservableObject {
         var hasUnreadAttention: Bool
         var hasActiveTunnel: Bool
         var isAIControlled: Bool
+        var canManuallyReconnectSSH: Bool = false
     }
 
     let id: UUID

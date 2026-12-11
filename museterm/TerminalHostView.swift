@@ -91,6 +91,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     // 节流快照的缓存副本：给 tool bridge 等只读消费方复用，避免它们再各自全量扫 buffer。
     // contentRevision 随每次快照刷新递增，供外部做“内容没变就跳过”的脏检查。
     private var cachedHistoryText: String?
+    private var cachedRedactedScreen: (raw: String, redacted: String)?
+    private var cachedRedactedHistory: (revision: Int, maxCharacters: Int, text: String)?
     private(set) var contentRevision = 0
     private var agentForegroundPID: pid_t?
     private var agentForegroundRunID = UUID()
@@ -570,8 +572,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             state: session?.toolStateText ?? "unknown",
             columns: terminalView.terminalDimensions.cols,
             rows: terminalView.terminalDimensions.rows,
-            screen: TerminalSecretBoundary.redact(toolVisibleScreenText()),
-            history: String(TerminalSecretBoundary.redact(latestHistoryText()).suffix(maxHistoryCharacters)),
+            screen: redactedVisibleScreenText(),
+            history: redactedHistoryTail(maxCharacters: maxHistoryCharacters),
             commandDiagnostics: TerminalToolCommandDiagnosticsSnapshot(
                 diagnostics: CommandBlockDiagnostics(blocks: recentCommandBlocks)
             ),
@@ -1529,6 +1531,40 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     func latestHistoryText() -> String {
         if let cachedHistoryText { return cachedHistoryText }
         return refreshHistoryTextCache()
+    }
+
+    func redactedVisibleScreenText() -> String {
+        let raw = toolVisibleScreenText()
+        if let cached = cachedRedactedScreen, cached.raw == raw {
+            return cached.redacted
+        }
+        let redacted = TerminalSecretBoundary.redact(raw)
+        cachedRedactedScreen = (raw: raw, redacted: redacted)
+        return redacted
+    }
+
+    func redactedHistoryTail(maxCharacters: Int) -> String {
+        guard maxCharacters > 0 else { return "" }
+        let raw = latestHistoryText()
+        if let cached = cachedRedactedHistory,
+           cached.revision == contentRevision,
+           cached.maxCharacters == maxCharacters {
+            return cached.text
+        }
+        // Slice a bounded tail with generous overlap before redaction so secrets
+        // straddling the suffix boundary (e.g. folded tokens or PEM blocks) are
+        // still caught without scanning multi-megabyte scrollback on every write.
+        let overlap = 4_096
+        let candidate: String
+        if raw.utf8.count > maxCharacters + overlap {
+            candidate = String(raw.suffix(maxCharacters + overlap))
+        } else {
+            candidate = raw
+        }
+        let redacted = TerminalSecretBoundary.redact(candidate)
+        let result = redacted.utf8.count > maxCharacters ? String(redacted.suffix(maxCharacters)) : redacted
+        cachedRedactedHistory = (revision: contentRevision, maxCharacters: maxCharacters, text: result)
+        return result
     }
 
     @discardableResult
