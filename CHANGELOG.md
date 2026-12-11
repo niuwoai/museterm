@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.274.0-rc12] - 2026-12-11
+
+### Fixed
+- **Agent 自动应答不再误拦本机 Mobile Control runtime**：本地 shell 启用 runtime 服务后仍会带 `runtimeInfo`，旧门禁按 `runtime_backed` 直接忽略，导致调试版上永不动手。现仅跳过 `runtimeAttachOnly` / SSH；有 `runtimeHandle` 时走与助手填入相同的短租约（`requested: nil` + `releaseAfterWrite`）发送肯定编号 + CR，避免命名租约把 `aiRequiresTakeover` 永久顶真导致第二次及以后全部 retake 失败；enqueue 失败会对称释放，pending 指纹在失败/中止时清掉避免卡死。
+
+### Changed
+- 版本更新为 **1.274.0-rc12**（Build **445**）；官方示例插件 `engines.museterm` 对齐为 `>=1.274.0-rc12`。
+
+## [1.274.0-rc11] - 2026-12-11
+
+### Added
+- **Agent 审批自动应答**：新增闭集权限 `agent.auto_respond` 与清单字段 `autoRespondProviders`；官方示例 `@niuwoai/museterm-agy-auto-respond` 可提议批准本地 agy 的命令/MCP 工具菜单。宿主默认关闭总开关，仅在本地 shell、通过危险命令与工具黑名单、并再次确认存活屏幕后发送选中的肯定编号 + CR；插件不能指定任意按键。详见 [AGENT_AUTO_RESPOND.md](docs/AGENT_AUTO_RESPOND.md)。
+- **设置项**：`agentAutoRespondEnabled`（默认关）与 `agentAutoRespondDeniedTools`（默认拒绝 `secret_` / `museterm/secret_`）。
+
+### Changed
+- 插件 SDK `@niuwoai/museterm-plugin` 升至 `0.2.0-rc2`，同步校验 `agent.auto_respond`。
+- 版本更新为 **1.274.0-rc11**（Build **444**）。
+
 ## [1.274.0-rc10] - 2026-12-11
 
 ### Fixed

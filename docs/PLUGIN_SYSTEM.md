@@ -1,6 +1,6 @@
 # MuseTerm 插件体系
 
-> 状态：P0 至 P4 的宿主已合入。SDK 当前为 `0.2.0-rc1`，包含 `screenProviders` 与 `agent.screen.read` 的清单校验；Agent 屏幕分类器已接入按需异步调用（内置规则优先、结果低置信度），常驻分类进程、设置页调试按钮、`museterm plugin screen`、插件偏好编辑和 CLI 更新提示均已提供。三个示例插件还没有在应用界面里完整走一遍。
+> 状态：P0 至 P4 的宿主已合入。SDK 当前为 `0.2.0-rc2`，包含 `screenProviders` / `agent.screen.read` 与 `autoRespondProviders` / `agent.auto_respond` 的清单校验；Agent 屏幕分类器已接入按需异步调用（内置规则优先、结果低置信度），常驻分类进程、设置页调试按钮、`museterm plugin screen`、插件偏好编辑和 CLI 更新提示均已提供。审批自动应答默认关闭，由宿主受控发送肯定编号，详见 [AGENT_AUTO_RESPOND.md](AGENT_AUTO_RESPOND.md)。三个示例插件还没有在应用界面里完整走一遍。
 > 基线：应用 `1.274.0-rc6`（`AppVersion.value`，构建号 439）。
 > 语言：插件以 TypeScript 编写、以编译后的 JavaScript 运行。
 > 索引：<https://github.com/niuwoai/museterm-plugins-manifest>，与应用仓库分开。新插件向那个仓库提拉请求。本机检出仍是 `~/Sites/museterm-plugins-manifest/`，应用按这个本地目录安装。
@@ -124,6 +124,8 @@ Seatbelt 配置在第一个插件进程之前就要有，不是后续阶段。v1
 
 `screenProviders` 是可选的屏幕分类器声明，必须与 `agent.screen.read` 权限同时出现。宿主只在内置规则无法判断、声明过的 Agent 位于前台且屏幕变化时，异步调用一次分类器；结果只作为低置信度观察，不能覆盖集成上报。设置页的“用当前屏幕测试”和 `museterm plugin screen --plugin <包名>` 可以直接查看同一个导出的诊断结果；两者都不写 Agent 快照。声明格式、运行时接入和安全边界见 [AGENT_SCREEN_PLUGINS.md](AGENT_SCREEN_PLUGINS.md)。
 
+`autoRespondProviders` 是可选的审批自动应答提议器，必须与 `agent.auto_respond` 权限同时出现。插件只能返回 `approve` 或 `skip`；宿主在总开关开启且通过黑名单后，才对本地标签发送当前选中的肯定编号。详见 [AGENT_AUTO_RESPOND.md](AGENT_AUTO_RESPOND.md)。
+
 用户能看见的字符串必须同时有 `en` 和 `zh-Hans`。缺当前语言时用 `en`，缺 `en` 则这一条贡献在安装时被拒绝。宿主按应用当前语言取值，不把插件文案写进应用自己的 `Localizable.strings`。
 
 命令完整 id 是 `plugin:<包名>:<command.id>`。包名里的 `/` 换成 `__`，使它能做一个路径分量。与 `app:`、`learned:`、`shortcut:`、`path:`、`ssh:`、`tab:` 撞车的注册直接拒绝。同一个完整 id 安装两次，后一次失败并说明是哪一个包占着，不静默覆盖。
@@ -141,8 +143,9 @@ Seatbelt 配置在第一个插件进程之前就要有，不是后续阶段。v1
 | `ai.suggest` | 在内置候选之外再给候选 | 改系统提示词、读密钥、替换 Provider |
 | `recording.observe` | 录制保存之后收到元数据 | 字节、密码长度、钥匙串账户名、回放、改录制 |
 | `agent.screen.read` | 声明 `screenProviders` 后，宿主在内置规则返回 unknown 时异步读取声明 kind 的存活屏幕尾部，并把插件结果作为低置信度观察 | 滚动历史、完整 PTY、按键、鼠标、写终端 |
+| `agent.auto_respond` | 声明 `autoRespondProviders` 后，对宿主已识别的审批菜单返回 `approve`/`skip` 提议 | 指定按键内容、Always allow、SSH 自动应答、任意 PTY 写入 |
 
-没有 `pty.read`，没有网络权限。`agent.screen.read` 只覆盖存活视口尾部（最多 16 个非空行、8192 字符），不含回滚历史；屏幕里可能有回显开着时输入的秘密，所以同意文案明确说明插件自己的代码和日志可能保留它。宿主在接入分类器之前不会读取或发送屏幕。完整设计见 [AGENT_SCREEN_PLUGINS.md](AGENT_SCREEN_PLUGINS.md)。
+没有 `pty.read`，没有网络权限。`agent.screen.read` 只覆盖存活视口尾部（最多 16 个非空行、8192 字符），不含回滚历史；屏幕里可能有回显开着时输入的秘密，所以同意文案明确说明插件自己的代码和日志可能保留它。宿主在接入分类器之前不会读取或发送屏幕。完整设计见 [AGENT_SCREEN_PLUGINS.md](AGENT_SCREEN_PLUGINS.md)。`agent.auto_respond` 的按键始终由宿主发送，完整边界见 [AGENT_AUTO_RESPOND.md](AGENT_AUTO_RESPOND.md)。
 
 安装或权限集合变大时，设置页用中文列出每一项权限实际能看到什么。用户确认之前插件保持关闭。权限变小不用再问。宿主把启用时看到的权限集合写进 `state.json`；重新加载时如果清单多出新权限，插件会自动回到关闭状态，并在设置页显示“权限已变化，需要重新确认”的提示，等用户再次确认。
 
@@ -246,6 +249,7 @@ P0 的校验已经能拒绝：缺字段、缺 `en` 或 `zh-Hans`、四项之外�
 | `@example/museterm-troubleshoot` | `palette`、`ai.suggest` | 按请求文本匹配本地排查短语，不读目录，不联网；命令面板只报短语数量 |
 | `@example/museterm-recording-ledger` | `palette`、`recording.observe` | 录制保存后把白名单字段写进自己的临时目录，命令面板显示最近一条 |
 | `@example/museterm-agy-screen` | `palette`、`agent.screen.read` | 识别 Antigravity 的 MCP 工具审批菜单，结果作为低置信度观察 |
+| `@niuwoai/museterm-agy-auto-respond`（仓库 examples） | `palette`、`agent.auto_respond` | 提议批准本地 agy 命令/MCP 工具菜单；按键由宿主发送 |
 
 `ai.suggest` 不能单独出现：清单有命令就必须有 `palette`。排查插件的命令只返回 `message`，候选仍然只来自 `ai.suggest`。
 

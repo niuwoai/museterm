@@ -510,8 +510,8 @@ final class TerminalPluginScreenClassifierTests: XCTestCase {
         TerminalPlugin(
             id: id, directory: directory, displayName: "Screen", version: "0.1.0",
             permissions: permissions, commands: [], preferences: [], screenProviders: providers,
-            suggestExport: nil, recordingExport: nil, enabled: enabled, source: "local",
-            entry: "dist/index.js"
+            autoRespondProviders: [], suggestExport: nil, recordingExport: nil, enabled: enabled,
+            source: "local", entry: "dist/index.js"
         )
     }
 

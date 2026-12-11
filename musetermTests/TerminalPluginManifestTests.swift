@@ -57,7 +57,7 @@ final class TerminalPluginManifestTests: XCTestCase {
         let plugin = TerminalPlugin(
             id: "@example/ledger", directory: URL(fileURLWithPath: "/tmp"), displayName: "Ledger",
             version: "0.1.0", permissions: ["recording.observe"], commands: [], preferences: [],
-            screenProviders: [],
+            screenProviders: [], autoRespondProviders: [],
             suggestExport: nil, recordingExport: "onRecording", enabled: true, source: "local",
             entry: "dist/index.js"
         )
@@ -253,6 +253,35 @@ final class TerminalPluginManifestTests: XCTestCase {
             .contains { $0.path == "/museterm/screenProviders/0" })
     }
 
+    func testAutoRespondProvidersRequirePermissionAndRejectInvalidShape() {
+        func providerIssues(_ provider: [String: Any],
+                            permissions: [String] = ["palette", "agent.auto_respond"]) -> [TerminalPluginIssue] {
+            var package = example
+            var manifest = package["museterm"] as! [String: Any]
+            manifest["permissions"] = permissions
+            manifest["autoRespondProviders"] = [provider]
+            package["museterm"] = manifest
+            return issues(package)
+        }
+
+        let valid: [String: Any] = [
+            "id": "agy-default",
+            "kinds": ["agy"],
+            "export": "proposeAutoRespond",
+            "priority": 100,
+        ]
+        XCTAssertTrue(providerIssues(valid).isEmpty, "\(providerIssues(valid))")
+
+        XCTAssertTrue(providerIssues(valid, permissions: ["palette"])
+            .contains { $0.path == "/museterm/permissions" })
+        XCTAssertTrue(providerIssues(["id": "agy-default", "kinds": ["unknown"], "export": "proposeAutoRespond"])
+            .contains { $0.path == "/museterm/autoRespondProviders/0/kinds" })
+        XCTAssertTrue(providerIssues(["id": "agy-default", "kinds": ["agy"], "export": "propose-auto"])
+            .contains { $0.path == "/museterm/autoRespondProviders/0/export" })
+        XCTAssertTrue(providerIssues(["id": "agy-default", "kinds": ["agy"], "export": "proposeAutoRespond", "priority": 999])
+            .contains { $0.path == "/museterm/autoRespondProviders/0/priority" })
+    }
+
     func testInstalledPluginCarriesScreenProviders() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("museterm-plugin-screen-\(UUID().uuidString)", isDirectory: true)
@@ -417,7 +446,7 @@ final class TerminalPluginManifestTests: XCTestCase {
         let plugin = TerminalPlugin(
             id: "@example/prefs", directory: URL(fileURLWithPath: "/tmp"), displayName: "Prefs",
             version: "0.1.0", permissions: ["palette"], commands: [], preferences: preferences,
-            screenProviders: [], suggestExport: nil, recordingExport: nil,
+            screenProviders: [], autoRespondProviders: [], suggestExport: nil, recordingExport: nil,
             enabled: true, source: "local", entry: "dist/index.js"
         )
         let key = "plugin.preferences.\(plugin.id)"

@@ -8,6 +8,7 @@ nonisolated enum TerminalPluginRunner {
     static let suggestionTimeout: TimeInterval = 2
     static let recordingTimeout: TimeInterval = 1
     static let screenTimeout: TimeInterval = 2
+    static let autoRespondTimeout: TimeInterval = 1
     private static let responseLimit = 64 * 1024
 
     enum Call: Equatable {
@@ -16,11 +17,20 @@ nonisolated enum TerminalPluginRunner {
         case recording(plugin: TerminalPlugin, event: TerminalPluginRecordingEvent)
         case screen(plugin: TerminalPlugin, provider: TerminalPluginScreenProvider,
                     kind: TerminalAgentKind, screen: String, tab: TerminalPluginTabContext)
+        case autoRespond(
+            plugin: TerminalPlugin,
+            provider: TerminalPluginAutoRespondProvider,
+            kind: TerminalAgentKind,
+            approvalKind: TerminalAgentApprovalKind,
+            subject: String,
+            riskLevel: String,
+            selectedNumber: Int
+        )
 
         var plugin: TerminalPlugin {
             switch self {
             case .command(let plugin, _, _, _), .suggest(let plugin, _, _), .recording(let plugin, _),
-                 .screen(let plugin, _, _, _, _):
+                 .screen(let plugin, _, _, _, _), .autoRespond(let plugin, _, _, _, _, _, _):
                 return plugin
             }
         }
@@ -31,6 +41,7 @@ nonisolated enum TerminalPluginRunner {
             case .suggest: return TerminalPluginRunner.suggestionTimeout
             case .recording: return TerminalPluginRunner.recordingTimeout
             case .screen: return TerminalPluginRunner.screenTimeout
+            case .autoRespond: return TerminalPluginRunner.autoRespondTimeout
             }
         }
 
@@ -40,6 +51,7 @@ nonisolated enum TerminalPluginRunner {
             case .suggest: return "suggest"
             case .recording: return "recording"
             case .screen: return "screen"
+            case .autoRespond: return "autoRespond"
             }
         }
     }
@@ -60,6 +72,9 @@ nonisolated enum TerminalPluginRunner {
         guard plugin.enabled else { throw TerminalPluginError.disabled(plugin.displayName) }
         if case .screen = call, !plugin.permissions.contains("agent.screen.read") {
             throw TerminalPluginError.missingPermission("agent.screen.read")
+        }
+        if case .autoRespond = call, !plugin.permissions.contains("agent.auto_respond") {
+            throw TerminalPluginError.missingPermission("agent.auto_respond")
         }
         guard FileManager.default.isExecutableFile(atPath: nodeExecutable.path) else {
             throw TerminalPluginError.failed(L10n.string("plugin.error.node"))
@@ -163,6 +178,8 @@ nonisolated enum TerminalPluginRunner {
             return .message(title: "", body: nil)
         case .screen:
             return .screen(try screenDetection(result))
+        case .autoRespond:
+            return .autoRespond(try autoRespondDecision(result))
         }
     }
 
@@ -229,7 +246,35 @@ nonisolated enum TerminalPluginRunner {
                     "environment": tab.environment,
                 ],
             ]
+        case let .autoRespond(_, provider, kind, approvalKind, subject, riskLevel, selectedNumber):
+            return [
+                "protocol": protocolVersion,
+                "export": provider.exportName,
+                "kind": kind.rawValue,
+                "approvalKind": approvalKind.rawValue,
+                "subject": String(subject.prefix(2_000)),
+                "riskLevel": riskLevel,
+                "selectedNumber": selectedNumber,
+                "preferences": preferenceValues(call.plugin),
+            ]
         }
+    }
+
+    private static func autoRespondDecision(_ result: [String: Any]) throws -> TerminalPluginAutoRespondDecision {
+        let allowed = Set(["decision", "reason"])
+        guard result.keys.allSatisfy(allowed.contains) else {
+            throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
+        }
+        guard let text = result["decision"] as? String,
+              let decision = TerminalPluginAutoRespondDecision(rawValue: text) else {
+            throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
+        }
+        if let reason = result["reason"] {
+            guard reason is String else {
+                throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
+            }
+        }
+        return decision
     }
 
     private static func screenDetection(_ result: [String: Any]) throws -> TerminalAgentScreenDetection {
@@ -383,6 +428,15 @@ nonisolated enum TerminalPluginRunner {
         reply({ jsonrpc: "2.0", id: request.id, result: { type: "message", title: "ok" } })
       } else if (request.method === "screen") {
         reply({ jsonrpc: "2.0", id: request.id, result: await exported({ kind: params.kind, screen: params.screen, bounds: params.bounds, tab: params.tab }) })
+      } else if (request.method === "autoRespond") {
+        reply({ jsonrpc: "2.0", id: request.id, result: await exported({
+          kind: params.kind,
+          approvalKind: params.approvalKind,
+          subject: params.subject,
+          riskLevel: params.riskLevel,
+          selectedNumber: params.selectedNumber,
+          preferences: params.preferences ?? {},
+        }) })
       } else {
         reply({ jsonrpc: "2.0", id: request.id, error: { code: -32601, message: "method" } })
       }

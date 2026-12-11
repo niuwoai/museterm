@@ -747,6 +747,26 @@ struct SettingsView: View {
 
             Toggle(L10n.string("settings.notifications.enabled"), isOn: $preferences.notificationsEnabled)
             Toggle(L10n.string("settings.agent_monitoring"), isOn: $preferences.agentMonitoringEnabled)
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(L10n.string("settings.agent_auto_respond"), isOn: $preferences.agentAutoRespondEnabled)
+                Text(L10n.string("settings.agent_auto_respond.help"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(L10n.string("settings.agent_auto_respond.denied_tools"))
+                    .font(.caption.weight(.semibold))
+                TextEditor(text: $preferences.agentAutoRespondDeniedTools)
+                    .font(.system(.caption, design: .monospaced))
+                    .frame(minHeight: 64, maxHeight: 90)
+                    .scrollContentBackground(.hidden)
+                    .background(preferences.skin.controlFill)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(preferences.skin.hairline, lineWidth: 1)
+                    )
+            }
+            .disabled(!preferences.agentMonitoringEnabled)
             Toggle(L10n.string("settings.notifications.agent_attention"), isOn: $preferences.notifyAgentAttention)
             Toggle(L10n.string("settings.notifications.inactive_tab_badges"), isOn: $preferences.showInactiveTabNotificationBadges)
                 .disabled(!preferences.notificationsEnabled)
@@ -1475,6 +1495,7 @@ struct SettingsView: View {
         case "ai.suggest": return L10n.string("plugin.permission.ai_suggest")
         case "recording.observe": return L10n.string("plugin.permission.recording_observe")
         case "agent.screen.read": return L10n.string("plugin.permission.agent_screen_read")
+        case "agent.auto_respond": return L10n.string("plugin.permission.agent_auto_respond")
         default: return L10n.string("plugin.permission.unknown")
         }
     }

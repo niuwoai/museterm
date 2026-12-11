@@ -1691,6 +1691,9 @@
 "agent.reason.commandEnded" = "Launch command ended; task outcome unknown";
 "agent.reason.foregroundLost" = "Foreground identity unconfirmed";
 "settings.agent_monitoring" = "Agent state and attention tracking";
+"settings.agent_auto_respond" = "Auto-approve Agent command and tool prompts";
+"settings.agent_auto_respond.help" = "When on, MuseTerm can press the selected Yes option for local agy approval menus. Dangerous commands and listed MCP tools are skipped. Off by default.";
+"settings.agent_auto_respond.denied_tools" = "Never auto-approve these MCP tools (one name or prefix per line)";
 "settings.notifications.agent_attention" = "Notify when an Agent needs attention";
 "attention.entry" = "Needs attention (%d)";
 "attention.title" = "Pending items";
@@ -1835,6 +1838,7 @@
 "plugin.permission.ai_suggest" = "Adds candidates beside the built-in ones. It can see the tab's user, host, directory and shell.";
 "plugin.permission.recording_observe" = "After a recording is saved, receives its title, event count and flags, never the keystrokes.";
 "plugin.permission.agent_screen_read" = "Reads the live tail of tabs where a declared agent is in the foreground: at most 16 non-empty lines and 8192 characters, never scrollback history. It can contain anything shown on screen, including secrets echoed while typing. MuseTerm sends it only to this plugin's sandboxed process, but the plugin's own code and logs may retain it.";
+"plugin.permission.agent_auto_respond" = "May propose automatically answering a recognized Agent approval menu. MuseTerm still decides whether to send the selected Yes choice, applies denylists, and never lets the plugin type arbitrary keys.";
 "plugin.permission.unknown" = "Unrecognized permission.";
 "plugin.permission.review_required" = "Permissions changed. Confirm them again to enable this plugin.";
 "plugin.screen.debug.action" = "Test on current screen";

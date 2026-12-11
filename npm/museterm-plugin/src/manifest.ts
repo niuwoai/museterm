@@ -9,6 +9,7 @@ export const pluginPermissions = [
   "ai.suggest",
   "recording.observe",
   "agent.screen.read",
+  "agent.auto_respond",
 ] as const
 
 export type PluginPermission = (typeof pluginPermissions)[number]
@@ -23,6 +24,13 @@ export interface PluginScreenProvider {
   export: string
   /** The plugin's own classifier rules version, for logs and diagnostics. */
   ruleVersion?: number
+  priority?: number
+}
+
+export interface PluginAutoRespondProvider {
+  id: string
+  kinds: readonly AgentScreenKind[]
+  export: string
   priority?: number
 }
 
@@ -90,6 +98,7 @@ export interface PluginManifest {
     onFinished: string
   }
   screenProviders?: readonly PluginScreenProvider[]
+  autoRespondProviders?: readonly PluginAutoRespondProvider[]
 }
 
 export interface PluginPackage {
@@ -241,6 +250,12 @@ function permissionIssues(manifest: PluginManifest): ManifestIssue[] {
       message: "声明了屏幕分类就必须有 agent.screen.read 权限",
     })
   }
+  if (manifest.autoRespondProviders !== undefined && !granted.has("agent.auto_respond")) {
+    issues.push({
+      path: "/museterm/permissions",
+      message: "声明了自动应答就必须有 agent.auto_respond 权限",
+    })
+  }
   return issues
 }
 
@@ -267,6 +282,13 @@ function duplicateIssues(manifest: PluginManifest): ManifestIssue[] {
       manifest.screenProviders?.map((provider) => provider.id) ?? [],
       "/museterm/screenProviders",
       "屏幕分类器 id 重复",
+    ),
+  )
+  issues.push(
+    ...duplicates(
+      manifest.autoRespondProviders?.map((provider) => provider.id) ?? [],
+      "/museterm/autoRespondProviders",
+      "自动应答器 id 重复",
     ),
   )
   manifest.preferences?.forEach((preference, index) => {
