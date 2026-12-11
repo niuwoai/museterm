@@ -13,7 +13,6 @@ final class TerminalSidebarRowState: ObservableObject {
         var labels: Labels
         var shellName: String?
         var agent: TerminalAgentBadge.Presentation?
-        var agentTaskID: String? = nil
         var agentSessionTitle: String? = nil
         var contextTags: [String] = []
         var isRunning: Bool

@@ -549,13 +549,6 @@ struct TabRowView: View {
     var contextMenuContent: AnyView? = nil
     @State private var isHovering = false
 
-    private var displayTitle: String {
-        if let taskID = tab.value.agentTaskID, !taskID.isEmpty {
-            return taskID
-        }
-        return tab.value.labels.title
-    }
-
     var body: some View {
         HStack(spacing: 8) {
             Circle()
@@ -575,7 +568,7 @@ struct TabRowView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     TabTitleScroller(
-                        title: displayTitle,
+                        title: tab.value.labels.title,
                         font: .caption.weight(.semibold)
                     )
                     if let shortcutNumber {
