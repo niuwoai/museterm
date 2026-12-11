@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.274.0] - 2026-12-11
+
+### Added
+- **Agent 屏幕分类器插件与审批自动应答**（#95、#103）：开放常驻 Agent 屏幕分类器插件运行时、调试入口、权限变化重新确认提示，以及默认关闭的闭集审批自动应答能力（`agent.auto_respond`、危险命令/工具黑名单与 `@niuwoai/museterm-agy-auto-respond` 示例插件）。
+- **CLI 安装/更新体验与长标题悬停滚动**（#98、#100）：完善 CLI 版本可见性与安装更新流程；侧栏长标题超出宽度时悬停自动循环滚动显示全文。
+- **独立网页示例：软糖森林 1.2.0-rc1**：完整 Web Audio 合成音效、共享静音/音量控制与状态上报。
+
+### Fixed
+- **大幅降低日常运行与空闲时 CPU 占用**（#104）：
+  - `TerminalToolBridge.writeState` 跳过对已预脱敏 `screen` / `history` 的二次 JSON 脱敏扫描，保留其余字段兜底脱敏。
+  - `stateSignature` 改为基于 Agent 语义证据字段签名，不再因 1 秒心跳刷新 `updatedAt` 触发空闲持续重写 `state.json`，并恢复 `refreshStateSynchronously` 的 O(1) 时间戳刷新快路径。
+  - `TerminalHostController.toolSnapshot` 按标签 `contentRevision` 缓存脱敏结果、`maxCharacters <= 0` 直接短路、长历史仅对带 4KB 重叠缓冲的尾部切片脱敏。
+  - `TerminalSecretBoundary` / `RunbookSensitiveRedactor` 的 17 条正则增加零漏报 UTF-8 字节预检快路径。
+  - `TerminalProjectLeaf` 改为观察去重后的 `sidebarRow`，消除输出帧与 Agent 心跳导致的分屏叶节点高频 SwiftUI 布局重绘。
+- **侧栏标签主标题保持显示目录名**：移除 `agentTaskID` 覆盖主标题的逻辑，避免运行中的 Agent 上报 UUID 遮挡目录名；人类可读的任务标题继续展示在第二行。
+- **Agent 自动应答与 MCP/CLI 稳定性修复**（#99、#101、#103）：修复本机 Mobile Control runtime 误拦自动应答与短租约释放问题；恢复 MCP `ToolError` 顶层 `message` 与稳定错误码；未变化状态刷新不重建全量快照；runtime 仅接管终端权威时保留本地 Agent 审批。
+
+### Changed
+- 正式发布版本 **1.274.0**（Build **446**）。
+
 ## [1.274.0-rc12] - 2026-12-11
 
 ### Fixed
