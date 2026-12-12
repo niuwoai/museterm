@@ -1,10 +1,10 @@
 # MuseTerm
 
-**专为 AI 时代打造的 macOS 终端——快捷录制、多 Harness 管理、会话隧道，一个都不少。**
+**专为 AI 时代打造的 macOS 终端——快捷录制、多 Harness 管理、连按 Ctrl 出命令、会话隧道，一个都不少。**
 
 MuseTerm 是一个轻快的 macOS 多标签终端应用，使用 SwiftUI 构建，SwiftTerm 提供终端内核。它不只是另一个终端模拟器：当你在多个 AI Agent 之间切换、在多台服务器之间跳转、在重复操作和临时命令之间反复横跳时，MuseTerm 把那些真正卡你的环节逐个解决掉。
 
-> A lightweight macOS multi-tab terminal built for the AI era. Quick-record shortcuts, multi-agent sidebar with live status, session tunneling through nested SSH hops, rz/sz file transfer, and MCP-based AI takeover — all in one native app.
+> A lightweight macOS multi-tab terminal built for the AI era. Quick-record shortcuts, multi-agent sidebar with live status, double-Control AI command assist, session tunneling through nested SSH hops, rz/sz file transfer, and MCP-based AI takeover — all in one native app.
 
 ## 杀手锏
 
@@ -38,7 +38,13 @@ Mac 本机也支持把运行中的标签分离为**无边框悬浮面板**，进
 
 [移动端接入说明](docs/MOBILE_LAN_CONTINUATION.md)
 
-### 4. AI 操作终端：你登服务器，AI 执行操作
+### 4. 连按两次 Ctrl：下方浮出 AI 命令辅助
+
+终端里连按两次 `Control`，下方浮出 AI 辅助输入条。用自然语言说需求，MuseTerm 会结合当前目录、SSH 目标、用户和 shell 环境，生成最多两条可直接填入的命令候选。
+
+例如输入「查找大于 20M 的文件」，就会得到对应的 `find` 命令，并附带解释与风险等级；点「填入当前终端」只写入文本、不自动回车，执行权始终在你手里。可在设置 › 行为改为双击 `Shift`，或关闭该快捷键。
+
+### 5. AI 操作终端：你登服务器，AI 执行操作
 
 通过 MCP 协议，AI Agent 可以读取终端内容、接管指定标签并执行命令——而整个过程在 MuseTerm 中**全程可见**。
 
@@ -52,7 +58,7 @@ Mac 本机也支持把运行中的标签分离为**无边框悬浮面板**，进
 
 详见下方 [与 AI 共用一个终端](#与-ai-共用一个终端) 章节。
 
-### 5. 密钥管理：AI 拿不到明文
+### 6. 密钥管理：AI 拿不到明文
 
 MuseTerm 内置密钥管理，**模型永远接触不到受管密钥的明文**。
 
@@ -108,7 +114,7 @@ MCP 的基本调用顺序是 `help` → `list_tabs` → `read_screen` → `takeo
 - **悬浮终端面板**：运行中标签可分离为无边框悬浮面板，进程保活，置顶/收回/关闭。
 - **命令搜索与诊断**：结构化命令块、失败命令首条诊断行、`risk:dangerous` 等过滤 token，支持 AI Explain。
 - **任务与端口面板**：本机监听端口扫描、进程搜索、PID 详情、端口扫描/进程列表/SIGTERM/SIGKILL 填入终端。
-- **AI 自然语言命令辅助**：双击 `Control` 唤起，自然语言生成命令候选，显示上下文、解释和风险等级。
+- **AI 自然语言命令辅助**：终端内连按两次 `Control`，下方浮出输入条；用自然语言描述目标（如「查找大于 20M 的文件」）生成命令候选，展示上下文、解释与风险等级，仅填入不自动执行。
 - **Runbook 导出与回放**：命令块生成 Markdown，参数化回放脚本，脱敏输出，逐步确认。
 - **40 款皮肤**：Catppuccin、Tokyo Night、Rosé Pine、Gruvbox 等，ANSI 16 色随皮肤联动。
 - **安全确认**：多行粘贴确认、高危命令规则、右键选区菜单（复制/转义/AI 解释）。
