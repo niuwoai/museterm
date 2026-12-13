@@ -7,7 +7,7 @@ import SwiftUI
 final class FocusableLocalProcessTerminalView: LocalProcessTerminalView {
     var externalIsRunning: (() -> Bool)?
     var externalSend: (([UInt8], Bool) -> Bool)?
-    var externalPaste: ((_ framedBytes: [UInt8], _ textBytes: [UInt8]) -> Bool)?
+    var externalPaste: ((_ text: String, _ bracketed: Bool) -> Bool)?
     /// Asked before a paste is written. Returning true means the paste was handled, so the text
     /// paste must not also run.
     var onPaste: (() -> Bool)?
@@ -757,18 +757,13 @@ final class FocusableLocalProcessTerminalView: LocalProcessTerminalView {
         _ = sendPaste(NSPasteboard.general.string(forType: .string) ?? "")
     }
 
-    /// Preserve one user decision and one write ACK for the complete paste.
-    /// Validation/recording use text only; the PTY receives the complete frame.
+    /// Let the runtime queue validate the whole paste before framing any part of it.
     @discardableResult
     func sendPaste(_ text: String) -> Bool {
         didSendLastInput = false
         guard !isReplayingHistoricalOutput, !text.isEmpty, let externalPaste else { return false }
         unmarkText()
-        let textBytes = Array(text.utf8)
-        let framed = terminalInputStateSnapshot()?.bracketedPasteMode == true
-            ? EscapeSequences.bracketedPasteStart + textBytes + EscapeSequences.bracketedPasteEnd
-            : textBytes
-        guard externalPaste(framed, textBytes) else { return false }
+        guard externalPaste(text, terminalInputStateSnapshot()?.bracketedPasteMode == true) else { return false }
         onProcessInputSent?()
         didSendLastInput = true
         return true

@@ -8,7 +8,7 @@ struct TerminalRuntimeIssueView: View {
             HStack(spacing: 10) {
                 Text(L10n.string("runtime.issue.\(issue.rawValue)"))
                 Spacer()
-                if [.outputGap, .inputRejected, .inputTooLarge, .sessionReopened].contains(issue) {
+                if issue.isInputIssue || issue == .outputGap || issue == .sessionReopened {
                     Button(L10n.string("runtime.dismiss")) {
                         if issue == .sessionReopened { session.runtimeSessionWasReopened = false }
                         else { session.runtimeConnectionIssue = nil }

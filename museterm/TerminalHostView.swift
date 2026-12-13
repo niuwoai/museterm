@@ -2418,7 +2418,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         }, committed: { [weak self, weak handle] bytes, source, response in
             guard let self, let handle, self.runtimeHandle === handle else { return }
             self.runtimeInputErrorCode = nil
-            if self.session?.runtimeConnectionIssue == .inputRejected || self.session?.runtimeConnectionIssue == .inputTooLarge {
+            if self.session?.runtimeConnectionIssue?.isInputIssue == true {
                 self.session?.runtimeConnectionIssue = nil
             }
             let echo = response.echoEnabled == true
@@ -2458,8 +2458,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         }, committedMouseEvent: { [weak self, weak handle] _ in
             guard let self, let handle, self.runtimeHandle === handle else { return }
             self.runtimeInputErrorCode = nil
-            if self.session?.runtimeConnectionIssue == .inputRejected
-                || self.session?.runtimeConnectionIssue == .inputTooLarge {
+            if self.session?.runtimeConnectionIssue?.isInputIssue == true {
                 self.session?.runtimeConnectionIssue = nil
             }
         })
@@ -2481,12 +2480,13 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             }
             return accepted
         }
-        terminalView.externalPaste = { [weak self, weak handle] bytes, text in
+        terminalView.externalPaste = { [weak self, weak handle] text, bracketed in
             guard let self, let handle, self.runtimeHandle === handle else { return false }
-            let accepted = self.runtimeInputQueue?.enqueue(bytes, source: .human, owner: nil, validationBytes: text) == true
+            let accepted = self.runtimeInputQueue?.enqueuePaste(text, bracketed: bracketed) == true
             if !accepted {
-                self.session?.runtimeConnectionIssue = TerminalRuntimeInputQueue.rejectedEnqueueIssue(
-                    connected: handle.connected, byteCount: bytes.count)
+                if !handle.connected { self.session?.runtimeConnectionIssue = .disconnected }
+                else if text.utf8.count > TerminalRuntimeInputQueue.maximumPasteBytes { self.session?.runtimeConnectionIssue = .pasteTooLarge }
+                else { self.session?.runtimeConnectionIssue = .inputRejected }
             }
             return accepted
         }
@@ -2542,7 +2542,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             guard let self, let handle, self.runtimeHandle === handle, let session = self.session else { consumed(); return }
             self.runtimeForegroundPID = response.foregroundPID
             if response.hasGap == true { session.runtimeConnectionIssue = .outputGap }
-            else if session.runtimeConnectionIssue != .inputRejected && session.runtimeConnectionIssue != .inputTooLarge {
+            else if session.runtimeConnectionIssue?.isInputIssue != true {
                 session.runtimeConnectionIssue = nil
             }
             if session.runtimeOwnsAgent || session.runtimeOwnsTerminalAttention {
@@ -2654,7 +2654,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
 
     private func runtimeInputFailed(_ error: Error) {
         runtimeInputErrorCode = (error as? TerminalRuntimeConnectionError)?.diagnosticCode ?? "input_rejected"
-        if error is TerminalAIControlError { session?.runtimeConnectionIssue = .inputRejected }
+        if runtimeInputErrorCode == "paste_interrupted" { session?.runtimeConnectionIssue = .pasteInterrupted }
+        else if error is TerminalAIControlError { session?.runtimeConnectionIssue = .inputRejected }
         else if case TerminalRuntimeConnectionError.rejected = error { session?.runtimeConnectionIssue = .inputRejected }
         else { session?.runtimeConnectionIssue = .disconnected }
     }

@@ -67,15 +67,25 @@ enum SafetyInputAnalyzer {
     ]
 
     static func isMultilinePaste(_ text: String) -> Bool {
-        guard text.count > 1 else { return false }
-        return nonEmptyLineCount(in: text) >= 2
+        nonEmptyLineCount(in: text, stoppingAt: 2) == 2
     }
 
-    static func nonEmptyLineCount(in text: String) -> Int {
-        text.components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .count
+    // Avoid allocating an array of strings for every line of a large paste.
+    static func nonEmptyLineCount(in text: String, stoppingAt limit: Int = .max) -> Int {
+        let newlines = CharacterSet.newlines
+        let whitespace = CharacterSet.whitespacesAndNewlines
+        var count = 0
+        var hasContent = false
+        for scalar in text.unicodeScalars {
+            if newlines.contains(scalar) {
+                hasContent = false
+            } else if !hasContent && !whitespace.contains(scalar) {
+                hasContent = true
+                count += 1
+                if count == limit { break }
+            }
+        }
+        return count
     }
 
     static func dangerousRule(for command: String, customRulesText: String) -> SafetyDangerousCommandRule? {
@@ -128,7 +138,7 @@ enum SafetyInputAnalyzer {
 
     static func preview(_ text: String) -> String {
         let limit = 4_000
-        guard text.count > limit else { return text }
+        guard text.index(text.startIndex, offsetBy: limit + 1, limitedBy: text.endIndex) != nil else { return text }
         return String(text.prefix(limit)) + "\n..."
     }
 

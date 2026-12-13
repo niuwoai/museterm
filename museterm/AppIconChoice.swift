@@ -37,7 +37,8 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
 
 enum AppIconManager {
     static func apply(_ choice: AppIconChoice) {
-        guard let image = choice.nsImage?.copy() as? NSImage else { return }
-        NSApplication.shared.applicationIconImage = image
+        // Never create NSApplication just to set an icon during startup.
+        guard let application = NSApp, let image = choice.nsImage?.copy() as? NSImage else { return }
+        application.applicationIconImage = image
     }
 }
