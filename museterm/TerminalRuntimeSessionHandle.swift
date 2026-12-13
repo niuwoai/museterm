@@ -2,6 +2,11 @@ import Foundation
 
 enum TerminalRuntimePresentationIssue: String {
     case connecting, reconnecting, disconnected, sessionEnded, sessionReopened, outputGap, inputRejected, inputTooLarge
+    case pasteTooLarge, pasteInterrupted
+
+    var isInputIssue: Bool {
+        [.inputRejected, .inputTooLarge, .pasteTooLarge, .pasteInterrupted].contains(self)
+    }
 }
 
 nonisolated struct TerminalRuntimeInputPreparation {

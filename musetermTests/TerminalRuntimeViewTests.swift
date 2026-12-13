@@ -1914,6 +1914,74 @@ final class TerminalRuntimeViewTests: XCTestCase {
         XCTAssertNil(session.runtimeConnectionIssue)
     }
 
+    func testPasteChunksKeepUTF8AndOnlyOnePairOfBrackets() {
+        let limit = TerminalRuntimeLimits.maximumOutputBytes
+        for bracketed in [true, false] {
+            let framing = bracketed ? EscapeSequences.bracketedPasteStart.count + EscapeSequences.bracketedPasteEnd.count : 0
+            for count in [limit - framing, limit - framing + 1, TerminalRuntimeInputQueue.maximumPasteBytes] {
+                var bytes = Array(repeating: UInt8(65), count: count)
+                let split = limit - framing - 1
+                let sample = "中🙂".utf8
+                if split + sample.count <= bytes.count {
+                    bytes.replaceSubrange(split..<(split + sample.count), with: sample)
+                }
+                var received = Data()
+                var offset = 0
+                while offset < count {
+                    let (chunk, end) = TerminalRuntimeInputQueue.pasteChunk(bytes, bracketed: bracketed, offset: offset)
+                    guard end > offset else { return XCTFail("Paste stalled") }
+                    XCTAssertLessThanOrEqual(chunk.count, limit)
+                    XCTAssertNotNil(String(data: chunk, encoding: .utf8))
+                    received.append(chunk)
+                    offset = end
+                }
+                var expected = Data()
+                if bracketed { expected.append(contentsOf: EscapeSequences.bracketedPasteStart) }
+                expected.append(contentsOf: bytes)
+                if bracketed { expected.append(contentsOf: EscapeSequences.bracketedPasteEnd) }
+                XCTAssertEqual(received, expected)
+            }
+        }
+    }
+
+    func testLargePasteUsesOneApprovalAndKeepsReturnAfterClosingBracket() async throws {
+        let (root, helper) = try await startService()
+        let session = TerminalSession(sequence: 1)
+        let capture = root.appendingPathComponent("received")
+        attach(session, launch: .init(executable: "/bin/sh",
+            arguments: ["-c", "stty raw -echo; printf '__PASTE_READER__'; exec cat > received"],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TERM": "xterm-256color"],
+            directory: root.path), root: root, helper: helper)
+        try await waitUntil("raw PTY ready") { session.controller.visibleScreenText().contains("__PASTE_READER__") }
+        let handle = try XCTUnwrap(session.controller.runtimeHandle)
+        let text = String(repeating: "终端🙂\n", count: 32_768)
+        let bytes = Array(text.utf8)
+        var approvals = [Int]()
+        var commits = [Int]()
+        let queue = TerminalRuntimeInputQueue(handle: handle, approve: { data, _, source, _, _ in
+            XCTAssertEqual(source, .human)
+            approvals.append(data.count)
+            return true
+        }, committed: { data, _, _ in commits.append(data.count) },
+           failed: { error in XCTFail("Paste failed: \(error)") })
+        defer { queue.cancel() }
+        let terminal = try XCTUnwrap(session.controller.container.subviews.compactMap { $0 as? FocusableLocalProcessTerminalView }.first)
+        XCTAssertFalse(terminal.sendPaste(String(repeating: "🙂", count: TerminalRuntimeInputQueue.maximumPasteBytes / 4 + 1)))
+        XCTAssertEqual(session.runtimeConnectionIssue, .pasteTooLarge)
+        XCTAssertFalse(queue.enqueue(bytes, source: .human, owner: nil))
+        XCTAssertFalse(queue.enqueue(bytes, source: .ai, owner: "tool"))
+        XCTAssertTrue(queue.enqueuePaste(text, bracketed: true))
+        XCTAssertFalse(queue.enqueuePaste(text, bracketed: false))
+        XCTAssertTrue(queue.enqueue([13], source: .human, owner: nil))
+        let expected = Data(EscapeSequences.bracketedPasteStart + bytes + EscapeSequences.bracketedPasteEnd + [13])
+        try await waitUntil("paste and Return delivered") {
+            commits.count == 2 && (try? Data(contentsOf: capture).count) == expected.count
+        }
+        XCTAssertEqual(try Data(contentsOf: capture), expected)
+        XCTAssertEqual(approvals, [bytes.count, 1])
+        XCTAssertEqual(commits, approvals)
+    }
+
     func testBracketedPasteIntoCleanInteractiveZshExecutesOnlyAfterReturn() async throws {
         let (root, helper) = try await startService()
         let session = TerminalSession(sequence: 1)

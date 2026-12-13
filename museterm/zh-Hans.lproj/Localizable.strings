@@ -1756,6 +1756,8 @@
 "project.show_terminal" = "显示";
 "runtime.dismiss" = "关闭提示";
 "runtime.issue.inputRejected" = "输入未发送，请检查当前终端的控制归属。";
+"runtime.issue.pasteTooLarge" = "粘贴文本超过 8 MiB，未发送。请分段粘贴。";
+"runtime.issue.pasteInterrupted" = "粘贴中断，部分内容可能已写入。请先检查终端中的输入。";
 "runtime.issue.inputTooLarge" = "输入过大，尚未发送；请分段粘贴。";
 "runtime.workspace.save_failed" = "无法保存终端工作区";
 "runtime.workspace.exit_cancelled" = "MuseTerm 已保留窗口，请检查磁盘空间和目录权限后再次退出。后台终端未被关闭。";

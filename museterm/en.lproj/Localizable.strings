@@ -1756,6 +1756,8 @@
 "project.show_terminal" = "Show";
 "runtime.dismiss" = "Dismiss";
 "runtime.issue.inputRejected" = "Input was not sent. Check who currently controls this terminal.";
+"runtime.issue.pasteTooLarge" = "Text exceeds the 8 MiB paste limit. Nothing was sent. Paste it in smaller parts.";
+"runtime.issue.pasteInterrupted" = "Paste interrupted. Check the terminal for partial input before continuing.";
 "runtime.issue.inputTooLarge" = "Input was too large and was not sent. Paste it in smaller parts.";
 "runtime.workspace.save_failed" = "Could not save terminal workspace";
 "runtime.workspace.exit_cancelled" = "MuseTerm has kept this window open. Check available disk space and folder access, then quit again. Background terminals have not been closed.";

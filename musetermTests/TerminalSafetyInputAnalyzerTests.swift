@@ -9,6 +9,13 @@ final class TerminalSafetyInputAnalyzerTests: XCTestCase {
         XCTAssertEqual(SafetyInputAnalyzer.nonEmptyLineCount(in: "a\n \nb\nc"), 3)
     }
 
+    func testLargePasteCountsNonEmptyLinesAcrossUnicodeSeparators() {
+        let text = String(repeating: " \r\n\t\u{2028}中文🙂\u{0085}", count: 50_000)
+        XCTAssertTrue(SafetyInputAnalyzer.isMultilinePaste(text))
+        XCTAssertEqual(SafetyInputAnalyzer.nonEmptyLineCount(in: text), 50_000)
+        XCTAssertFalse(SafetyInputAnalyzer.isMultilinePaste(String(repeating: "\n", count: 100_000) + "最后一行"))
+    }
+
     func testBuiltInDangerousRulesMatchCommonHighRiskCommands() {
         XCTAssertNotNil(SafetyInputAnalyzer.dangerousRule(for: "sudo rm -rf /tmp/build", customRulesText: ""))
         XCTAssertNotNil(SafetyInputAnalyzer.dangerousRule(for: "kubectl delete deployment api", customRulesText: ""))
