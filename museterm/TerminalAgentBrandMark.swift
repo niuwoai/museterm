@@ -45,24 +45,35 @@ struct TerminalAgentBrandMark: View {
     var body: some View {
         if let image {
             if surface == .cli {
-                HStack(spacing: 2) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 5, weight: .bold))
-                        .foregroundStyle(.secondary)
-                    logo(image)
-                }
-                .padding(.horizontal, 4).padding(.vertical, 3)
-                .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 5))
-                .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(.primary.opacity(0.12), lineWidth: 0.75) }
-                .fixedSize()
+                cliCarrier { logo(image) }
             } else {
                 logo(image)
+            }
+        } else if surface == .cli, identifier.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) == "agy" {
+            cliCarrier {
+                Text("AGY")
+                    .font(.system(size: max(8, round(size * 0.56)), weight: .semibold, design: .rounded))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
             }
         } else {
             Text(brand?.name ?? identifier)
                 .font(.caption2.weight(.medium)).lineLimit(1)
                 .truncationMode(.tail)
         }
+    }
+
+    private func cliCarrier<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 2) {
+            Image(systemName: "chevron.right")
+                .font(.system(size: 5, weight: .bold))
+                .foregroundStyle(.secondary)
+            content()
+        }
+        .padding(.horizontal, 4).padding(.vertical, 3)
+        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 5))
+        .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(.primary.opacity(0.12), lineWidth: 0.75) }
+        .fixedSize()
     }
 
     private func logo(_ image: NSImage) -> some View {

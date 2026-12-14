@@ -46,13 +46,18 @@ final class TerminalAgentReliabilityTests: XCTestCase {
     func testApprovalRegressionCorpusDoesNotTurnLogsIntoCompletions() {
         let positives = ["Do you want to proceed?\n❯ 1. Yes\n2. No", "Would you like to run the following command?\n› 1. Yes, proceed (y)\n3. No, and tell Codex", "是否继续？\n❯ 1. 是\n2. 否"]
         let negatives = ["All done. Tests passed", "Do you want to proceed?", "README\n1. Yes\n2. No", "thinking…", "?", "❯ 1. Yes\n2. No", "Do you want to proceed?\n❯ 1. Yes", "是否继续？\n1. 是\n2. 否"]
-        for kind: TerminalAgentKind in [.claude, .codex] {
+        for kind: TerminalAgentKind in [.claude, .codex, .agy] {
             for text in positives { XCTAssertEqual(TerminalAgentScreenRules.detect(kind: kind, screen: text).blockReason, .approval) }
             for text in negatives { XCTAssertEqual(TerminalAgentScreenRules.detect(kind: kind, screen: text).activity, .unknown) }
             for text in positives {
                 let scrolledAway = text + String(repeating: "\nordinary log", count: 20)
                 XCTAssertEqual(TerminalAgentScreenRules.detect(kind: kind, screen: scrolledAway).activity, .unknown)
             }
+        }
+        for sample in TerminalAgentScreenRules.agyApprovalReferenceSamples {
+            XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .agy, screen: sample).blockReason, .approval)
+            let scrolledAway = sample + String(repeating: "\nordinary log", count: 20)
+            XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .agy, screen: scrolledAway).activity, .unknown)
         }
     }
 
