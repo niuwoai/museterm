@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.274.1-rc1] - 2026-12-15
+
+### Fixed
+- **更新弹窗发布说明渲染 Markdown**：some.im appcast 在 `<description>` 内嵌 Markdown 但缺少 `sparkle:descriptionFormat="markdown"` 属性，Sparkle 把发布说明当纯文本展示，更新弹窗中直接显示 `###`、`-`、`**` 等原始标记。现在更新控制器在展示前检测 Markdown 并用系统 `AttributedString(markdown:)` 解析器重新渲染：标题按级别加粗放大、列表项缩进、加粗/斜体/行内代码转换为真实字体属性；纯文本说明不处理，解析失败也回退到 Sparkle 原始输出，不影响更新流程。
+
+### Changed
+- 版本更新为 **1.274.1-rc1**（Build **447**）。
+
 ## [1.274.0] - 2026-12-11
 
 ### Added
