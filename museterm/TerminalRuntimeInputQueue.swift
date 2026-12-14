@@ -20,6 +20,12 @@ final class TerminalRuntimeInputQueue {
         let isBuiltInSSHTrackingHook: Bool
         let inputTimeout: TimeInterval?
         let completion: ((Result<Void, Error>) -> Void)?
+        var bracketedPaste = false
+
+        // A single large clipboard item has its own budget. It must not
+        // exhaust the ordinary queue and cause the next Return to be lost.
+        var isLargePaste: Bool { bytes.count > TerminalRuntimeLimits.maximumOutputBytes }
+        var ordinaryByteCount: Int { isLargePaste ? 0 : bytes.count }
     }
     private let handle: TerminalRuntimeSessionHandle
     private let approve: ([UInt8], Bool, TerminalRuntimeInputSource, String?, Bool) -> Result<Void, Error>
@@ -32,6 +38,7 @@ final class TerminalRuntimeInputQueue {
     private var active = false
     private var stopped = false
     private static let maximumRequests = 256
+    static let maximumPasteBytes = 8 * 1_024 * 1_024
 
     static func rejectedEnqueueIssue(connected: Bool, byteCount: Int) -> TerminalRuntimePresentationIssue {
         guard connected else { return .disconnected }
@@ -68,6 +75,30 @@ final class TerminalRuntimeInputQueue {
         self.failed = failed
         self.approveMouseEvent = approveMouseEventWithError
         self.committedMouseEvent = committedMouseEvent
+    }
+
+    /// Only the local clipboard gets a larger budget. Keep one copy of the UTF-8
+    /// text for approval and recording, and frame it lazily after approval.
+    @discardableResult
+    func enqueuePaste(_ text: String, bracketed: Bool,
+                      completion: ((Result<Void, Error>) -> Void)? = nil) -> Bool {
+        guard !stopped, handle.connected, let info = handle.info, info.running,
+              !text.isEmpty, text.utf8.count <= Self.maximumPasteBytes,
+              pending.count < Self.maximumRequests else { return false }
+        if text.utf8.count > TerminalRuntimeLimits.maximumOutputBytes {
+            guard !pending.contains(where: \.isLargePaste) else { return false }
+        } else {
+            guard pendingBytes + text.utf8.count <= TerminalRuntimeLimits.maximumFrameBytes else { return false }
+        }
+        let bytes = Array(text.utf8)
+        var item = Pending(bytes: bytes, validationBytes: bytes, source: .human, owner: nil,
+                           generation: info.generation, controlEpoch: info.controlEpoch, deferControlEpoch: false,
+                           isMouseEvent: false, isBuiltInSSHTrackingHook: false, inputTimeout: nil, completion: completion)
+        item.bracketedPaste = bracketed
+        pendingBytes += item.ordinaryByteCount
+        pending.append(item)
+        drain()
+        return true
     }
 
     @discardableResult
@@ -147,6 +178,10 @@ final class TerminalRuntimeInputQueue {
         }
         // A modal approval can run a nested event loop and cancel/replace us.
         guard !stopped, pending.first?.id == item.id else { return }
+        if item.bracketedPaste || item.isLargePaste {
+            sendPasteChunk(item, preparation: preparation, offset: 0, echoEnabled: preparation.echoEnabled)
+            return
+        }
         let pinned: TerminalRuntimeSessionInfo? = item.deferControlEpoch ? preparation.session : nil
         let sendError = handle.sendPreparedWithError(Data(item.bytes), preparation: preparation, source: item.source, owner: item.owner, expected: pinned, inputTimeout: item.inputTimeout) { [weak self] result in
             guard let self, !self.stopped, self.pending.first?.id == item.id else { return }
@@ -159,9 +194,71 @@ final class TerminalRuntimeInputQueue {
         if let sendError { finish(item, result: .failure(sendError)) }
     }
 
+    /// All writes use the same foreground process, echo mode, generation and
+    /// control epoch. The next queued key cannot run between paste fragments.
+    private func sendPasteChunk(_ item: Pending, preparation: TerminalRuntimeInputPreparation,
+                                offset: Int, echoEnabled: Bool, stalledSince: TimeInterval? = nil) {
+        guard !stopped, pending.first?.id == item.id else { return }
+        let (data, end) = Self.pasteChunk(item.bytes, bracketed: item.bracketedPaste, offset: offset)
+        let accepted = handle.sendPrepared(data, preparation: preparation, source: .human, owner: nil) { [weak self] result in
+            guard let self, !self.stopped, self.pending.first?.id == item.id else { return }
+            switch result {
+            case .success(var response):
+                let echo = echoEnabled && response.echoEnabled == true
+                if end < item.bytes.count {
+                    self.sendPasteChunk(item, preparation: preparation, offset: end, echoEnabled: echo)
+                } else {
+                    response.echoEnabled = echo
+                    self.committed(item.validationBytes, .human, response)
+                    self.finish(item, result: .success(()))
+                }
+            case .failure(let error):
+                // RuntimeSession rejects a full input buffer before reserving a
+                // sequence or writing bytes. Never retry ambiguous transport failures.
+                let now = ProcessInfo.processInfo.systemUptime
+                if case TerminalRuntimeConnectionError.rejected("resource_limit") = error,
+                   now - (stalledSince ?? now) < TerminalRuntimeLimits.requestDeadline {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+                        self?.sendPasteChunk(item, preparation: preparation, offset: offset,
+                                             echoEnabled: echoEnabled, stalledSince: stalledSince ?? now)
+                    }
+                } else {
+                    self.failPaste(item, offset: offset, error: error)
+                }
+            }
+        }
+        if !accepted { failPaste(item, offset: offset, error: TerminalAIControlError.inputRejected) }
+    }
+
+    static func pasteChunk(_ bytes: [UInt8], bracketed: Bool, offset: Int) -> (Data, Int) {
+        let start = bracketed && offset == 0 ? EscapeSequences.bracketedPasteStart : []
+        let terminator = bracketed ? EscapeSequences.bracketedPasteEnd : []
+        let capacity = TerminalRuntimeLimits.maximumOutputBytes - start.count - terminator.count
+        var end = min(bytes.count, offset + capacity)
+        // Never cut a UTF-8 scalar, even if the next request fails.
+        while end < bytes.count && bytes[end] & 0xc0 == 0x80 { end -= 1 }
+        var data = Data(capacity: start.count + end - offset + terminator.count)
+        data.append(contentsOf: start)
+        data.append(contentsOf: bytes[offset..<end])
+        if end == bytes.count { data.append(contentsOf: terminator) }
+        return (data, end)
+    }
+
+    private func failPaste(_ item: Pending, offset: Int, error: Error) {
+        guard offset > 0 else { finish(item, result: .failure(error)); return }
+        // A queued Return must never submit a truncated command.
+        let discarded = pending.dropFirst()
+        pending.removeSubrange(1...)
+        pendingBytes = item.ordinaryByteCount
+        for other in discarded { other.completion?(.failure(TerminalRuntimeConnectionError.cancelled)) }
+        finish(item, result: .failure(TerminalRuntimeConnectionError.rejected("paste_interrupted")))
+    }
+
     private func finish(_ item: Pending, result: Result<Void, Error>) {
         guard pending.first?.id == item.id else { return }
-        pending.removeFirst(); pendingBytes -= item.bytes.count; active = false
+        pending.removeFirst()
+        pendingBytes -= item.ordinaryByteCount
+        active = false
         if case .failure(let error) = result { failed(error) }
         item.completion?(result)
         DispatchQueue.main.async { [weak self] in self?.drain() }

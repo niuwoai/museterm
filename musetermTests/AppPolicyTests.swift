@@ -221,6 +221,22 @@ final class AppPolicyTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testLoadingPreferencesDoesNotCreateAnApplicationOrSetItsIcon() throws {
+        let suiteName = "museterm.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let application = NSApp
+        let originalIcon = application?.applicationIconImage
+        defaults.set(AppIconChoice.fox.rawValue, forKey: TerminalPreferences.Keys.appIcon)
+        XCTAssertEqual(TerminalPreferences(defaults: defaults).appIcon, .fox)
+        XCTAssertEqual(TerminalPreferences.savedAppIcon(from: defaults), .fox)
+        defaults.set("unknown-icon", forKey: TerminalPreferences.Keys.appIcon)
+        XCTAssertEqual(TerminalPreferences.savedAppIcon(from: defaults), .defaultTerminal)
+        XCTAssertTrue(NSApp === application)
+        XCTAssertTrue(NSApp?.applicationIconImage === originalIcon)
+    }
+
     func testDefaultPreferencesUseMidnightSkin() throws {
         let suiteName = "museterm.tests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))

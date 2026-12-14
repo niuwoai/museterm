@@ -428,6 +428,10 @@ final class TerminalPreferences: ObservableObject {
         }
     }
 
+    static func savedAppIcon(from defaults: UserDefaults) -> AppIconChoice {
+        AppIconChoice(rawValue: defaults.string(forKey: Keys.appIcon) ?? "") ?? .defaultTerminal
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         customSkins = Self.loadCustomSkins(from: defaults)
@@ -508,9 +512,8 @@ final class TerminalPreferences: ObservableObject {
         aiModel = defaults.string(forKey: Keys.aiModel) ?? storedAIProvider.defaultModel
         aiBaseURL = defaults.string(forKey: Keys.aiBaseURL) ?? storedAIProvider.defaultBaseURL
         aiCustomProviderName = defaults.string(forKey: Keys.aiCustomProviderName) ?? ""
-        appIcon = AppIconChoice(rawValue: defaults.string(forKey: Keys.appIcon) ?? "") ?? .defaultTerminal
+        appIcon = Self.savedAppIcon(from: defaults)
         normalizeBuiltInAIProviderDefaults()
-        AppIconManager.apply(appIcon)
         synchronizeActiveCustomSkin()
     }
 

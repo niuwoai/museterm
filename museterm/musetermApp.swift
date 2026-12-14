@@ -10,6 +10,8 @@ import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AppIconManager.apply(TerminalPreferences.savedAppIcon(from: .standard))
+        SomeIMUpdateController.shared.start()
         PerformanceWatchdog.shared.start(isActive: NSApp.isActive)
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
             MobileLANGatewayManager.shared.restoreAccessAfterLaunch()
@@ -73,7 +75,6 @@ struct musetermApp: App {
         TerminalToolAccessTestFixture.configure(preferences)
         #endif
         _preferences = StateObject(wrappedValue: preferences)
-        SomeIMUpdateController.shared.start()
         PerformanceWatchdog.shared.observe(preferences)
     }
 
