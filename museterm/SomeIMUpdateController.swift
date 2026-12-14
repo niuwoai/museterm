@@ -20,13 +20,13 @@ enum SomeIMUpdateConfiguration {
 }
 
 @MainActor
-final class SomeIMUpdateController: NSObject, SPUUpdaterDelegate {
+final class SomeIMUpdateController: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverDelegate {
     static let shared = SomeIMUpdateController()
 
     private lazy var updaterController = SPUStandardUpdaterController(
         startingUpdater: false,
         updaterDelegate: self,
-        userDriverDelegate: nil
+        userDriverDelegate: self
     )
     private var hasStarted = false
 
@@ -48,6 +48,22 @@ final class SomeIMUpdateController: NSObject, SPUUpdaterDelegate {
 
     nonisolated func feedURLString(for updater: SPUUpdater) -> String? {
         SomeIMUpdateConfiguration.feedURL?.absoluteString
+    }
+
+    // some.im appcasts embed Markdown in <description> without a
+    // sparkle:descriptionFormat attribute, so Sparkle shows the raw markers as
+    // plain text. Re-render the notes here; nil keeps Sparkle's own output.
+    func standardUserDriverWillShowReleaseNotesText(_ releaseNotesAttributedString: NSAttributedString,
+                                                    forUpdate update: SUAppcastItem,
+                                                    withBundleDisplayVersion bundleDisplayVersion: String,
+                                                    bundleVersion: String) -> NSAttributedString? {
+        guard update.itemDescriptionFormat == nil || update.itemDescriptionFormat == "html",
+              let source = update.itemDescription,
+              UpdateReleaseNotesMarkdown.looksLikeMarkdown(source) else {
+            return nil
+        }
+        let fontSize = NSFont.systemFontSize
+        return UpdateReleaseNotesMarkdown.render(source, fontSize: fontSize)
     }
 
     private static var isRunningTests: Bool {
