@@ -253,6 +253,30 @@ final class TerminalRuntimeColdStartTests: XCTestCase {
         XCTAssertTrue(try sessions().isEmpty)
     }
 
+    func testLaunchFoldsUnopenedSavedWorkspacesIntoTheSingleWindow() throws {
+        let store = TerminalRuntimeWorkspaceStore(root: root)
+        let first = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        let second = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        second.newTab()
+        try store.save(first.runtimeWorkspaceRecord())
+        try store.save(second.runtimeWorkspaceRecord())
+        XCTAssertEqual(try store.recordIDs().count, 2)
+
+        let lifecycle = TerminalRuntimeWorkspaceLifecycle(root: root, enabled: true)
+        let merged = lifecycle.makeWorkspace(automaticallyStartProcesses: false)
+        let expected = Set(first.tabs.map(\.id)).union(second.tabs.map(\.id))
+        XCTAssertEqual(Set(merged.tabs.map(\.id)), expected)
+        XCTAssertEqual(Set(merged.projectLayout.terminalIDs), expected)
+        XCTAssertEqual(merged.tabs.count, 3)
+
+        // The merged terminals become durable in the surviving workspace before
+        // the superseded records are retired.
+        try lifecycle.prepareForExit()
+        XCTAssertEqual(try store.recordIDs(), [merged.runtimeWorkspaceID])
+        let saved = try store.load(merged.runtimeWorkspaceID)
+        XCTAssertEqual(Set(saved.snapshot.tabs.compactMap(\.terminalID)), expected)
+    }
+
     private func attach(_ session: TerminalSession, launch: TerminalRuntimeLaunch? = nil, executable: URL? = nil,
                         ready: @escaping () -> Void = {}) {
         let controller = session.controller

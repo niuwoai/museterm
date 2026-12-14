@@ -22,6 +22,56 @@ final class TerminalAgentStateTests: XCTestCase {
         XCTAssertFalse(session.aiRequiresTakeover)
     }
 
+    func testMobileBindingPreservesExistingReporterAndItsState() throws {
+        let registry = TerminalSessionRegistry()
+        let session = TerminalSession(sequence: 1)
+        registry.register(session)
+        let fields = ["id": UUID().uuidString, "action": TerminalAgentToolService.mobileBindAction,
+            "tab": session.id.uuidString, "clientID": TerminalToolAccess.mobileControlClientID, "agentKind": "willdeep"]
+        let request = try JSONDecoder().decode(TerminalToolRequest.self, from: JSONEncoder().encode(fields))
+        func bind(paired: Bool) -> TerminalToolResponse {
+            TerminalAgentToolService.perform(request, registry: registry, snapshotSequence: 1, paired: { paired })
+        }
+
+        XCTAssertFalse(TerminalToolAccess.allowsAction(clientID: request.clientID, action: "bind_agent"))
+        XCTAssertTrue(TerminalToolAccess.allowsAction(clientID: request.clientID, action: request.action))
+        XCTAssertFalse(TerminalToolAccess.allowsAction(clientID: TerminalToolAccess.builtInClientID, action: request.action))
+        XCTAssertFalse(bind(paired: false).ok)
+        XCTAssertNil(session.agentStatus)
+
+        let created = bind(paired: true)
+        XCTAssertTrue(created.ok)
+        let grant = try XCTUnwrap(created.agentGrant)
+        XCTAssertEqual(created.agent?.instanceID, grant.instanceID)
+        XCTAssertNil(session.aiLease)
+        try session.reportAgent(report(grant, sequence: 4, activity: .idle, result: .completed))
+        let snapshot = session.agentStatus
+        let cursor = registry.events.cursor
+        let rejected = bind(paired: true)
+        XCTAssertFalse(rejected.ok)
+        XCTAssertEqual(rejected.error, TerminalAgentReportError.alreadyBound.rawValue)
+        XCTAssertNil(rejected.agentGrant)
+        XCTAssertEqual(session.agentStatus, snapshot)
+        XCTAssertEqual(registry.events.cursor, cursor)
+        try session.reportAgent(report(grant, sequence: 5))
+        XCTAssertEqual(session.agentStatus?.reportSequence, 5)
+    }
+
+    func testMobileBindingPreservesObservedAndExitedSnapshots() throws {
+        var monitor = TerminalAgentMonitor()
+        let runID = UUID()
+        monitor.observe(kind: .codex, runID: runID, source: .shellCommand, screen: nil, now: now)
+        for activity in [TerminalAgentActivity.unknown, .exited] {
+            let snapshot = try XCTUnwrap(monitor.snapshot)
+            XCTAssertEqual(snapshot.activity, activity)
+            XCTAssertThrowsError(try monitor.bind(kind: .willdeep, onlyIfUnbound: true, now: now)) { error in
+                XCTAssertEqual(error as? TerminalAgentReportError, .alreadyBound)
+            }
+            XCTAssertEqual(monitor.snapshot, snapshot)
+            monitor.endObservedRun(runID, now: now)
+        }
+    }
+
     func testReportRepresentsQuestionAndCompletionSeparatelyFromIdle() throws {
         var monitor = TerminalAgentMonitor()
         let grant = try monitor.bind(kind: .claude, now: now)
@@ -119,7 +169,7 @@ final class TerminalAgentStateTests: XCTestCase {
         monitor.observe(kind: .claude, runID: UUID(), source: .foregroundProcess, screen: "Done!", now: now)
         XCTAssertEqual(monitor.snapshot?.activity, .unknown)
         monitor.foregroundLost(now: now)
-        XCTAssertEqual(monitor.snapshot?.reason, .foregroundLost)
+        XCTAssertNil(monitor.snapshot, "An observed CLI that leaves the foreground must clear its badge")
         XCTAssertNil(monitor.snapshot?.lastResult)
     }
 
@@ -134,76 +184,121 @@ final class TerminalAgentStateTests: XCTestCase {
 
     func testCommandIdentificationRejectsLogsPipelinesAndHelp() {
         XCTAssertEqual(TerminalAgentScreenRules.launchedKind(command: "/usr/local/bin/codex resume"), .codex)
-        XCTAssertEqual(TerminalAgentScreenRules.launchedKind(command: "/Users/rocky/.local/bin/agy --resume"), .agy)
-        XCTAssertEqual(TerminalAgentScreenRules.kind(executable: "antigravity"), .agy)
-        for command in ["echo codex", "echo agy", "cat README.md", "codex --help", "agy --help", "codex --version", "codex | tee log", "agy | tee log", "claude; echo done", "ssh host codex"] {
+        XCTAssertEqual(TerminalAgentScreenRules.launchedKind(command: "/Users/rocky/.local/bin/agy"), .agy)
+        XCTAssertEqual(TerminalAgentScreenRules.launchedKind(command: "agy"), .agy)
+        for command in ["echo codex", "cat README.md", "codex --help", "codex --version", "codex | tee log", "claude; echo done", "ssh host codex",
+                        "echo agy", "agy --help", "agy --version", "agy | tee log", "agy; echo done", "ssh host agy"] {
             XCTAssertNil(TerminalAgentScreenRules.launchedKind(command: command))
         }
+        XCTAssertEqual(TerminalAgentScreenRules.kind(executable: "/Users/rocky/.local/bin/agy"), .agy)
+        XCTAssertEqual(TerminalAgentScreenRules.kind(executable: "agy"), .agy)
+        XCTAssertNil(TerminalAgentScreenRules.kind(executable: "/usr/bin/agyx"))
+        // No screen heuristic is claimed for a newly detected CLI; "done"/"?" stays unknown.
+        XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .agy, screen: "Done! ?").activity, .unknown)
     }
 
-    func testAgyApprovalDetectionMatchesReferenceSampleAndVariants() {
-        let reference = try! XCTUnwrap(TerminalAgentScreenRules.agyApprovalReferenceSamples.first)
-        let exact = TerminalAgentScreenRules.detect(kind: .agy, screen: reference)
+    func testAgyForegroundLossClearsTheBadge() {
+        var monitor = TerminalAgentMonitor()
+        let runID = UUID()
+        monitor.observe(kind: .agy, runID: runID, source: .foregroundProcess, screen: "working…", now: now)
+        XCTAssertEqual(monitor.snapshot?.kind, .agy)
+        monitor.foregroundLost(now: now)
+        XCTAssertNil(monitor.snapshot)
+    }
+
+    func testAgyMCPToolApprovalMatchesScreenshotAndVariants() throws {
+        let screenshot = """
+        museterm/read_screen
+
+        Allow calling this tool?
+        > 1. Yes, allow tool call
+          2. Yes, and always allow tool 'museterm/read_screen' in this conversation
+          3. Yes, and always allow tool 'museterm/read_screen' (Persist to settings.json)
+          4. No, deny tool call
+          5. No, and always deny tool 'museterm/read_screen' in this conversation
+          6. No, and always deny tool 'museterm/read_screen' (Persist to settings.json)
+
+        ↑/↓ Navigate · tab Amend
+        """
+        func detection(_ screen: String) -> TerminalAgentScreenDetection {
+            TerminalAgentScreenRules.detect(kind: .agy, screen: screen)
+        }
+
+        let exact = detection(screenshot)
         XCTAssertEqual(exact.activity, .blocked)
         XCTAssertEqual(exact.blockReason, .approval)
         XCTAssertEqual(exact.reason, .screenApproval)
-        XCTAssertGreaterThanOrEqual(TerminalAgentScreenRules.agyApprovalSimilarity(screen: reference), 0.9)
 
-        let differentCommand = """
-        Reason: the auto-run safety check did not reach a decision
-        Requesting permission for:
-          kubectl apply -f deploy/prod.yaml
+        let differentTool = screenshot.replacingOccurrences(of: "museterm/read_screen", with: "filesystem/write_file")
+        XCTAssertEqual(detection(differentTool).blockReason, .approval)
 
-        Run this command?
-        > 1. Yes, run command
-          2. Yes, and always allow in this conversation for commands that start with 'kubectl apply'
-          3. Yes, and always allow for commands that start with 'kubectl apply' (Persist to settings.json)
-          4. No, cancel
+        let rephrasedOptions = """
+        screenshot/capture
+
+        Allow calling this tool?
+        > 1. Yes, allow this call
+          2. Yes, always allow this call in this conversation
+          3. Yes, always allow this call (Persist to settings.json)
+          4. No, deny this call
+          5. No, deny this call in this conversation
         """
-        XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .agy, screen: differentCommand).blockReason, .approval)
+        XCTAssertEqual(detection(rephrasedOptions).blockReason, .approval)
+
+        let borderedAndWrapped = """
+        │ Allow calling this tool?                                                     │
+        │ > 1. Yes, allow tool call                                                     │
+        │   2. Yes, and always allow tool 'museterm/read_screen' in this                │
+        │      conversation                                                             │
+        │   3. Yes, and always allow tool 'museterm/read_screen'                        │
+        │      (Persist to settings.json)                                               │
+        │   4. No, deny tool call                                                       │
+        """
+        XCTAssertEqual(detection(borderedAndWrapped).blockReason, .approval)
+
+        let asciiBorder = """
+        | Allow calling this tool? |
+        | > 1. Yes, allow tool call |
+        |   2. Yes, and always allow tool 'museterm/read_screen' in this conversation |
+        |   4. No, deny tool call |
+        """
+        XCTAssertEqual(detection(asciiBorder).blockReason, .approval)
 
         let movedCursor = """
-        Run this command?
-          1. Yes, run command
-        > 2. Yes, and always allow in this conversation for commands that start with 'git worktree'
-          3. Yes, and always allow for commands that start with 'git worktree' (Persist to settings.json)
-          4. No, cancel
+        Allow calling this tool?
+          1. Yes, allow tool call
+        > 2. Yes, and always allow tool 'museterm/read_screen' in this conversation
+          4. No, deny tool call
         """
-        XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .agy, screen: movedCursor).blockReason, .approval)
-
-        let wrappedAndBordered = """
-        │ Run this command?                                                             │
-        │ > 1. Yes, run command                                                         │
-        │   2. Yes, and always allow in this conversation for commands that start with  │
-        │      'git worktree'                                                           │
-        │   3. Yes, and always allow for commands that start with 'git worktree'        │
-        │      (Persist to settings.json)                                               │
-        │   4. No, cancel                                                               │
-        """
-        XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .agy, screen: wrappedAndBordered).blockReason, .approval)
-
-        let similarRephrased = """
-        Action required:
-        > 1. Yes, run now
-          2. Yes, and always allow in this conversation for commands that start with 'npm test'
-          3. Yes, and always allow for commands that start with 'npm test' (Persist to settings.json)
-          4. No, cancel
-        """
-        XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .agy, screen: similarRephrased).blockReason, .approval)
+        XCTAssertEqual(detection(movedCursor).blockReason, .approval)
 
         let negatives = [
-            "Run this command?",
-            "Requesting permission for:\n  git status",
-            "Run this command?\n1. Yes, run command\n4. No, cancel",
-            "> 1. Yes, run command\n4. No, cancel",
-            "Run this command?\n> 1. Yes, run command",
-            "Run this command?\n> 1. Yes, run command\n> 4. No, cancel",
-            reference + String(repeating: "\nordinary output", count: 20)
+            "Allow calling this tool?",
+            "museterm/read_screen\nAllow calling this tool?\n1. Yes, allow tool call\n4. No, deny tool call",
+            "museterm/read_screen\nAllow calling this tool?\n> 1. Yes, allow tool call",
+            "museterm/read_screen\nAllow calling this tool?\n> 1. Yes, allow tool call\n> 4. No, deny tool call",
+            "museterm/read_screen\nAllow calling this tool?\n> 1. Maybe\n4. No, deny tool call",
+            screenshot + String(repeating: "\nordinary output", count: 20),
+            "notes\n> 1. Yes, this tool is allowed\n2. No bug here\nordinary log"
         ]
         for screen in negatives {
-            XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .agy, screen: screen).activity, .unknown, screen)
+            XCTAssertEqual(detection(screen).activity, .unknown, screen)
         }
-        XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .willdeep, screen: reference).activity, .unknown)
+        XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .willdeep, screen: screenshot).activity, .unknown)
+    }
+
+    func testAgyMCPToolApprovalSurvivesTrailingBlankRowsInLiveScreen() {
+        var monitor = TerminalAgentMonitor()
+        let runID = UUID()
+        let screen = """
+        Allow calling this tool?
+        > 1. Yes, allow tool call
+          2. Yes, and always allow tool 'museterm/read_screen' in this conversation
+          4. No, deny tool call
+        """
+        let withBlankRows = screen + "\n\n\n\n\n\n"
+        monitor.observe(kind: .agy, runID: runID, source: .foregroundProcess, screen: withBlankRows, now: now)
+        XCTAssertEqual(monitor.snapshot?.activity, .blocked)
+        XCTAssertEqual(monitor.snapshot?.blockReason, .approval)
     }
 
     func testSSHRequiresExplicitReportingInsteadOfLocalHeuristics() throws {
@@ -249,6 +344,102 @@ final class TerminalAgentStateTests: XCTestCase {
         session.startShellIntegratedCommand(command: "claude", historySnapshot: "")
         XCTAssertEqual(session.agentStatus?.kind, .claude)
         XCTAssertThrowsError(try session.reportAgent(report(grant, sequence: 2)))
+    }
+
+    func testReportedContextAcceptsPunctuatedUnicodeTitlesAndPreservesTitleAcrossHeartbeats() throws {
+        let sessionID = UUID()
+        let richTitles = [
+            "修复 Cmd+W、钥匙串弹窗（1.273.0-rc4）",
+            "Debug #89: WillDeep title (TUI), fix?",
+            "feat(mobile): push live tabs [v1.273]"
+        ]
+        for title in richTitles {
+            let ctx = TerminalAgentReportedContext(sessionID: sessionID, taskID: "task-1", title: title)
+            XCTAssertTrue(ctx.isValid, "Expected valid title: \(title)")
+        }
+
+        // Control characters, newlines, and overly long titles remain rejected.
+        XCTAssertFalse(TerminalAgentReportedContext(sessionID: sessionID, title: "bad\ntitle").isValid)
+        XCTAssertFalse(TerminalAgentReportedContext(sessionID: sessionID, title: "bad\u{1B}[31mtitle").isValid)
+        XCTAssertFalse(TerminalAgentReportedContext(sessionID: sessionID, title: "   ").isValid)
+        XCTAssertFalse(TerminalAgentReportedContext(sessionID: sessionID, title: String(repeating: "a", count: 257)).isValid)
+        // Identifiers stay strict.
+        XCTAssertFalse(TerminalAgentReportedContext(sessionID: sessionID, taskID: "bad,id", title: "ok").isValid)
+
+        var monitor = TerminalAgentMonitor()
+        let grant = try monitor.bind(kind: .willdeep, now: now)
+        let firstTitle = "修复 #89：WillDeep 会话标题（协作增强）"
+        var initial = report(grant, sequence: 1, activity: .working)
+        initial.context = TerminalAgentReportedContext(sessionID: sessionID, taskID: "t-1", title: firstTitle)
+        try monitor.report(initial, now: now)
+        XCTAssertEqual(monitor.snapshot?.context?.title, firstTitle)
+
+        // Follow-up heartbeat with same sessionID but nil title preserves previous title.
+        var heartbeatSameSession = report(grant, sequence: 2, activity: .idle)
+        heartbeatSameSession.context = TerminalAgentReportedContext(sessionID: sessionID, taskID: "t-2", title: nil)
+        try monitor.report(heartbeatSameSession, now: now.addingTimeInterval(5))
+        XCTAssertEqual(monitor.snapshot?.context?.title, firstTitle)
+        XCTAssertEqual(monitor.snapshot?.context?.taskID, "t-2")
+
+        // Follow-up heartbeat with nil context preserves existing context while active.
+        let heartbeatNoContext = report(grant, sequence: 3, activity: .working)
+        try monitor.report(heartbeatNoContext, now: now.addingTimeInterval(10))
+        XCTAssertEqual(monitor.snapshot?.context?.title, firstTitle)
+
+        // Explicit new title replaces old title.
+        var renamed = report(grant, sequence: 4, activity: .idle)
+        renamed.context = TerminalAgentReportedContext(sessionID: sessionID, taskID: "t-2", title: "新标题：已完成")
+        try monitor.report(renamed, now: now.addingTimeInterval(15))
+        XCTAssertEqual(monitor.snapshot?.context?.title, "新标题：已完成")
+    }
+
+    func testWillDeepSessionTitleLookupReadsAndRefreshesFromLocalSessionFile() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("museterm-willdeep-titles-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let sessionID = UUID()
+        let fileURL = dir.appendingPathComponent("\(sessionID.uuidString.lowercased()).json")
+        let initialJSON = """
+        {
+          "version": 1,
+          "id": "\(sessionID.uuidString.lowercased())",
+          "title": "排查 WillDeep 标题，修复 #89",
+          "workspace": "/tmp/museterm",
+          "messages": [{"role":"system","content":"\(String(repeating: "x", count: 8000))"}]
+        }
+        """
+        try initialJSON.write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let session = TerminalSession(sequence: 1)
+        let grant = try session.bindAgent(kind: .willdeep, now: now)
+        var initial = report(grant, sequence: 1, activity: .working)
+        initial.context = TerminalAgentReportedContext(sessionID: sessionID, taskID: "t-1", title: nil)
+        try session.reportAgent(initial, now: now)
+
+        session.refreshWillDeepSessionTitleIfNeeded(sessionsDirectory: dir)
+        XCTAssertEqual(session.agentSessionTitle, "排查 WillDeep 标题，修复 #89")
+
+        // Updating the session file (different size/mtime) updates the resolved title.
+        let updatedJSON = """
+        {
+          "version": 1,
+          "id": "\(sessionID.uuidString.lowercased())",
+          "title": "已完成：Issue #89 & #90",
+          "workspace": "/tmp/museterm",
+          "messages": []
+        }
+        """
+        try updatedJSON.write(to: fileURL, atomically: true, encoding: .utf8)
+        session.refreshWillDeepSessionTitleIfNeeded(sessionsDirectory: dir)
+        XCTAssertEqual(session.agentSessionTitle, "已完成：Issue #89 & #90")
+
+        // Symlinked session files are rejected.
+        let symlinkID = UUID()
+        let symlinkURL = dir.appendingPathComponent("\(symlinkID.uuidString.lowercased()).json")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: fileURL)
+        XCTAssertNil(WillDeepSessionTitleLookup.title(for: symlinkID, sessionsDirectory: dir))
     }
 
     private var approval: String { "Do you want to proceed?\n❯ 1. Yes\n2. No, and tell Claude what to do differently" }

@@ -1,9 +1,19 @@
 import Foundation
 
 enum MuseTermCLIInstaller {
-    static let installDirectory = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".local/bin", isDirectory: true)
-    static let installURL = installDirectory.appendingPathComponent("museterm")
+    /// Test-only override; mirrors MUSETERM_PLUGIN_TEST_ROOT so UI tests never touch the real CLI.
+    static var installDirectory: URL {
+        #if DEBUG
+        if let root = ProcessInfo.processInfo.environment["MUSETERM_CLI_TEST_ROOT"], !root.isEmpty {
+            return URL(fileURLWithPath: root, isDirectory: true)
+        }
+        #endif
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin", isDirectory: true)
+    }
+
+    static var installURL: URL {
+        installDirectory.appendingPathComponent("museterm")
+    }
 
     static var installPath: String {
         installURL.path
@@ -13,17 +23,272 @@ enum MuseTermCLIInstaller {
         TerminalToolPaths.rootDirectory.path
     }
 
+    enum InstalledFileState: Equatable {
+        case missing
+        case museTerm(version: String?)
+        case foreign
+        case directory
+    }
+
+    /// What Settings should offer for the CLI at the install path.
+    enum Status: Equatable {
+        case missing
+        case foreign
+        case directory
+        case current(version: String?)
+        case updateAvailable(version: String?)
+        case newerInstalled(version: String?)
+    }
+
+    /// Header written by every MuseTerm CLI build. Used to tell our script apart from a
+    /// different program the user or a package manager placed at the same path.
+    static let scriptMarker = "# MuseTerm CLI and MCP bridge."
+
+    static func status(at url: URL = installURL) -> Status {
+        switch installedFileState(at: url) {
+        case .missing:
+            return .missing
+        case .foreign:
+            return .foreign
+        case .directory:
+            return .directory
+        case .museTerm(let version):
+            let manager = FileManager.default
+            let executable = manager.isExecutableFile(atPath: url.path)
+            guard let installed = try? String(contentsOf: url, encoding: .utf8) else {
+                return .updateAvailable(version: version)
+            }
+            if installed == script && executable {
+                return .current(version: version)
+            }
+            if let version, compareVersions(version, AppVersion.value) == .orderedDescending {
+                return .newerInstalled(version: version)
+            }
+            return .updateAvailable(version: version)
+        }
+    }
+
+    static func installedFileState(at url: URL = installURL) -> InstalledFileState {
+        let manager = FileManager.default
+        // Check the path entry itself first: fileExists follows links, so a dangling link
+        // would otherwise look missing and be replaced without the overwrite confirmation.
+        // A directory or a symlink is never replaced silently either: updating would fail or
+        // sever a link the user created on purpose.
+        guard !isSymbolicLink(url) else { return .foreign }
+        var isDirectory: ObjCBool = false
+        guard manager.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return .missing }
+        guard !isDirectory.boolValue else { return .directory }
+        guard let data = try? Data(contentsOf: url),
+              let text = String(data: data, encoding: .utf8),
+              text.contains(scriptMarker) else { return .foreign }
+        return .museTerm(version: embeddedVersion(in: text))
+    }
+
+    private static func isSymbolicLink(_ url: URL) -> Bool {
+        var info = stat()
+        return url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return false }
+            return lstat(path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFLNK
+        }
+    }
+
+    static func embeddedVersion(in text: String) -> String? {
+        let prefix = "VERSION = \""
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            guard line.hasPrefix(prefix), line.hasSuffix("\"") else { continue }
+            let value = line.dropFirst(prefix.count).dropLast()
+            return value.isEmpty ? nil : String(value)
+        }
+        return nil
+    }
+
+    /// Compares the version scheme this app ships (`1.274.0-rc7`). Returns nil when either
+    /// side is not a version this scheme can understand.
+    static func compareVersions(_ lhs: String, _ rhs: String) -> ComparisonResult? {
+        guard let left = parseVersion(lhs), let right = parseVersion(rhs) else { return nil }
+        for (a, b) in zip(left.numbers, right.numbers) where a != b {
+            return a < b ? .orderedAscending : .orderedDescending
+        }
+        switch (left.prerelease, right.prerelease) {
+        case (nil, nil):
+            return .orderedSame
+        case (nil, _):
+            return .orderedDescending
+        case (_, nil):
+            return .orderedAscending
+        case (let a?, let b?):
+            return comparePrerelease(a, b)
+        }
+    }
+
+    private struct ParsedVersion {
+        let numbers: [Int]
+        let prerelease: String?
+    }
+
+    private static func parseVersion(_ value: String) -> ParsedVersion? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let parts = trimmed.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        let core = parts[0].split(separator: ".")
+        guard (1...3).contains(core.count) else { return nil }
+        var numbers: [Int] = []
+        for part in core {
+            guard let number = Int(part), number >= 0 else { return nil }
+            numbers.append(number)
+        }
+        while numbers.count < 3 { numbers.append(0) }
+        return ParsedVersion(numbers: numbers, prerelease: parts.count > 1 ? String(parts[1]) : nil)
+    }
+
+    private static func comparePrerelease(_ lhs: String, _ rhs: String) -> ComparisonResult {
+        let left = lhs.split(separator: ".").map(String.init)
+        let right = rhs.split(separator: ".").map(String.init)
+        for (a, b) in zip(left, right) {
+            let result = comparePrereleaseSegment(a, b)
+            if result != .orderedSame { return result }
+        }
+        if left.count == right.count { return .orderedSame }
+        return left.count < right.count ? .orderedAscending : .orderedDescending
+    }
+
+    private static func comparePrereleaseSegment(_ lhs: String, _ rhs: String) -> ComparisonResult {
+        let (leftPrefix, leftNumber) = splitTrailingNumber(lhs)
+        let (rightPrefix, rightNumber) = splitTrailingNumber(rhs)
+        if leftPrefix != rightPrefix {
+            return leftPrefix < rightPrefix ? .orderedAscending : .orderedDescending
+        }
+        switch (leftNumber, rightNumber) {
+        case (let a?, let b?):
+            return a == b ? .orderedSame : (a < b ? .orderedAscending : .orderedDescending)
+        case (nil, nil):
+            return .orderedSame
+        case (nil, _):
+            return .orderedAscending
+        case (_, nil):
+            return .orderedDescending
+        }
+    }
+
+    private static func splitTrailingNumber(_ value: String) -> (String, Int?) {
+        let digits = String(value.reversed().prefix { $0.isNumber }.reversed())
+        let prefix = String(value.dropLast(digits.count))
+        return (prefix, digits.isEmpty ? nil : Int(digits))
+    }
+
+    static func installedVersion(at url: URL = installURL) -> String? {
+        guard case .museTerm(let version) = installedFileState(at: url) else { return nil }
+        return version
+    }
+
     static func isInstalled() -> Bool {
-        FileManager.default.isExecutableFile(atPath: installURL.path)
+        isInstalled(at: installURL)
+    }
+
+    static func isInstalled(at url: URL) -> Bool {
+        installedFileState(at: url) != .missing
+    }
+
+    /// True when the installed script differs from the one this app version ships,
+    /// is not executable, or cannot be read.
+    static func isUpdateAvailable() -> Bool {
+        isUpdateAvailable(at: installURL)
+    }
+
+    static func isUpdateAvailable(at url: URL) -> Bool {
+        if case .updateAvailable = status(at: url) { return true }
+        return false
     }
 
     static func install() throws {
-        try FileManager.default.createDirectory(at: installDirectory, withIntermediateDirectories: true)
-        try script.write(to: installURL, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: installURL.path)
+        try install(at: installURL)
     }
 
-    static let script = #"""
+    static func install(at url: URL) throws {
+        let manager = FileManager.default
+        let directory = url.deletingLastPathComponent()
+        var directoryIsDirectory: ObjCBool = false
+        let directoryExists = manager.fileExists(atPath: directory.path, isDirectory: &directoryIsDirectory)
+        if directoryExists && !directoryIsDirectory.boolValue {
+            throw CLIInstallError.notAFile(directory.path)
+        }
+        // Create a missing directory with explicit permissions instead of inheriting a
+        // permissive umask; an existing directory is left exactly as the user configured it.
+        try manager.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true,
+            attributes: directoryExists ? nil : [.posixPermissions: 0o755]
+        )
+        var isDirectory: ObjCBool = false
+        if manager.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            throw CLIInstallError.notAFile(url.path)
+        }
+        // Stage an executable next to the destination, then rename it over the old script.
+        // The old file stays intact if writing, chmod or rename fails.
+        let staged = directory.appendingPathComponent(".museterm-\(UUID().uuidString).tmp")
+        defer { try? manager.removeItem(at: staged) }
+        try Data(script.utf8).write(to: staged, options: .withoutOverwriting)
+        try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: staged.path)
+        var renameError: Int32 = 0
+        let renamed = staged.withUnsafeFileSystemRepresentation { from in
+            url.withUnsafeFileSystemRepresentation { to in
+                guard let from, let to else { return false }
+                guard rename(from, to) == 0 else {
+                    renameError = errno
+                    return false
+                }
+                return true
+            }
+        }
+        guard renamed else {
+            throw CLIInstallError.writeFailed(url.path, renameError)
+        }
+        guard manager.isExecutableFile(atPath: url.path) else {
+            throw CLIInstallError.verificationFailed(url.path)
+        }
+    }
+
+    enum CLIInstallError: LocalizedError {
+        case notAFile(String)
+        case writeFailed(String, Int32)
+        case verificationFailed(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .notAFile(let path):
+                return "Cannot install the MuseTerm CLI: \(path) is a directory."
+            case .writeFailed(let path, let code):
+                return "Cannot install the MuseTerm CLI at \(path): \(String(cString: strerror(code)))."
+            case .verificationFailed(let path):
+                return "Cannot install the MuseTerm CLI: \(path) is not executable after writing."
+            }
+        }
+    }
+
+    static func prepareMobileControl(at root: URL) throws -> (stateDirectory: URL, helper: URL) {
+        let manager = FileManager.default
+        let stateDirectory = root.appendingPathComponent("Runtime", isDirectory: true)
+        for directory in [root, stateDirectory] {
+            try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard values.isDirectory == true, values.isSymbolicLink != true else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        }
+        let helper = root.appendingPathComponent("museterm-control-mcp")
+        // Atomic replacement keeps a stale or symlinked executable from being followed.
+        try Data(mobileControlScript.utf8).write(to: helper, options: .atomic)
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        return (stateDirectory, helper)
+    }
+
+    static let scriptDefinitions = makeDefinitions(mobileControlOnly: false)
+    static let script = scriptDefinitions + "\n" + commandDispatch
+    static let mobileControlScript = makeDefinitions(mobileControlOnly: true) + "\n" + commandDispatch
+
+    private static func makeDefinitions(mobileControlOnly: Bool) -> String {
+        #"""
 #!/usr/bin/env ruby
 # MuseTerm CLI and MCP bridge.
 # Installed by MuseTerm. Safe to replace on app updates.
@@ -47,14 +312,138 @@ ARGV.map! { |arg| arg.dup.force_encoding(Encoding::UTF_8) }
 ROOT = File.expand_path("~/Library/Application Support/MuseTerm/Tools")
 LEGACY_ROOT = File.expand_path("~/Library/Application Support/QTerm/Tools")
 ROOT.replace(LEGACY_ROOT) if !File.exist?(ROOT) && File.exist?(LEGACY_ROOT)
+# Bumped by the app build; `museterm --version` and Settings use this to detect stale installs.
+VERSION = "\#(AppVersion.value)"
 STATE = File.join(ROOT, "state.json")
 REQUESTS = File.join(ROOT, "requests")
 RESPONSES = File.join(ROOT, "responses")
-CLIENT_ID = "museterm-cli"
+CLIENT_ID = "\#(mobileControlOnly ? TerminalToolAccess.mobileControlClientID : TerminalToolAccess.builtInClientID)"
+MOBILE_CONTROL_ONLY = \#(mobileControlOnly ? "true" : "false")
 CONTROL_ID = SecureRandom.uuid
 CONTROLLED_TABS = {}
 MCP_WRITE_LOCK = Mutex.new
 KEYCHAIN_SERVICE = "im.some.museterm.tool-access"
+
+def ensure_dirs
+  FileUtils.mkdir_p(REQUESTS)
+  FileUtils.mkdir_p(RESPONSES)
+  FileUtils.chmod(0o700, [ROOT, REQUESTS, RESPONSES])
+end
+
+MOBILE_CONTROL_TOKEN_FILE = File.expand_path("\#(TerminalToolAccess.mobileControlTokenFileName)", File.dirname(__FILE__))
+ACCESS_TOKEN_MUTEX = Mutex.new
+ACCESS_TOKEN_CACHE = { value: nil, denied_until: 0.0 }
+ACCESS_TOKEN_DENIED_COOLDOWN_SECONDS = (ENV["MUSETERM_KEYCHAIN_COOLDOWN_SECONDS"] || "30").to_f
+ACCESS_TOKEN_MISSING_COOLDOWN_SECONDS = (ENV["MUSETERM_KEYCHAIN_MISSING_COOLDOWN_SECONDS"] || "5").to_f
+KEYCHAIN_LOCK_TIMEOUT_SECONDS = (ENV["MUSETERM_KEYCHAIN_LOCK_TIMEOUT_SECONDS"] || "2.5").to_f
+KEYCHAIN_ITEM_NOT_FOUND_EXIT = 44
+
+def clear_access_token_cache(reset_cooldown: false)
+  ACCESS_TOKEN_MUTEX.synchronize do
+    ACCESS_TOKEN_CACHE[:value] = nil
+    ACCESS_TOKEN_CACHE[:denied_until] = 0.0 if reset_cooldown
+  end
+end
+
+def read_mobile_control_token
+  dir = File.dirname(MOBILE_CONTROL_TOKEN_FILE)
+  dir_info = File.lstat(dir)
+  return nil unless dir_info.directory? && !dir_info.symlink? && dir_info.uid == Process.uid && (dir_info.mode & 0o077).zero?
+  File.open(MOBILE_CONTROL_TOKEN_FILE, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+    info = file.stat
+    return nil unless info.file? && info.uid == Process.uid && (info.mode & 0o077).zero? && info.size > 0 && info.size <= 512
+    token = file.read(513).to_s.strip
+    return nil if token.empty? || token.bytesize > 256
+    token
+  end
+rescue Errno::ENOENT, SystemCallError
+  nil
+end
+
+def with_keychain_lookup_lock
+  lock_file = nil
+  begin
+    ensure_dirs
+    lock_path = File.join(ROOT, ".keychain-lookup.lock")
+    lock_file = File.open(lock_path, File::RDWR | File::CREAT | File::NOFOLLOW, 0o600)
+    info = lock_file.stat
+    unless info.file? && info.uid == Process.uid && (info.mode & 0o077).zero?
+      return :busy
+    end
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + [KEYCHAIN_LOCK_TIMEOUT_SECONDS, 0.0].max
+    locked = false
+    loop do
+      if lock_file.flock(File::LOCK_EX | File::LOCK_NB)
+        locked = true
+        break
+      end
+      break if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+      sleep 0.05
+    end
+    return :busy unless locked
+  rescue SystemCallError
+    return :busy
+  end
+  yield
+ensure
+  if lock_file
+    lock_file.flock(File::LOCK_UN) rescue nil
+    lock_file.close rescue nil
+  end
+end
+
+def access_token(force_refresh: false)
+  # Mobile control uses an ephemeral 0600 runtime token written by MuseTerm and
+  # never invokes `/usr/bin/security` or touches the macOS Login Keychain.
+  return read_mobile_control_token if MOBILE_CONTROL_ONLY
+
+  ACCESS_TOKEN_MUTEX.synchronize do
+    now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    return ACCESS_TOKEN_CACHE[:value] if !force_refresh && ACCESS_TOKEN_CACHE[:value]
+    return nil if !force_refresh && now < ACCESS_TOKEN_CACHE[:denied_until]
+
+    result = with_keychain_lookup_lock do
+      found_token = nil
+      saw_access_error = false
+      [CLIENT_ID, "qterm-cli"].each do |account|
+        output, _error, status = Open3.capture3(
+          "security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"
+        )
+        if status.success? && !output.strip.empty?
+          found_token = output.strip
+          break
+        end
+        if status.exitstatus != KEYCHAIN_ITEM_NOT_FOUND_EXIT
+          # User denied or Keychain is locked; stop immediately rather than
+          # triggering another password prompt for the legacy account.
+          saw_access_error = true
+          break
+        end
+      end
+      { token: found_token, saw_access_error: saw_access_error }
+    end
+
+    after = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    return nil if result == :busy
+
+    if result[:token]
+      ACCESS_TOKEN_CACHE[:value] = result[:token]
+      ACCESS_TOKEN_CACHE[:denied_until] = 0.0
+      return result[:token]
+    end
+
+    ACCESS_TOKEN_CACHE[:value] = nil
+    cooldown = result[:saw_access_error] ? ACCESS_TOKEN_DENIED_COOLDOWN_SECONDS : ACCESS_TOKEN_MISSING_COOLDOWN_SECONDS
+    ACCESS_TOKEN_CACHE[:denied_until] = after + [cooldown, 0.0].max
+    nil
+  end
+end
+
+def environment_mcp_token
+  return nil if MOBILE_CONTROL_ONLY
+  token = ENV["MUSETERM_MCP_TOKEN"].to_s
+  token.empty? ? nil : token
+end
 
 # Stable reason codes for read paths. Callers must branch on these instead of matching prose:
 # the message text is localised and redaction-sensitive, the code is contract.
@@ -78,7 +467,8 @@ class ToolError < StandardError
 
   # Machine-readable companion so an agent never has to parse a sentence.
   def to_payload
-    { "errorCode" => code, "error" => message, "detail" => detail }.compact
+    payload = { "errorCode" => code, "error" => message }
+    detail.is_a?(Hash) ? payload.merge(detail) : payload
   end
 end
 
@@ -89,24 +479,6 @@ rescue StandardError
   nil
 end
 
-def ensure_dirs
-  FileUtils.mkdir_p(REQUESTS)
-  FileUtils.mkdir_p(RESPONSES)
-  FileUtils.chmod(0o700, [ROOT, REQUESTS, RESPONSES])
-end
-
-def access_token
-  [CLIENT_ID, "qterm-cli"].each do |account|
-    output, _error, status = Open3.capture3(
-      "security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"
-    )
-    return output.strip if status.success? && !output.strip.empty?
-  end
-  nil
-end
-
-# Read paths must fail with a stable code. A bare prose raise is what leaves an agent
-# with nothing to branch on, so every way this can fail now names itself.
 TOOL_STATE_STALE_SECONDS = 60
 
 def read_state
@@ -159,9 +531,11 @@ def selected_tab(state, selector)
     return tabs.find { |tab| tab["index"] == index }
   end
 
+  downcased = selector.downcase
   tabs.find { |tab|
-    tab["id"] == selector ||
-      tab["id"].start_with?(selector) ||
+    tab_id = tab["id"].to_s.downcase
+    tab_id == downcased ||
+      tab_id.start_with?(downcased) ||
       tab["title"] == selector
   }
 end
@@ -229,7 +603,7 @@ def text_payload(state, tab, field, chars)
 end
 
 def tab_summary_keys
-  ["id", "index", "title", "subtitle", "currentDirectory", "shellName", "sessionTunnelStatus", "aiControlled", "aiLeaseExpiresAt", "aiRequiresTakeover", "agent", "runtime", "isSelected", "state", "columns", "rows", "updatedAt"]
+  ["id", "index", "title", "subtitle", "currentDirectory", "shellName", "sessionTunnelStatus", "aiControlled", "aiLeaseExpiresAt", "aiRequiresTakeover", "aiLastLeaseReleaseReason", "agent", "runtime", "isSelected", "state", "columns", "rows", "updatedAt"]
 end
 
 def tab_summaries(state)
@@ -272,13 +646,30 @@ def session_tunnels_payload(state)
   }
 end
 
-def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, column: nil, row: nil, button: nil, directory: nil, profile: nil, shortcut: nil, steps: nil, replace: nil, requires_user_authentication: nil, allows_automation_playback: nil, tunnel_name: nil, target_host: nil, target_port: nil, local_port: nil, timeout_seconds: 3.0, agent_kind: nil, agent_report: nil, event_cursor: nil, event_limit: nil, wait_spec: nil, attention_id: nil, attention_version: nil, project_request: nil, preview_request: nil, secret_name: nil)
+EXPIRING_TOOL_ACTIONS = %w[input send_text send_key send_mouse takeover_tab renew_tab_control release_tab].freeze
+NO_AUTH_TOOL_ACTIONS = %w[report_agent_state wait_session list_attention get_agent_state read_session_events].freeze
+
+def access_denied_response?(response)
+  return false unless response.is_a?(Hash) && response["ok"] == false
+  err = response["error"].to_s
+  err == "secret_access_denied" ||
+    err == "invalid_capability" ||
+    err.downcase.include?("not paired") ||
+    err.include?("尚未配对")
+end
+
+def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, submit: nil, idempotency_key: nil, column: nil, row: nil, button: nil, directory: nil, profile: nil, shortcut: nil, steps: nil, replace: nil, requires_user_authentication: nil, allows_automation_playback: nil, tunnel_name: nil, target_host: nil, target_port: nil, local_port: nil, timeout_seconds: 3.0, agent_kind: nil, agent_report: nil, event_cursor: nil, event_limit: nil, wait_spec: nil, attention_id: nil, attention_version: nil, project_request: nil, preview_request: nil, secret_name: nil, profile_id: nil, operation_arguments: nil, secret_bindings: nil, capture_request: nil, plugin: nil, allow_auth_refresh: true)
   received = false
   timeout_seconds = timeout_seconds.to_f
   raise "timeout must be positive." if timeout_seconds <= 0
 
   ensure_dirs
   id = SecureRandom.uuid
+  env_token = environment_mcp_token
+  no_auth_action = NO_AUTH_TOOL_ACTIONS.include?(action) ||
+    (action == "project_layout" && project_request && project_request["operation"] == "list")
+  used_keychain_token = (!MOBILE_CONTROL_ONLY && env_token.nil? && !no_auth_action)
+  resolved_auth_token = env_token || (no_auth_action ? nil : access_token)
   request = {
     "id" => id,
     "action" => action,
@@ -286,6 +677,8 @@ def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, column: nil
     "text" => text,
     "key" => key,
     "bytes" => bytes,
+    "submit" => submit,
+    "idempotencyKey" => idempotency_key,
     "column" => column,
     "row" => row,
     "button" => button,
@@ -300,13 +693,19 @@ def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, column: nil
     "targetHost" => target_host,
     "targetPort" => target_port,
     "localPort" => local_port,
-    "clientID" => CLIENT_ID,
+    "clientID" => (env_token ? nil : CLIENT_ID),
     "controlID" => CONTROL_ID,
-    "authToken" => (["report_agent_state", "wait_session", "list_attention"].include?(action) || (action == "project_layout" && project_request && project_request["operation"] == "list") ? nil : access_token),
+    "authToken" => resolved_auth_token,
     "projectRequest" => project_request,
     "previewRequest" => preview_request,
     "secretName" => secret_name,
+    "profileID" => profile_id,
+    "operationArguments" => operation_arguments,
+    "secretBindings" => secret_bindings,
+    "captureRequest" => capture_request,
+    "plugin" => plugin,
     "secretExpiresAt" => (Time.now.to_f + timeout_seconds if action == "secret_generate"),
+    "expiresAt" => (Time.now.to_f + timeout_seconds if EXPIRING_TOOL_ACTIONS.include?(action)),
     "waitSpec" => wait_spec, "attentionID" => attention_id, "attentionVersion" => attention_version,
     "agentKind" => agent_kind, "agentReport" => agent_report,
     "eventCursor" => event_cursor, "eventLimit" => event_limit
@@ -316,13 +715,13 @@ def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, column: nil
   response_path = File.join(RESPONSES, "#{id}.json")
   last_runtime_check = 0
 
-  Timeout.timeout(timeout_seconds) do
+  response = Timeout.timeout(timeout_seconds) do
     loop do
       if File.file?(response_path)
-        response = redact_tool_payload(JSON.parse(File.read(response_path)))
+        parsed = redact_tool_payload(JSON.parse(File.read(response_path)))
         FileUtils.rm_f(response_path)
         received = true
-        return response
+        break parsed
       end
       if action == "wait_session" && Process.clock_gettime(Process::CLOCK_MONOTONIC) - last_runtime_check >= 0.25
         last_runtime_check = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -331,12 +730,33 @@ def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, column: nil
           received = true
           FileUtils.rm_f(request_path)
           FileUtils.rm_f(response_path)
-          return runtime_result
+          break runtime_result
         end
       end
       sleep 0.05
     end
   end
+  if allow_auth_refresh && used_keychain_token && resolved_auth_token && access_denied_response?(response)
+    refreshed_token = access_token(force_refresh: true)
+    if refreshed_token && refreshed_token != resolved_auth_token
+      return send_request(
+        action: action, tab: tab, text: text, key: key, bytes: bytes,
+        submit: submit, idempotency_key: idempotency_key, column: column, row: row, button: button,
+        directory: directory, profile: profile, shortcut: shortcut, steps: steps, replace: replace,
+        requires_user_authentication: requires_user_authentication,
+        allows_automation_playback: allows_automation_playback,
+        tunnel_name: tunnel_name, target_host: target_host, target_port: target_port, local_port: local_port,
+        timeout_seconds: timeout_seconds, agent_kind: agent_kind, agent_report: agent_report,
+        event_cursor: event_cursor, event_limit: event_limit, wait_spec: wait_spec,
+        attention_id: attention_id, attention_version: attention_version,
+        project_request: project_request, preview_request: preview_request,
+        secret_name: secret_name, profile_id: profile_id,
+        operation_arguments: operation_arguments, secret_bindings: secret_bindings,
+        capture_request: capture_request, plugin: plugin, allow_auth_refresh: false
+      )
+    end
+  end
+  response
 rescue Timeout::Error
   raise ToolError.new(
     ToolErrorCodes::APP_NOT_RESPONDING,
@@ -345,7 +765,7 @@ rescue Timeout::Error
     "timeoutSeconds" => timeout_seconds
   )
 ensure
-  if ["project_layout", "secret_generate"].include?(action) && !received
+  if (EXPIRING_TOOL_ACTIONS + ["project_layout", "secret_generate"]).include?(action) && !received
     FileUtils.rm_f(request_path) if request_path
     FileUtils.rm_f(response_path) if response_path
   end
@@ -371,6 +791,17 @@ def require_tab(state, selector)
   )
 end
 
+def check_empty_screen_error!(tab, selector)
+  raise "screen_unavailable: tab no longer exists (#{selector})." unless tab
+  runtime = tab["runtime"]
+  return unless runtime.is_a?(Hash)
+  error_code = runtime["errorCode"].to_s.strip
+  if runtime["connected"] == false || !error_code.empty?
+    code = error_code.empty? ? "disconnected" : error_code
+    raise "screen_unavailable: terminal runtime is disconnected (error=#{code})."
+  end
+end
+
 def command_tabs(args)
   state = read_state
   print_json(tabs_payload(state))
@@ -385,6 +816,35 @@ def command_screen(args)
   else
     puts tail_chars(tab["screen"], chars)
   end
+end
+
+def command_plugin(args)
+  subcommand = args.shift
+  unless subcommand == "screen"
+    raise "Usage: museterm plugin screen --plugin PACKAGE [--tab selected|INDEX|ID] [--timeout SECONDS]"
+  end
+  tab_selector = nil
+  plugin = nil
+  timeout = 8.0
+  until args.empty?
+    item = args.shift
+    case item
+    when "--tab", "-t"
+      tab_selector = args.shift
+    when "--plugin"
+      plugin = args.shift
+    when "--timeout"
+      timeout = args.shift.to_f
+    else
+      raise "Unknown plugin screen option: #{item}"
+    end
+  end
+  raise "Use --plugin <package id>." if plugin.nil? || plugin.empty?
+  state = read_state
+  tab = require_tab(state, tab_selector)
+  response = send_request(action: "plugin_screen_test", tab: tab["id"], plugin: plugin,
+                          timeout_seconds: timeout)
+  print_json(response)
 end
 
 def command_history(args)
@@ -1024,27 +1484,30 @@ def mcp_tools
     },
     {
       "name" => "send_text",
-      "description" => "Send text to a MuseTerm tab.",
+      "description" => "Send text to a MuseTerm tab identified by explicit UUID. Set submit=true to atomically write text plus a single Enter (CR, normalizing any single trailing \\r\\n/\\n/\\r) in one PTY write instead of calling send_text followed by send_key(\"enter\"). On SSH tabs, atomic submit writes in a single PTY frame and fails immediately on PTY backpressure or SSH/context drop without buffering for delayed replay; multiline commands (such as heredocs) are sent as one atomic payload rather than split into multiple submissions (subject to the tab's multiline safety policy). Pass idempotency_key (1-128 printable ASCII chars) so retrying the same call returns deduplicated=true without writing duplicate input or Enter.",
       "inputSchema" => {
         "type" => "object",
         "required" => ["text"],
         "properties" => {
-          "tab" => { "type" => "string" },
-          "text" => { "type" => "string" },
+          "tab" => { "type" => "string", "description" => "explicit tab UUID from list_tabs" },
+          "text" => { "type" => "string", "description" => "UTF-8 text to write to the terminal" },
+          "submit" => { "type" => "boolean", "default" => false, "description" => "when true, atomically append a single Enter (CR) in the same PTY write so the command is submitted once" },
+          "idempotency_key" => { "type" => "string", "description" => "optional retry key (1-128 printable ASCII chars) scoped to this MCP connection and tab; retrying the same payload returns deduplicated=true without duplicate PTY writes" },
           "timeout" => { "type" => "number", "description" => "seconds to wait for MuseTerm to answer" },
-          "metadata" => { "type" => "boolean", "description" => "return JSON response metadata" }
+          "metadata" => { "type" => "boolean", "description" => "return JSON response metadata (including submitted/deduplicated)" }
         }
       }
     },
     {
       "name" => "send_key",
-      "description" => "Send a named key/control sequence such as enter, ctrl-c, tab, escape, up, down, left, right.",
+      "description" => "Send a named control or navigation key such as ctrl-c, tab, escape, up, down, left, right, or standalone enter. Prefer send_text with submit=true for running shell commands atomically instead of separate send_text + send_key(\"enter\") calls.",
       "inputSchema" => {
         "type" => "object",
         "required" => ["key"],
         "properties" => {
-          "tab" => { "type" => "string" },
-          "key" => { "type" => "string" },
+          "tab" => { "type" => "string", "description" => "explicit tab UUID from list_tabs" },
+          "key" => { "type" => "string", "description" => "named key such as enter, ctrl-c, tab, escape, up, down, left, right" },
+          "idempotency_key" => { "type" => "string", "description" => "optional retry key (1-128 printable ASCII chars) scoped to this MCP connection and tab; retrying the same key returns deduplicated=true without sending it twice" },
           "timeout" => { "type" => "number", "description" => "seconds to wait for MuseTerm to answer" },
           "metadata" => { "type" => "boolean", "description" => "return JSON response metadata" }
         }
@@ -1087,7 +1550,7 @@ def call_tool(name, args)
       "workflow" => [
         "Call list_tabs and read_screen/read_history/read_commands to inspect the target. Use its explicit UUID for every subsequent operation.",
         "Call takeover_tab(tab: UUID) before operating. Requires paired tool write access in MuseTerm Settings. Each MCP process has a separate owner identity; another process cannot write or release your lease.",
-        "Call send_text, send_key or send_mouse with the same tab UUID. send_mouse clicks a 1-based terminal cell only while the terminal program has mouse tracking enabled and MuseTerm's mouse-reporting preference is on; it does not move the macOS pointer. Input does not select the tab or bring MuseTerm forward.",
+        "Call send_text, send_key or send_mouse with the same tab UUID. For running shell commands (especially on SSH tabs), prefer send_text(tab: UUID, text: cmd, submit: true, idempotency_key: key): it writes text + one Enter (CR) atomically in a single PTY write, avoids text/Enter split and duplicate retries, and fails fast if the SSH/PTY is stalled or disconnected. Use send_text(submit: false) only for typing without executing, and send_key for control/navigation keys (ctrl-c, tab, escape, arrows). send_mouse clicks a 1-based terminal cell only while the terminal program has mouse tracking enabled and MuseTerm's mouse-reporting preference is on; it does not move the macOS pointer. Input does not select the tab or bring MuseTerm forward.",
         "The lease expires after 120 seconds without successful input or renew_tab_control. For long commands, renew every 60 seconds while monitoring output. Reads do not renew. Never resend commands just to renew.",
         "Call release_tab in your cleanup/finally path. Normal MCP EOF also attempts release. Terminal exit, tab close and lease expiry release automatically.",
         "Human unlock immediately releases the lease. Delayed input is rejected until explicit new takeover. Stop and coordinate with the human before retaking after unexpected loss of control.",
@@ -1100,12 +1563,12 @@ def call_tool(name, args)
   when "takeover_tab", "renew_tab_control", "release_tab"
     tab = args.fetch("tab")
     raise "Use an explicit tab UUID from list_tabs." unless tab.match?(/\A[0-9a-fA-F-]{36}\z/)
-    response = send_request(action: name, tab: tab, timeout_seconds: args["timeout"] || 3.0)
+    response = send_request(action: name, tab: tab, timeout_seconds: args["timeout"] || 6.0)
     raise(response["error"] || "request failed") unless response["ok"]
     if name == "release_tab"
-      CONTROLLED_TABS.delete(tab)
+      CONTROLLED_TABS.delete_if { |id, _| id.downcase == tab.downcase }
     else
-      CONTROLLED_TABS[tab] = true
+      CONTROLLED_TABS[tab.upcase] = true
     end
     tool_result_text(JSON.pretty_generate(response))
   when "list_tabs"
@@ -1116,9 +1579,22 @@ def call_tool(name, args)
     state = read_state
     tab = require_tab(state, args["tab"])
     if args["metadata"]
+      rendered = tail_chars(tab["screen"], args["chars"])
+      if rendered.strip.empty?
+        check_empty_screen_error!(tab, args["tab"])
+      end
       tool_result_text(JSON.pretty_generate(text_payload(state, tab, "screen", args["chars"])))
     else
-      tool_result_text(tail_chars(tab["screen"], args["chars"]))
+      rendered = tail_chars(tab["screen"], args["chars"])
+      if rendered.strip.empty?
+        sleep 0.15
+        retried_state = read_state
+        retried_tab = selected_tab(retried_state, args["tab"])
+        check_empty_screen_error!(retried_tab, args["tab"])
+        rendered = tail_chars(retried_tab["screen"], args["chars"])
+        check_empty_screen_error!(retried_tab, args["tab"]) if rendered.strip.empty?
+      end
+      tool_result_text(rendered)
     end
   when "read_history"
     state = read_state
@@ -1213,12 +1689,49 @@ def call_tool(name, args)
     tool_result_text(args["metadata"] ? JSON.pretty_generate(response) : (response["message"] || "ok"))
   when "secret_generate"
     tool_result_text(JSON.generate(secret_generate_tool(args)))
+  when "secret_use"
+    tool_result_text(JSON.generate(secret_use_tool(args)))
+  when "secret_capture_kubernetes"
+    tool_result_text(JSON.generate(secret_capture_tool(args)))
   when "send_text"
-    response = send_request(action: "input", tab: args["tab"], text: args.fetch("text"), timeout_seconds: args["timeout"] || 3.0)
+    tab = args["tab"].to_s.strip
+    if tab.empty? || tab == "selected" || tab.match?(/\A\d+\z/)
+      raise "Use an explicit tab UUID from list_tabs for send_text; positional tab indexes shift when tabs open, close, or detach."
+    end
+    submit = args["submit"]
+    if !submit.nil? && submit != true && submit != false
+      raise "send_text submit must be a boolean."
+    end
+    idempotency_key = args["idempotency_key"] || args["idempotencyKey"]
+    if !idempotency_key.nil? && !idempotency_key.is_a?(String)
+      raise "send_text idempotency_key must be a string."
+    end
+    response = send_request(
+      action: "input",
+      tab: tab,
+      text: args.fetch("text"),
+      submit: submit ? true : nil,
+      idempotency_key: idempotency_key,
+      timeout_seconds: args["timeout"] || 6.0
+    )
     raise(response["error"] || "request failed") unless response["ok"]
     tool_result_text(args["metadata"] ? JSON.pretty_generate(response) : (response["message"] || "ok"))
   when "send_key"
-    response = send_request(action: "send_key", tab: args["tab"], key: args.fetch("key"), timeout_seconds: args["timeout"] || 3.0)
+    tab = args["tab"].to_s.strip
+    if tab.empty? || tab == "selected" || tab.match?(/\A\d+\z/)
+      raise "Use an explicit tab UUID from list_tabs for send_key; positional tab indexes shift when tabs open, close, or detach."
+    end
+    idempotency_key = args["idempotency_key"] || args["idempotencyKey"]
+    if !idempotency_key.nil? && !idempotency_key.is_a?(String)
+      raise "send_key idempotency_key must be a string."
+    end
+    response = send_request(
+      action: "send_key",
+      tab: tab,
+      key: args.fetch("key"),
+      idempotency_key: idempotency_key,
+      timeout_seconds: args["timeout"] || 6.0
+    )
     raise(response["error"] || "request failed") unless response["ok"]
     tool_result_text(args["metadata"] ? JSON.pretty_generate(response) : (response["message"] || "ok"))
   when "send_mouse"
@@ -1231,7 +1744,7 @@ def call_tool(name, args)
       column: args.fetch("column"),
       row: args.fetch("row"),
       button: args["button"] || "left",
-      timeout_seconds: args["timeout"] || 3.0
+      timeout_seconds: args["timeout"] || 6.0
     )
     raise(response["error"] || "request failed") unless response["ok"]
     tool_result_text(args["metadata"] ? JSON.pretty_generate(response) : (response["message"] || "ok"))
@@ -1254,8 +1767,10 @@ def command_help
     MuseTerm CLI
 
     Commands:
+      museterm --version
       museterm tabs
       museterm screen [--tab selected|INDEX|ID] [--chars N] [--json]
+      museterm plugin screen --plugin PACKAGE [--tab selected|INDEX|ID] [--timeout SECONDS]
       museterm history [--tab selected|INDEX|ID] [--chars N] [--json]
       museterm commands [--tab selected|INDEX|ID] [--chars N] [--query QUERY]
       museterm input [--tab selected|INDEX|ID] [--timeout SECONDS] [--json] TEXT
@@ -1281,13 +1796,18 @@ def command_help
       museterm agent events [--after CURSOR_JSON] [--limit N]
 
     MCP config example:
-      {"mcpServers":{"museterm":{"command":"museterm","args":["mcp"]}}}
+      {"mcpServers":{"museterm":{"command":"#{File.expand_path(__FILE__)}","args":["mcp"]}}}
   HELP
 end
+"""#
+    }
 
+    private static let commandDispatch = #"""
 command = ARGV.shift
+command = "mcp" if MOBILE_CONTROL_ONLY
 begin
   case command
+  when "--version", "-v", "version" then puts VERSION
   when "tabs" then command_tabs(ARGV)
   when "agent" then command_agent(ARGV)
   when "attention" then command_attention(ARGV)
@@ -1296,6 +1816,7 @@ begin
   when "preview" then command_preview(ARGV)
   when "secret" then command_secret(ARGV)
   when "screen" then command_screen(ARGV)
+  when "plugin" then command_plugin(ARGV)
   when "history" then command_history(ARGV)
   when "commands" then command_commands(ARGV)
   when "input" then command_input(ARGV)
@@ -1309,16 +1830,10 @@ begin
   when "mcp" then command_mcp
   when nil, "help", "--help", "-h" then command_help
   else
-    abort "Unknown command: #{command}"
+    raise "Unknown command: #{command}"
   end
-  rescue ToolError => error
-    # Print the code before the prose. A caller that only sees a sentence cannot tell
-    # "retry after the app relaunches" from "this tab is gone, list tabs again".
-    $stderr.puts "errorCode: #{error.code}"
-    $stderr.puts JSON.generate(error.to_payload.reject { |key, _| key == "errorCode" })
-    abort redact_tool_text(error.message)
-  rescue => e
-    abort redact_tool_text(e.message)
-  end
-  """#
+rescue => e
+  abort redact_tool_text(e.message)
+end
+"""#
 }

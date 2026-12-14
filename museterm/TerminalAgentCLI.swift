@@ -26,7 +26,7 @@ def agent_request(action, args)
       agent_kind: args["kind"], event_cursor: args["after"], event_limit: args["limit"])
   end
   raise(response["error"] || "Agent request failed.") unless response["ok"]
-  if action == "bind_agent"
+  if ["bind_agent", "\#(TerminalAgentToolService.mobileBindAction)"].include?(action)
     response["bindingFile"] = store_agent_binding(args.fetch("tab"), response.delete("agentGrant"), response.delete("agentReportRoot"))
   end
   response

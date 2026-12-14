@@ -819,6 +819,7 @@ final class TerminalWorkspaceTests: XCTestCase {
         XCTAssertEqual(decoded.bytes, Array("ls\n".utf8))
     }
 
+    @MainActor
     func testTerminalShortcutStorePersistsProtectedInputInVault() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("museterm-shortcut-test-\(UUID().uuidString)", isDirectory: true)
@@ -849,11 +850,12 @@ final class TerminalWorkspaceTests: XCTestCase {
         let loaded = try XCTUnwrap(TerminalShortcutStore.load().first)
         var cache: [String: [UInt8]] = [:]
 
-        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("protected-vault.key").path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("protected-vault.json").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("vault.key").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("vault.json").path))
         XCTAssertEqual(loaded.events.first?.resolvedBytes(cache: &cache), Array("secret\n".utf8))
     }
 
+    @MainActor
     func testTerminalShortcutStoreListsNamedProtectedInputs() throws {
         let eventID = UUID()
         let shortcutID = UUID()
@@ -885,6 +887,7 @@ final class TerminalWorkspaceTests: XCTestCase {
         XCTAssertFalse(input.usesDefaultAccount)
     }
 
+    @MainActor
     func testTerminalShortcutStoreUpdatesNamedProtectedInput() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("museterm-shortcut-password-test-\(UUID().uuidString)", isDirectory: true)
@@ -904,7 +907,8 @@ final class TerminalWorkspaceTests: XCTestCase {
             delayMilliseconds: 0,
             bytes: [],
             requiresEchoOff: true,
-            protectedBytesReference: account
+            protectedBytesReference: account,
+            appendedReturn: true
         )
         var cache: [String: [UInt8]] = [:]
         XCTAssertEqual(event.resolvedBytes(cache: &cache), Array("secret".utf8) + [0x0D])

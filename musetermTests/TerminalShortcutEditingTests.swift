@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import museterm
 
@@ -93,11 +94,13 @@ final class TerminalShortcutEditingTests: XCTestCase {
 
     func testExternalEditRejectsProtectedReferenceChanges() throws {
         try withTemporaryStore { directory in
+            let entry = MuseTermSecretEntry(id: UUID(), name: "Synthetic")
+            try MuseTermUnifiedSecretLibrary(directory: directory).add(entry, value: Data("synthetic".utf8))
             let event = TerminalShortcutEvent(
                 delayMilliseconds: 0,
                 bytes: [],
                 requiresEchoOff: true,
-                protectedBytesReference: "prod-password"
+                protectedBytesReference: entry.reference
             )
             var shortcut = makeShortcut(tags: [])
             shortcut.events = [event]
@@ -111,7 +114,7 @@ final class TerminalShortcutEditingTests: XCTestCase {
             defer { draft.removeFile() }
 
             let text = try String(contentsOf: draft.fileURL, encoding: .utf8)
-                .replacingOccurrences(of: "prod-password", with: "typo-password")
+                .replacingOccurrences(of: entry.reference, with: "typo-password")
             try text.write(to: draft.fileURL, atomically: true, encoding: .utf8)
             XCTAssertThrowsError(try workspace.applyExternalShortcutEdit(draft)) { error in
                 XCTAssertEqual(error as? TerminalShortcutExternalDraftError, .protectedEventsChanged)
@@ -189,6 +192,43 @@ final class TerminalShortcutEditingTests: XCTestCase {
             XCTAssertThrowsError(try workspace.setShortcutTags([], replacing: shortcut.tags, id: shortcut.id))
             try workspace.setShortcutTags([], replacing: ["生产", "QA"], id: shortcut.id)
             XCTAssertEqual(TerminalShortcutStore.load().first?.tags, [])
+        }
+    }
+
+    func testFailedCapturesRemainInMemoryAndCanBeRetriedAfterLockContention() throws {
+        try withTemporaryStore { directory in
+            let stored = makeShortcut(tags: [])
+            try TerminalShortcutStore.saveOrThrow([stored])
+            let workspace = TerminalWorkspace(automaticallyStartProcesses: false)
+            var captured = makeShortcut(tags: [])
+            captured.events.append(TerminalShortcutEvent(delayMilliseconds: 0, bytes: [], requiresEchoOff: true,
+                                                        transientProtectedBytes: Array("synthetic-retained".utf8)))
+            captured.hasProtectedInput = true
+            let second = makeShortcut(tags: ["Second"])
+            let fd = Darwin.open(directory.appendingPathComponent(".vault.lock").path, O_RDONLY | O_CLOEXEC)
+            guard fd >= 0 else { return XCTFail("Could not open fixture lock") }
+            defer { Darwin.close(fd) }
+            XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+            workspace.saveRecordedShortcut(captured)
+            workspace.saveRecordedShortcut(second)
+            workspace.retryUnsavedShortcuts()
+            XCTAssertEqual(workspace.unsavedShortcuts, [captured, second])
+            XCTAssertEqual(workspace.shortcuts, [stored])
+            XCTAssertNotNil(workspace.shortcutPlaybackError)
+            XCTAssertEqual(flock(fd, LOCK_UN), 0)
+            // Another successful save/refresh must not erase either draft.
+            XCTAssertTrue(workspace.upsertShortcut(makeShortcut(tags: ["Other"])))
+            XCTAssertEqual(workspace.unsavedShortcuts, [captured, second])
+            workspace.retryUnsavedShortcuts()
+            XCTAssertTrue(workspace.unsavedShortcuts.isEmpty)
+            XCTAssertNil(workspace.shortcutPlaybackError)
+            let saved = try XCTUnwrap(TerminalShortcutStore.storedShortcutsForEditing().first { $0.id == captured.id })
+            XCTAssertTrue(try XCTUnwrap(saved.events.last).transientProtectedBytes.isEmpty)
+            var cache: [String: [UInt8]] = [:]
+            XCTAssertEqual(try saved.events.last?.resolvedBytesOrThrow(cache: &cache), Array("synthetic-retained".utf8))
+            XCTAssertEqual(try TerminalShortcutStore.storedShortcutsForEditing().count, 4)
+            workspace.retryUnsavedShortcuts()
+            XCTAssertEqual(try TerminalShortcutStore.storedShortcutsForEditing().count, 4)
         }
     }
 

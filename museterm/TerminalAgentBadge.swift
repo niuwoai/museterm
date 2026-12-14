@@ -28,13 +28,15 @@ struct TerminalAgentBadge: View {
             .saturation(status.activity == .exited ? 0 : 1)
             .opacity(status.activity == .exited ? 0.45 : 1)
             .overlay(alignment: .topTrailing) {
-                Image(systemName: symbol)
-                    .font(.system(size: status.activity == .exited ? 4 : 5, weight: .bold))
-                    .foregroundStyle(color)
-                    .frame(width: 8, height: 8)
-                    .background(.background, in: Circle())
-                    .offset(x: 3, y: -2)
-                    .accessibilityHidden(true)
+                if let symbol = Self.statusSymbol(for: status.activity) {
+                    Image(systemName: symbol)
+                        .font(.system(size: status.activity == .exited ? 4 : 5, weight: .bold))
+                        .foregroundStyle(color)
+                        .frame(width: 8, height: 8)
+                        .background(.background, in: Circle())
+                        .offset(x: 3, y: -2)
+                        .accessibilityHidden(true)
+                }
         }
         .padding(.trailing, 3)
         .help(detail)
@@ -51,9 +53,11 @@ struct TerminalAgentBadge: View {
         return "\(identity)\n\(title)"
     }
 
-    private var symbol: String {
-        switch status.activity {
-        case .unknown: return "questionmark"
+    /// A status glyph is only shown for a confirmed activity. Unknown means
+    /// "not reported", not a question the UI can answer; show the brand alone.
+    nonisolated static func statusSymbol(for activity: TerminalAgentActivity) -> String? {
+        switch activity {
+        case .unknown: return nil
         case .working: return "circle.fill"
         case .idle: return "circle"
         case .blocked: return "exclamationmark"

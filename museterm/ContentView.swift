@@ -565,13 +565,12 @@ struct TabRowView: View {
                     }
                 }
 
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
-                    Text(tab.value.labels.title)
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .help(tab.value.labels.title)
+                    TabTitleScroller(
+                        title: tab.value.labels.title,
+                        font: .caption.weight(.semibold)
+                    )
                     if let shortcutNumber {
                         Text(verbatim: "⌘\(shortcutNumber)")
                             .font(.caption2.monospacedDigit())
@@ -581,7 +580,7 @@ struct TabRowView: View {
                             .layoutPriority(2)
                     }
                 }
-                if tab.value.labels.subtitle != nil || tab.value.shellName != nil || tab.value.agent?.status != nil {
+                if tab.value.labels.subtitle != nil || tab.value.shellName != nil || tab.value.agent?.status != nil || tab.value.agentSessionTitle != nil {
                     HStack(spacing: 5) {
                         if let shellName = tab.value.shellName {
                             ShellBadge(shellName: shellName, skin: skin)
@@ -589,7 +588,14 @@ struct TabRowView: View {
                         if let status = tab.value.agent?.status {
                             TerminalAgentBadge(status: status).layoutPriority(1)
                         }
-                        if let subtitle = tab.value.labels.subtitle {
+                        if let agentSessionTitle = tab.value.agentSessionTitle {
+                            Text(agentSessionTitle)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .help(secondaryTooltip(agentTitle: agentSessionTitle, subtitle: tab.value.labels.subtitle))
+                        } else if let subtitle = tab.value.labels.subtitle {
                             Text(subtitle)
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
@@ -597,6 +603,10 @@ struct TabRowView: View {
                                 .truncationMode(.middle)
                         }
                     }
+                }
+                if !tab.value.contextTags.isEmpty {
+                    TerminalShortcutTagBadges(tags: tab.value.contextTags, skin: skin)
+                        .help(tab.value.contextTags.joined(separator: " · "))
                 }
             }
 
@@ -660,6 +670,11 @@ struct TabRowView: View {
 
     private var statusColor: Color {
         tab.value.isRunning ? skin.accent : .secondary.opacity(0.55)
+    }
+
+    private func secondaryTooltip(agentTitle: String, subtitle: String?) -> String {
+        guard let subtitle, !subtitle.isEmpty, subtitle != agentTitle else { return agentTitle }
+        return "\(agentTitle)\n\(subtitle)"
     }
 }
 
@@ -735,12 +750,28 @@ struct CompactTabRowView: View {
     }
 
     private var helpText: String {
-        guard let shortcutNumber else { return tab.value.labels.title }
-        return "\(tab.value.labels.title) ⌘\(shortcutNumber)"
+        var lines: [String] = []
+        if let shortcutNumber {
+            lines.append("\(tab.value.labels.title) ⌘\(shortcutNumber)")
+        } else {
+            lines.append(tab.value.labels.title)
+        }
+        if let agentTitle = tab.value.agentSessionTitle {
+            lines.append(agentTitle)
+        }
+        if !tab.value.contextTags.isEmpty {
+            lines.append(tab.value.contextTags.joined(separator: " · "))
+        }
+        return lines.joined(separator: "\n")
     }
 
     private var statusColor: Color {
         tab.value.isRunning ? skin.accent : .secondary.opacity(0.55)
+    }
+
+    private func secondaryTooltip(agentTitle: String, subtitle: String?) -> String {
+        guard let subtitle, !subtitle.isEmpty, subtitle != agentTitle else { return agentTitle }
+        return "\(agentTitle)\n\(subtitle)"
     }
 }
 
@@ -759,6 +790,80 @@ private struct ShellBadge: View {
             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
             .fixedSize(horizontal: true, vertical: false)
             .help(L10n.format("tab.shell.help", shellName))
+    }
+}
+
+private struct TabTitleScroller: View {
+    let title: String
+    let font: Font
+    @State private var isHovering = false
+    @State private var offset: CGFloat = 0
+    @State private var textWidth: CGFloat = 0
+    @State private var containerWidth: CGFloat = 0
+    @State private var animationTask: Task<Void, Never>?
+
+    private var overflow: CGFloat {
+        max(0, textWidth - containerWidth)
+    }
+
+    var body: some View {
+        Text(title)
+            .font(font)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .background(widthReader { textWidth = $0 })
+            .offset(x: isHovering ? -min(offset, overflow) : 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .clipped()
+            .background(widthReader { containerWidth = $0 })
+            .help(title)
+            .onHover { hovering in
+                isHovering = hovering
+                if hovering {
+                    startScrollAnimation()
+                } else {
+                    stopScrollAnimation()
+                }
+            }
+            .onChange(of: overflow) { _ in
+                if isHovering, overflow > 0 {
+                    startScrollAnimation()
+                }
+            }
+    }
+
+    private func widthReader(_ update: @escaping (CGFloat) -> Void) -> some View {
+        GeometryReader { geometry in
+            Color.clear
+                .onAppear { update(geometry.size.width) }
+                .onChange(of: geometry.size.width) { update($0) }
+        }
+    }
+
+    private func startScrollAnimation() {
+        guard overflow > 0 else { return }
+        stopScrollAnimation()
+        let distance = overflow
+        let duration = Double(distance) / 30
+        animationTask = Task {
+            while !Task.isCancelled {
+                withAnimation(.linear(duration: duration)) { offset = distance }
+                try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
+                guard !Task.isCancelled else { break }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard !Task.isCancelled else { break }
+                withAnimation(.linear(duration: duration)) { offset = 0 }
+                try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
+                guard !Task.isCancelled else { break }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+        }
+    }
+
+    private func stopScrollAnimation() {
+        animationTask?.cancel()
+        animationTask = nil
+        withAnimation(.easeOut(duration: 0.15)) { offset = 0 }
     }
 }
 

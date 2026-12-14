@@ -18,12 +18,12 @@ final class TerminalRuntimeSSHTestFixture {
     private let output = Pipe()
     private let errors = Pipe()
 
-    init() throws {
+    init(interactiveShell: Bool = false) throws {
         let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ruby")
         process.arguments = ["-r", "json", "-r", repository.appendingPathComponent("scripts/support/runtime_ssh_fixture.rb").path,
             "-e", Self.driver]
-        process.environment = ["PATH": "/usr/bin:/bin"]
+        process.environment = ["PATH": "/usr/bin:/bin", "MUSETERM_SSH_INTERACTIVE_TEST": interactiveShell ? "1" : "0"]
         process.standardInput = input
         process.standardOutput = output
         process.standardError = errors
@@ -80,7 +80,7 @@ final class TerminalRuntimeSSHTestFixture {
 
     private static let driver = #"""
 STDOUT.sync = true
-fixture = RuntimeSSHFixture.new(force_shell: true)
+fixture = RuntimeSSHFixture.new(force_shell: true, interactive_shell: ENV["MUSETERM_SSH_INTERACTIVE_TEST"] == "1")
 begin
   puts JSON.generate({root: fixture.root, port: fixture.port, user: Etc.getpwuid.name})
   STDIN.each_line do |line|

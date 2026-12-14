@@ -297,17 +297,25 @@ final class TerminalSession: ObservableObject, Identifiable {
     let launchConfiguration: TerminalLaunchConfiguration
 
     @Published var title: String {
-        didSet { if title != oldValue { updateSidebarLabels() } }
+        didSet {
+            if title != oldValue {
+                updateSidebarPresentation()
+                invalidateLeaseIfSSHContextChanged()
+            }
+        }
     }
     @Published var currentDirectory: String? {
-        didSet { if currentDirectory != oldValue { updateSidebarLabels() } }
+        didSet { if currentDirectory != oldValue { updateSidebarPresentation() } }
     }
     @Published private(set) var shellName: String? {
         didSet { sidebarRow.update(\.shellName, to: shellName) }
     }
     @Published var state: State = .running {
         didSet {
-            sidebarRow.update(\.isRunning, to: sidebarShowsRunning)
+            sidebarRow.update { value in
+                value.isRunning = sidebarShowsRunning
+                value.canManuallyReconnectSSH = canManuallyReconnectSSH
+            }
             if case .exited = state {
                 if !runtimeOwnsAgent { updateAgent { $0.exit(now: Date()) } }
                 if case .running = oldValue { eventStore?.publish(tabID: id, kind: .processExited) }
@@ -332,7 +340,11 @@ final class TerminalSession: ObservableObject, Identifiable {
     weak var attentionStore: TerminalAttentionStore?
     let nativeAgentContext = TerminalNativeAgentContext()
     @Published private(set) var runtimeInfo: TerminalRuntimeSessionInfo?
-    @Published var runtimeConnectionIssue: TerminalRuntimePresentationIssue?
+    @Published var runtimeConnectionIssue: TerminalRuntimePresentationIssue? {
+        didSet {
+            sidebarRow.update(\.canManuallyReconnectSSH, to: canManuallyReconnectSSH)
+        }
+    }
     @Published var runtimeSessionWasReopened = false
     /// Only ordinary local shells restored from a known workspace may be opened
     /// anew after the service confirms the saved process no longer exists.
@@ -358,6 +370,11 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     func applyRuntimeInfo(_ info: TerminalRuntimeSessionInfo) {
         guard info.id == id else { return }
+        // Agent replies and subscription/control updates can arrive through
+        // different callbacks. An older reply must not revoke an acknowledged
+        // lease, restore a released lease, or roll a renewed deadline back.
+        if let current = runtimeInfo, current.generation == info.generation,
+           info.revision < current.revision { return }
         let identityChanged = runtimeInfo?.generation != info.generation
         if runtimeRenderedCursorToRestore?.generation != info.generation { runtimeRenderedCursorToRestore = nil }
         runtimeGenerationToRestore = info.generation
@@ -374,16 +391,34 @@ final class TerminalSession: ObservableObject, Identifiable {
                 eventStore?.publish(tabID: id, kind: .agentChanged, agent: info.agent)
             }
         }
+        updateSidebarPresentation()
     }
     var onPaneFocus: (() -> Void)?
     @Published private(set) var executionContext: TerminalExecutionContext
+    @Published private(set) var appliedShortcutTags: [String] = [] {
+        didSet { if appliedShortcutTags != oldValue { updateSidebarPresentation() } }
+    }
+    private var observedAgentScreenTitle: String? {
+        didSet { if observedAgentScreenTitle != oldValue { updateSidebarPresentation() } }
+    }
+    private var resolvedWillDeepSessionTitle: String? {
+        didSet { if resolvedWillDeepSessionTitle != oldValue { updateSidebarPresentation() } }
+    }
     @Published private(set) var aiLease: TerminalAILease? {
         didSet { sidebarRow.update(\.isAIControlled, to: aiLease != nil) }
     }
+    @Published private(set) var lastAILeaseReleaseReason: String?
     @Published private(set) var agentStatus: TerminalAgentSnapshot? {
         didSet {
             if agentStatus != oldValue {
-                sidebarRow.update(\.agent, to: agentStatus.map(TerminalAgentBadge.Presentation.init))
+                if agentStatus == nil || agentStatus?.activity == .exited {
+                    observedAgentScreenTitle = nil
+                    resolvedWillDeepSessionTitle = nil
+                } else {
+                    refreshWillDeepSessionTitleIfNeeded()
+                }
+                updateSidebarPresentation()
+                invalidateLeaseIfAgentAttached(previous: oldValue, current: agentStatus)
             }
         }
     }
@@ -409,8 +444,8 @@ final class TerminalSession: ObservableObject, Identifiable {
         return result
     }
 
-    func sampleAgentIfControllerExists() {
-        if didCreateController, eventStore != nil { controller.sampleAgentForeground() }
+    func sampleAgentIfControllerExists(force: Bool = false) {
+        if didCreateController, eventStore != nil { controller.sampleAgentForeground(force: force) }
     }
     private var aiArchive: TerminalAIArchive?
     private var aiExpiryTask: DispatchWorkItem?
@@ -420,6 +455,30 @@ final class TerminalSession: ObservableObject, Identifiable {
     /// before that confirmation lands, so the next fill must replace it instead
     /// of writing under an owner the service has already dropped.
     private var assistantLeaseOwner: String?
+    private var leaseRemoteIdentity: String?
+    private var pendingLocalReleaseReason: String?
+
+    private func invalidateLeaseIfSSHContextChanged() {
+        guard let aiLease, aiLease.owner != assistantLeaseOwner,
+              let pinnedRemote = leaseRemoteIdentity,
+              remoteIdentity != pinnedRemote else { return }
+        releaseAIControl(reason: "ssh_context_changed")
+    }
+
+    private func invalidateLeaseIfAgentAttached(previous: TerminalAgentSnapshot?, current: TerminalAgentSnapshot?) {
+        guard let aiLease, aiLease.owner != assistantLeaseOwner else { return }
+        let wasActive = previous != nil && previous?.activity != .exited
+        let isActive = current != nil && current?.activity != .exited
+        guard !wasActive && isActive else { return }
+        releaseAIControl(reason: "agent_attached")
+    }
+
+    private func retakeError() -> TerminalAIControlError {
+        if let reason = lastAILeaseReleaseReason ?? runtimeInfo?.lastControlReleaseReason {
+            return .retakeWithReason(reason)
+        }
+        return .retake
+    }
 
     func takeAIControl(owner: String, now: Date = Date(), archiveDirectory: URL = TerminalAIArchive.directory) throws {
         guard runtimeInfo == nil, !didCreateController || controller.runtimeHandle == nil else { throw TerminalAIControlError.busy }
@@ -432,6 +491,9 @@ final class TerminalSession: ObservableObject, Identifiable {
               fileTransferStatus?.isActive != true else { throw TerminalAIControlError.busy }
         if aiArchive == nil { aiArchive = try TerminalAIArchive(tabID: id, directory: archiveDirectory) }
         aiRequiresTakeover = true
+        lastAILeaseReleaseReason = nil
+        pendingLocalReleaseReason = nil
+        if aiLease?.owner != owner { leaseRemoteIdentity = remoteIdentity }
         aiLease = TerminalAILease(owner: owner, expiresAt: now.addingTimeInterval(TerminalAILease.duration))
         eventStore?.publish(tabID: id, kind: .controlChanged)
         scheduleAIExpiry()
@@ -440,7 +502,7 @@ final class TerminalSession: ObservableObject, Identifiable {
     func renewAIControl(owner: String, now: Date = Date()) throws {
         guard runtimeInfo == nil, !didCreateController || controller.runtimeHandle == nil else { throw TerminalAIControlError.busy }
         expireAIControlIfNeeded(now: now)
-        guard aiLease?.owner == owner else { throw TerminalAIControlError.retake }
+        guard aiLease?.owner == owner else { throw retakeError() }
         aiLease?.expiresAt = now.addingTimeInterval(TerminalAILease.duration)
         scheduleAIExpiry()
     }
@@ -482,7 +544,7 @@ final class TerminalSession: ObservableObject, Identifiable {
         if let aiLease {
             guard aiLease.owner == owner else { throw TerminalAIControlError.owned }
         } else if aiRequiresTakeover {
-            throw TerminalAIControlError.retake
+            throw retakeError()
         }
         if runtimeInfo != nil, aiLease != nil, aiArchive == nil {
             let archive = try TerminalAIArchive(tabID: id, directory: archiveDirectory)
@@ -493,7 +555,7 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     func authorizeAIControlInput(owner: String?) throws {
         try authorizeAIInput(owner: owner)
-        guard let owner, aiLease?.owner == owner else { throw TerminalAIControlError.retake }
+        guard let owner, aiLease?.owner == owner else { throw retakeError() }
     }
 
     func archiveAIInput(_ bytes: [UInt8], echoEnabled: Bool) throws {
@@ -503,8 +565,12 @@ final class TerminalSession: ObservableObject, Identifiable {
     func releaseAIControl(reason: String) {
         if runtimeInfo != nil, didCreateController, controller.runtimeHandle != nil,
            !["terminal_closed", "process_exited", "tab_closed"].contains(reason) {
+            pendingLocalReleaseReason = reason
             changeAIControl(action: .releaseControl, owner: nil) { [weak self] result in
-                if case .failure = result { self?.runtimeConnectionIssue = .inputRejected }
+                if case .failure = result {
+                    self?.pendingLocalReleaseReason = nil
+                    self?.runtimeConnectionIssue = .inputRejected
+                }
             }
             return
         }
@@ -524,6 +590,11 @@ final class TerminalSession: ObservableObject, Identifiable {
         aiArchive = nil
         aiLease = nil
         assistantLeaseOwner = nil
+        leaseRemoteIdentity = nil
+        pendingLocalReleaseReason = nil
+        if hadLease || lastAILeaseReleaseReason == nil {
+            lastAILeaseReleaseReason = reason
+        }
         if hadLease { eventStore?.publish(tabID: id, kind: .controlChanged) }
     }
 
@@ -536,6 +607,9 @@ final class TerminalSession: ObservableObject, Identifiable {
         aiExpiryTask?.cancel(); aiExpiryTask = nil
         if let owner = info.controlOwner, let expiresAt = info.controlExpiresAt {
             let previousOwner = aiLease?.owner
+            lastAILeaseReleaseReason = nil
+            pendingLocalReleaseReason = nil
+            if previousOwner != owner { leaseRemoteIdentity = remoteIdentity }
             aiLease = TerminalAILease(owner: owner, expiresAt: expiresAt)
             // A lease the fill took for itself is released once the write lands.
             // The subscription reports it before that release is confirmed, and
@@ -543,11 +617,15 @@ final class TerminalSession: ObservableObject, Identifiable {
             if owner != assistantLeaseOwner { aiRequiresTakeover = true }
             if previousOwner != owner { eventStore?.publish(tabID: id, kind: .controlChanged) }
         } else if aiLease != nil {
-            finishAIControl(reason: "backend_released")
+            let reason = pendingLocalReleaseReason ?? info.lastControlReleaseReason ?? "backend_released"
+            finishAIControl(reason: reason)
+        } else if let backendReason = info.lastControlReleaseReason, lastAILeaseReleaseReason == nil {
+            lastAILeaseReleaseReason = backendReason
         }
     }
 
     func changeAIControl(action: TerminalRuntimeAction, owner: String?,
+                         executionIdentity: TerminalRuntimeExecutionIdentity? = nil,
                          archiveDirectory: URL = TerminalAIArchive.directory,
                          completion: @escaping (Result<Void, Error>) -> Void) {
         do {
@@ -567,7 +645,7 @@ final class TerminalSession: ObservableObject, Identifiable {
                   fileTransferStatus?.isActive != true else { throw TerminalAIControlError.busy }
             let archive = action == .acquireControl && aiArchive == nil
                 ? try TerminalAIArchive(tabID: id, directory: archiveDirectory) : nil
-            handle.control(action, owner: owner) { [weak self] result in
+            handle.control(action, owner: owner, executionIdentity: executionIdentity) { [weak self] result in
                 switch result {
                 case .success:
                     if let archive { self?.aiArchive = archive }
@@ -864,38 +942,119 @@ final class TerminalSession: ObservableObject, Identifiable {
         attemptPendingContextAction()
     }
 
-    func playShortcut(_ shortcut: TerminalShortcut) {
-        guard aiLease == nil else { return }
-        guard case .running = state else { return }
-        guard shortcut.isPlayable, !isRecording, !isPlayingShortcut else { return }
+    func playShortcut(_ shortcut: TerminalShortcut, onError: ((Error) -> Void)? = nil,
+                      validateStep: (@MainActor () throws -> Void)? = nil,
+                      executionIdentity: TerminalRuntimeExecutionIdentity? = nil,
+                      completion: ((Result<Void, Error>) -> Void)? = nil) {
+        guard aiLease == nil, case .running = state,
+              shortcut.isPlayable, !isRecording, !isPlayingShortcut else {
+            completion?(.failure(TerminalAIControlError.busy)); return
+        }
         isPlayingShortcut = true
         Task { [weak self] in
             var protectedBytesCache: [String: [UInt8]] = [:]
-            for event in shortcut.events {
-                if event.delayMilliseconds > 0 {
-                    try? await Task.sleep(nanoseconds: UInt64(event.delayMilliseconds) * 1_000_000)
-                }
-
-                let shouldContinue = await MainActor.run {
-                    guard let self else { return false }
-                    if event.requiresEchoOff, self.controller.terminalEchoEnabled {
-                        self.isPlayingShortcut = false
-                        return false
+            var outcome: Result<Void, Error> = .success(())
+            var pinnedGeneration: UUID?
+            do {
+                guard let self else { throw TerminalToolError.processUnavailable }
+                let generation = self.runtimeInfo?.generation ?? self.processRunID
+                pinnedGeneration = generation
+                try await MainActor.run { try validateStep?() }
+                if !shortcut.assignedSafetyContexts.isEmpty {
+                    try TerminalExecutionSafetyState.validate(shortcut.assignedSafetyContexts)
+                    guard let handle = self.controller.runtimeHandle else {
+                        throw TerminalRuntimeConnectionError.rejected("execution_context_unavailable")
                     }
-                    return true
+                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                        handle.assignExecutionContexts(shortcut.assignedSafetyContexts, executionIdentity: executionIdentity) {
+                            continuation.resume(with: $0)
+                        }
+                    }
                 }
-                if !shouldContinue { break }
+                if !shortcut.tags.isEmpty {
+                    await MainActor.run {
+                        self.recordAppliedShortcutTags(shortcut.tags)
+                    }
+                }
+                if let executionIdentity {
+                    guard let handle = self.controller.runtimeHandle, handle.info?.generation == generation else {
+                        throw TerminalToolError.processUnavailable
+                    }
+                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                        handle.control(.acquireControl, owner: executionIdentity.owner, executionIdentity: executionIdentity) {
+                            continuation.resume(with: $0.map { _ in () })
+                        }
+                    }
+                }
+                var lastRenewal = ProcessInfo.processInfo.systemUptime
+                for event in shortcut.events {
+                    let delayEnd = ContinuousClock.now + .milliseconds(max(0, event.delayMilliseconds))
+                    while ContinuousClock.now < delayEnd {
+                        try await Task.sleep(for: min(.seconds(1), ContinuousClock.now.duration(to: delayEnd)))
+                        try validateStep?()
+                        if let executionIdentity, ProcessInfo.processInfo.systemUptime - lastRenewal >= 60 {
+                            guard let handle = self.controller.runtimeHandle else { throw TerminalToolError.processUnavailable }
+                            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                                handle.control(.renewControl, owner: executionIdentity.owner, executionIdentity: executionIdentity) {
+                                    continuation.resume(with: $0.map { _ in () })
+                                }
+                            }
+                            lastRenewal = ProcessInfo.processInfo.systemUptime
+                        }
+                    }
 
-                let bytes = TerminalShortcutEvent.terminalPlaybackBytes(
-                    from: event.resolvedBytes(cache: &protectedBytesCache)
-                )
-                guard !bytes.isEmpty else { continue }
-                await MainActor.run {
-                    self?.controller.sendProcessInput(bytes: bytes)
+                    let shouldContinue = await MainActor.run {
+                        guard !self.sessionWasClosed, (self.runtimeInfo?.generation ?? self.processRunID) == generation,
+                              (self.aiLease == nil || self.aiLease?.owner == executionIdentity?.owner),
+                              case .running = self.state else { return false }
+                        // Re-check at every step after an approval wait or delay.
+                        do { try validateStep?() } catch { return false }
+                        if event.requiresEchoOff, self.controller.terminalEchoEnabled { return false }
+                        return true
+                    }
+                    if !shouldContinue { throw MuseTermSecretError.storage(.protectedInput) }
+
+                    let resolved = try event.resolvedBytesOrThrow(cache: &protectedBytesCache)
+                    let bytes = event.requiresEchoOff
+                        ? resolved
+                        : TerminalShortcutEvent.terminalPlaybackBytes(from: resolved)
+                    guard !bytes.isEmpty else { throw MuseTermSecretError.storage(.notFound) }
+                    try await MainActor.run {
+                        try validateStep?()
+                        guard !self.sessionWasClosed, (self.runtimeInfo?.generation ?? self.processRunID) == generation,
+                              (self.aiLease == nil || self.aiLease?.owner == executionIdentity?.owner),
+                              case .running = self.state else {
+                            throw TerminalAIControlError.inputRejected
+                        }
+                        if executionIdentity == nil { self.controller.sendProcessInput(bytes: bytes) }
+                    }
+                    if let executionIdentity {
+                        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                            self.controller.sendToolInput(bytes: bytes, owner: executionIdentity.owner) {
+                                continuation.resume(with: $0)
+                            }
+                        }
+                        lastRenewal = ProcessInfo.processInfo.systemUptime
+                    }
+                }
+            } catch is CancellationError {
+                outcome = .failure(CancellationError())
+            } catch {
+                outcome = .failure(error)
+                await MainActor.run { onError?(error) }
+            }
+            if let self, let executionIdentity, let handle = self.controller.runtimeHandle,
+               handle.info?.generation == pinnedGeneration,
+               handle.info?.controlOwner == executionIdentity.owner {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    handle.control(.releaseControl, owner: executionIdentity.owner, executionIdentity: executionIdentity) { _ in
+                        continuation.resume()
+                    }
                 }
             }
             await MainActor.run {
                 self?.isPlayingShortcut = false
+                completion?(outcome)
             }
         }
     }
@@ -925,8 +1084,12 @@ final class TerminalSession: ObservableObject, Identifiable {
         return true
     }
 
-    func startSessionTunnel(configuration: SessionTunnelConfiguration) throws {
-        guard aiLease == nil else { throw TerminalAIControlError.busy }
+    func startSessionTunnel(configuration: SessionTunnelConfiguration, owner: String? = nil) throws {
+        if let aiLease {
+            guard let owner, aiLease.owner == owner else {
+                throw owner == nil ? TerminalAIControlError.busy : TerminalAIControlError.owned
+            }
+        }
         guard canStartSessionTunnel else {
             if sessionTunnelStatus?.occupiesTerminal == true {
                 throw SessionTunnelStartError.tunnelAlreadyActive
@@ -937,7 +1100,7 @@ final class TerminalSession: ObservableObject, Identifiable {
             throw SessionTunnelStartError.processUnavailable
         }
         startProcessIfNeeded()
-        try controller.startSessionTunnel(configuration: configuration.validated())
+        try controller.startSessionTunnel(configuration: configuration.validated(), owner: owner)
     }
 
     func stopSessionTunnel() {
@@ -976,6 +1139,83 @@ final class TerminalSession: ObservableObject, Identifiable {
         commandCompletionHandler?(self, finishedBlock)
     }
 
+    func recordAppliedShortcutTags(_ tags: [String]) {
+        let normalized = TerminalShortcutTag.normalized(tags)
+        guard !normalized.isEmpty else { return }
+        var combined = appliedShortcutTags
+        var seen = Set(combined.map { $0.lowercased() })
+        for tag in normalized {
+            let key = tag.lowercased()
+            if seen.insert(key).inserted {
+                combined.append(tag)
+            }
+        }
+        if combined != appliedShortcutTags {
+            appliedShortcutTags = combined
+        }
+    }
+
+    func setObservedAgentScreenTitle(_ screenTitle: String?) {
+        let cleaned = screenTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = cleaned?.isEmpty == false ? cleaned : nil
+        if observedAgentScreenTitle != normalized {
+            observedAgentScreenTitle = normalized
+        }
+    }
+
+    /// Context tags displayed on the tab row: combines shortcut tags applied to
+    /// this tab with runtime execution safety labels (e.g. SSH context hooks or
+    /// recording safety labels), deduplicated case-insensitively.
+    var displayContextTags: [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        for tag in appliedShortcutTags {
+            let key = tag.lowercased()
+            if seen.insert(key).inserted {
+                result.append(tag)
+            }
+        }
+        if let safetyLabels = runtimeInfo?.executionSafety?.labels, !safetyLabels.isEmpty {
+            for label in safetyLabels.sorted() {
+                let key = label.lowercased()
+                if seen.insert(key).inserted {
+                    result.append(label)
+                }
+            }
+        }
+        return result
+    }
+
+    func refreshWillDeepSessionTitleIfNeeded(sessionsDirectory: URL = WillDeepSessionTitleLookup.defaultSessionsDirectory) {
+        guard let status = agentStatus, status.kind == .willdeep, status.activity != .exited else {
+            if resolvedWillDeepSessionTitle != nil { resolvedWillDeepSessionTitle = nil }
+            return
+        }
+        let reported = status.context?.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !reported.isEmpty {
+            if resolvedWillDeepSessionTitle != nil { resolvedWillDeepSessionTitle = nil }
+            return
+        }
+        guard let sessionID = status.context?.sessionID else {
+            if resolvedWillDeepSessionTitle != nil { resolvedWillDeepSessionTitle = nil }
+            return
+        }
+        let lookedUp = WillDeepSessionTitleLookup.title(for: sessionID, sessionsDirectory: sessionsDirectory)
+        if resolvedWillDeepSessionTitle != lookedUp {
+            resolvedWillDeepSessionTitle = lookedUp
+        }
+    }
+
+    var agentSessionTitle: String? {
+        TerminalAgentSessionTitleParser.resolve(
+            agentStatus: agentStatus,
+            terminalTitle: title,
+            observedScreenTitle: observedAgentScreenTitle,
+            externalSessionTitle: resolvedWillDeepSessionTitle,
+            currentDirectoryLabel: directoryLabel
+        )
+    }
+
     private(set) lazy var sidebarRow = TerminalSidebarRowState(
         id: id,
         environment: environment,
@@ -983,10 +1223,13 @@ final class TerminalSession: ObservableObject, Identifiable {
             labels: sidebarLabels,
             shellName: shellName,
             agent: agentStatus.map(TerminalAgentBadge.Presentation.init),
+            agentSessionTitle: agentSessionTitle,
+            contextTags: displayContextTags,
             isRunning: sidebarShowsRunning,
             hasUnreadAttention: hasUnreadAttention,
             hasActiveTunnel: sessionTunnelStatus?.occupiesTerminal == true,
-            isAIControlled: aiLease != nil
+            isAIControlled: aiLease != nil,
+            canManuallyReconnectSSH: canManuallyReconnectSSH
         )
     )
 
@@ -994,8 +1237,17 @@ final class TerminalSession: ObservableObject, Identifiable {
         .init(title: tabTitle, subtitle: tabSubtitle)
     }
 
-    private func updateSidebarLabels() {
-        sidebarRow.update(\.labels, to: sidebarLabels)
+    private func updateSidebarPresentation() {
+        let nextLabels = sidebarLabels
+        let nextAgent = agentStatus.map(TerminalAgentBadge.Presentation.init)
+        let nextAgentTitle = agentSessionTitle
+        let nextContextTags = displayContextTags
+        sidebarRow.update { value in
+            value.labels = nextLabels
+            value.agent = nextAgent
+            value.agentSessionTitle = nextAgentTitle
+            value.contextTags = nextContextTags
+        }
     }
 
     private var sidebarShowsRunning: Bool {
@@ -1452,6 +1704,9 @@ final class TerminalWorkspace: ObservableObject {
         }
     }
     @Published private(set) var shortcuts: [TerminalShortcut] = TerminalShortcutStore.load()
+    @Published private(set) var shortcutPlaybackError: String?
+    // Memory-only drafts never enter automation snapshots before a successful save.
+    @Published private(set) var unsavedShortcuts: [TerminalShortcut] = []
     @Published private(set) var quickPathRecords: [TerminalQuickPathRecord] = TerminalQuickPathStore.load()
     @Published private(set) var learnedCommands: [LearnedCommandRecord] = []
     @Published private(set) var sessionTunnelPresets: [SessionTunnelPreset] = SessionTunnelPresetStore.load()
@@ -1598,6 +1853,29 @@ final class TerminalWorkspace: ObservableObject {
         return tab
     }
 
+    /// A mobile request can create only a plain system shell at home. Its stable
+    /// ID makes a repeated request return the existing terminal without selecting it.
+    @discardableResult
+    func newMobileTab(id: UUID) -> TerminalSession {
+        if let existing = sessionRegistry.sessions[id] { return existing }
+        let tab = makeTab(
+            launchConfiguration: .localShell(startDirectory: FileManager.default.homeDirectoryForCurrentUser.path),
+            id: id
+        )
+        let previousFocus = projectLayout.focusedTerminalID
+        tabs.append(tab)
+        // Reconciliation adds a layout tab and selects it. Restore the actual
+        // canvas focus as well as leaving selectedID unchanged.
+        if let previousFocus { selectProjectTerminal(previousFocus) }
+        else if selectedID == nil { selectedID = tab.id }
+        sessionRegistry.register(tab)
+        trackQuickPaths(for: tab)
+        if automaticallyStartProcesses {
+            DispatchQueue.main.async { tab.startProcessIfNeeded() }
+        }
+        return tab
+    }
+
     private func resolvedNewLocalTabStartDirectory(
         explicitStartDirectory: String?,
         profile: TerminalProfile?
@@ -1691,6 +1969,7 @@ final class TerminalWorkspace: ObservableObject {
             tab.runtimePendingCreationEpoch = session.runtimePendingCreationEpoch
             tab.runtimeRenderedCursor = session.runtimeRenderedCursor
             tab.runtimeAttachOnly = session.runtimeAttachOnly ? true : nil
+            tab.appliedShortcutTags = session.appliedShortcutTags.isEmpty ? nil : session.appliedShortcutTags
             return tab
         }
         let selected = selectedID.flatMap { id in sessions.firstIndex { $0.id == id } } ?? 0
@@ -1705,8 +1984,18 @@ final class TerminalWorkspace: ObservableObject {
     private func installRuntimeRecord(_ record: TerminalRuntimeWorkspaceRecord) {
         let ids = record.snapshot.tabs.compactMap(\.terminalID)
         guard let layout = try? record.snapshot.restoredProjectLayout(terminalIDs: ids, defaultName: L10n.string("project.default")) else { return }
+        let restored = restoredSessions(from: record)
+        tabs = restored
+        projectLayout = layout
+        restored.forEach { sessionRegistry.register($0); trackQuickPaths(for: $0) }
+        pendingRestoredDetachedIDs = record.detachedIDs
+        selectedID = layout.focusedTerminalID ?? restored.first?.id
+    }
+
+    private func restoredSessions(from record: TerminalRuntimeWorkspaceRecord) -> [TerminalSession] {
+        let ids = record.snapshot.tabs.compactMap(\.terminalID)
         let sshProfiles = SSHConnectionStore().profiles
-        let restored = zip(record.snapshot.tabs, ids).map { saved, id -> TerminalSession in
+        return zip(record.snapshot.tabs, ids).map { saved, id -> TerminalSession in
             let configuration: TerminalLaunchConfiguration
             var missingProfile = false
             if let profile = saved.sshProfile, saved.kind == .ssh {
@@ -1723,17 +2012,49 @@ final class TerminalWorkspace: ObservableObject {
             session.runtimePendingCreationEpoch = saved.runtimePendingCreationEpoch
             session.runtimeRenderedCursorToRestore = saved.runtimeRenderedCursor
             session.runtimeAttachOnly = saved.runtimeAttachOnly == true
+            if let shortcutTags = saved.appliedShortcutTags, !shortcutTags.isEmpty {
+                session.recordAppliedShortcutTags(shortcutTags)
+            }
             if session.runtimeAttachOnly { session.title = L10n.string("runtime.recovered_terminal") }
             session.runtimeRequiresExisting = saved.runtimeRequiresExisting == true || saved.runtimeGeneration != nil || missingProfile
             session.runtimeRestoresLocalShell = saved.kind == .local && !missingProfile && !session.runtimeAttachOnly
                 && configuration.localProfile?.shell != .custom
             return session
         }
-        tabs = restored
-        projectLayout = layout
-        restored.forEach { sessionRegistry.register($0); trackQuickPaths(for: $0) }
-        pendingRestoredDetachedIDs = record.detachedIDs
-        selectedID = layout.focusedTerminalID ?? restored.first?.id
+    }
+
+    /// A second saved workspace can outlive the single window that owned it. Fold
+    /// its terminals and layout into this workspace so they stay visible in the
+    /// app and in the phone's terminal directory instead of being reserved
+    /// forever by a record no window will ever open.
+    @discardableResult
+    func mergeRuntimeRecord(_ record: TerminalRuntimeWorkspaceRecord, root: URL) -> Bool {
+        let ids = record.snapshot.tabs.compactMap(\.terminalID)
+        guard ids.count == record.snapshot.tabs.count,
+              Set(ids).count == ids.count,
+              ids.allSatisfy({ sessionRegistry.sessions[$0] == nil }),
+              let foreign = try? record.snapshot.restoredProjectLayout(
+                terminalIDs: ids, defaultName: L10n.string("project.default"))
+        else { return false }
+        let restored = restoredSessions(from: record)
+        var merged = projectLayout
+        merged.projects.append(contentsOf: foreign.projects)
+        do { try merged.validate() } catch {
+            restored.forEach { $0.terminate() }
+            return false
+        }
+        restored.forEach {
+            $0.runtimeRecoveryRoot = root
+            sessionRegistry.register($0)
+            trackQuickPaths(for: $0)
+        }
+        tabs.append(contentsOf: restored)
+        projectLayout = merged
+        onRuntimePersistenceNeeded?()
+        if automaticallyStartProcesses {
+            restored.forEach { session in DispatchQueue.main.async { session.startProcessIfNeeded() } }
+        }
+        return true
     }
 
     /// Lost layout/configuration cannot be reconstructed from a PTY PID. Keep
@@ -2023,14 +2344,32 @@ final class TerminalWorkspace: ObservableObject {
             objectWillChange.send()
             return
         }
-        upsertShortcut(shortcut)
-        TerminalPluginRecording.notify(shortcut)
+        saveRecordedShortcut(shortcut)
         objectWillChange.send()
+    }
+
+    func saveRecordedShortcut(_ shortcut: TerminalShortcut) {
+        if upsertShortcut(shortcut) {
+            unsavedShortcuts.removeAll { $0.id == shortcut.id }
+            TerminalPluginRecording.notify(shortcut)
+        } else {
+            unsavedShortcuts.removeAll { $0.id == shortcut.id }
+            unsavedShortcuts.append(shortcut)
+        }
+    }
+
+    func retryUnsavedShortcuts() {
+        // Iterate over a snapshot: failed drafts remain intact while successful
+        // drafts are retired individually. A later successful save cannot erase them.
+        for shortcut in unsavedShortcuts { saveRecordedShortcut(shortcut) }
     }
 
     func playShortcut(_ shortcut: TerminalShortcut) {
         guard !isRecording else { return }
-        selectedTab?.playShortcut(shortcut)
+        shortcutPlaybackError = nil
+        selectedTab?.playShortcut(shortcut) { [weak self] error in
+            self?.shortcutPlaybackError = error.localizedDescription
+        }
         objectWillChange.send()
     }
 
@@ -2043,13 +2382,14 @@ final class TerminalWorkspace: ObservableObject {
     }
 
     private func updateShortcut(id: UUID, mutate: (inout TerminalShortcut) -> Void) {
-        reloadShortcutsFromDisk()
-        guard let index = shortcuts.firstIndex(where: { $0.id == id }) else { return }
-        var shortcut = shortcuts[index]
-        mutate(&shortcut)
-        shortcut.updatedAt = Date()
-        shortcuts[index] = shortcut.normalized
-        persistShortcuts()
+        do {
+            shortcuts = try TerminalShortcutStore.updateStoredShortcut(id: id) { shortcut in
+                mutate(&shortcut)
+            }
+            notifySecretLibraryChanged()
+        } catch {
+            NSLog("MuseTerm shortcut update failed: %@", error.localizedDescription)
+        }
     }
 
     var discoverableLearnedCommands: [LearnedCommandRecord] {
@@ -2142,22 +2482,25 @@ final class TerminalWorkspace: ObservableObject {
     }
 
     func renameShortcut(id: UUID, title: String) {
-        reloadShortcutsFromDisk()
-        guard let index = shortcuts.firstIndex(where: { $0.id == id }) else { return }
-        var shortcut = shortcuts[index]
-        shortcut.title = title
-        shortcut.updatedAt = Date()
-        shortcuts[index] = shortcut.normalized
-        persistShortcuts()
+        do {
+            shortcuts = try TerminalShortcutStore.updateStoredShortcut(id: id) { shortcut in
+                shortcut.title = title
+            }
+            notifySecretLibraryChanged()
+        } catch {
+            NSLog("MuseTerm shortcut rename failed: %@", error.localizedDescription)
+        }
     }
 
     func deleteShortcut(id: UUID) {
-        reloadShortcutsFromDisk()
-        for shortcut in shortcuts where shortcut.id == id {
-            TerminalShortcutStore.deleteProtectedInputs(for: shortcut)
+        do {
+            shortcuts = try TerminalShortcutStore.mutateStoredShortcuts { recordings in
+                recordings.removeAll { $0.id == id }
+            }
+            notifySecretLibraryChanged()
+        } catch {
+            NSLog("MuseTerm shortcut delete failed: %@", error.localizedDescription)
         }
-        shortcuts.removeAll { $0.id == id }
-        persistShortcuts()
     }
 
     private func reloadShortcutsFromDisk() {
@@ -2177,6 +2520,7 @@ final class TerminalWorkspace: ObservableObject {
             guard shortcut.tags == originalTags else { throw TerminalShortcutExternalDraftError.changedRecording }
             shortcut.tags = TerminalShortcutTag.normalized(tags)
         }
+        notifySecretLibraryChanged()
     }
 
     func applyExternalShortcutEdit(_ draft: TerminalShortcutExternalDraft) throws {
@@ -2186,6 +2530,7 @@ final class TerminalWorkspace: ObservableObject {
         shortcuts = try TerminalShortcutStore.updateStoredShortcut(id: shortcutID) { shortcut in
             try draft.apply(to: &shortcut)
         }
+        notifySecretLibraryChanged()
     }
 
     func shortcutsForExternalEditing() throws -> [TerminalShortcut] {
@@ -2195,20 +2540,42 @@ final class TerminalWorkspace: ObservableObject {
     func applyShortcutLibraryDraft(_ draft: TerminalShortcutExternalDraft) throws {
         let current = try TerminalShortcutStore.storedShortcutsForEditing()
         let edited = try draft.editedLibrary(replacing: current)
-        try TerminalShortcutStore.saveOrThrow(edited)
-        TerminalShortcutStore.deleteProtectedInputs(removedFrom: current, keeping: edited)
-        shortcuts = TerminalShortcutStore.libraryNormalized(edited)
+        shortcuts = try TerminalShortcutStore.replaceStoredShortcuts(edited, expected: current)
+        notifySecretLibraryChanged()
     }
 
-    func editableShortcutsText() -> String {
-        TerminalShortcutStore.editableText(for: shortcuts)
+    func editableShortcutsText() throws -> String {
+        TerminalShortcutStore.editableText(for: try TerminalShortcutStore.storedShortcutsForEditing())
     }
 
-    func saveEditableShortcutsText(_ text: String) throws {
-        let edited = try TerminalShortcutStore.decodeEditableText(text)
-        TerminalShortcutStore.deleteProtectedInputs(removedFrom: shortcuts, keeping: edited)
-        shortcuts = edited
-        TerminalShortcutStore.save(shortcuts)
+    func saveEditableShortcutsText(_ text: String, passwordChanges: [TerminalShortcutJSONStepID: TerminalShortcutJSONPasswordChange] = [:]) throws {
+        let current = try TerminalShortcutStore.storedShortcutsForEditing()
+        var edited = try TerminalShortcutStore.decodeEditableText(text)
+        for (stepID, change) in passwordChanges {
+            guard current.first(where: { $0.id == stepID.recordingID })?.events.contains(where: {
+                $0.id == stepID.eventID && $0.requiresEchoOff
+            }) == true else { throw TerminalShortcutExternalDraftError.changedRecording }
+            guard let recordingIndex = edited.firstIndex(where: { $0.id == stepID.recordingID }),
+                  let eventIndex = edited[recordingIndex].events.firstIndex(where: { $0.id == stepID.eventID && $0.requiresEchoOff }) else {
+                throw TerminalShortcutExternalDraftError.changedRecording
+            }
+            switch change {
+            case .set(let bytes, let appendingReturn):
+                guard !bytes.isEmpty else { throw MuseTermSecretError.invalidValue }
+                edited[recordingIndex].events[eventIndex].protectedBytesReference = nil
+                edited[recordingIndex].events[eventIndex].transientProtectedBytes = Array(bytes) + (appendingReturn ? [0x0D] : [])
+                edited[recordingIndex].events[eventIndex].appendedReturn = false
+            case .bind(let entry, let appendingReturn):
+                edited[recordingIndex].events[eventIndex].protectedBytesReference = entry.reference
+                edited[recordingIndex].events[eventIndex].transientProtectedBytes = []
+                edited[recordingIndex].events[eventIndex].appendedReturn = appendingReturn
+            case .unlink:
+                edited[recordingIndex].events.remove(at: eventIndex)
+                edited[recordingIndex].hasProtectedInput = edited[recordingIndex].events.contains(where: \.requiresEchoOff)
+            }
+        }
+        shortcuts = try TerminalShortcutStore.replaceStoredShortcuts(edited, expected: current)
+        notifySecretLibraryChanged()
     }
 
     private func selectRelativeTab(offset: Int) {
@@ -2255,11 +2622,12 @@ final class TerminalWorkspace: ObservableObject {
 
     func startToolSessionTunnel(
         configuration: SessionTunnelConfiguration,
-        in selector: String?
+        in selector: String?,
+        owner: String? = nil
     ) throws -> TerminalSession {
         let tab = try toolTab(matching: selector)
-        try tab.authorizeAIInput(owner: nil)
-        try tab.startSessionTunnel(configuration: configuration)
+        try tab.authorizeAIInput(owner: owner)
+        try tab.startSessionTunnel(configuration: configuration, owner: owner)
         sessionTunnelPresets = SessionTunnelPresetStore.record(configuration)
         objectWillChange.send()
         return tab
@@ -2269,8 +2637,11 @@ final class TerminalWorkspace: ObservableObject {
         sessionTunnelPresets = SessionTunnelPresetStore.record(configuration)
     }
 
-    func stopToolSessionTunnel(in selector: String?) throws -> TerminalSession {
+    func stopToolSessionTunnel(in selector: String?, owner: String? = nil) throws -> TerminalSession {
         let tab = try toolTab(matching: selector)
+        if let aiLease = tab.aiLease, aiLease.owner != owner {
+            throw TerminalAIControlError.owned
+        }
         guard tab.sessionTunnelStatus != nil else {
             throw TerminalToolError.sessionTunnelNotActive
         }
@@ -2279,10 +2650,12 @@ final class TerminalWorkspace: ObservableObject {
         return tab
     }
 
-    func playToolShortcut(_ shortcut: TerminalShortcut, in selector: String?) throws -> TerminalSession {
+    func playToolShortcut(_ shortcut: TerminalShortcut, in selector: String?,
+                          validateStep: (@MainActor () throws -> Void)? = nil,
+                          executionIdentity: TerminalRuntimeExecutionIdentity? = nil) throws -> TerminalSession {
         let tab = try toolTab(matching: selector)
         tab.startProcessIfNeeded()
-        tab.playShortcut(shortcut)
+        tab.playShortcut(shortcut, validateStep: validateStep, executionIdentity: executionIdentity)
         objectWillChange.send()
         return tab
     }
@@ -2292,8 +2665,16 @@ final class TerminalWorkspace: ObservableObject {
         _ shortcut: TerminalShortcut,
         in selector: String?,
         wait: TimeInterval,
+        validateStep: (@MainActor () throws -> Void)? = nil,
+        executionIdentity: TerminalRuntimeExecutionIdentity? = nil,
         completion: @escaping (Result<TerminalSession, TerminalShortcutPlaybackError>) -> Void
     ) {
+        // Pin the target before any approval wait: selected/index/title can
+        // change while Touch ID is on screen.
+        guard let pinnedTab = try? toolTab(matching: selector) else {
+            completion(.failure(.notPlayable)); return
+        }
+        let pinnedID = pinnedTab.id
         TerminalShortcutPlayback.begin(
             shortcut: shortcut,
             origin: .automation,
@@ -2305,8 +2686,14 @@ final class TerminalWorkspace: ObservableObject {
             }
             switch result {
             case .success:
+                do { try validateStep?() } catch {
+                    completion(.failure(.notPlayable)); return
+                }
                 do {
-                    completion(.success(try self.playToolShortcut(shortcut, in: selector)))
+                    let tab = try self.playToolShortcut(shortcut, in: pinnedID.uuidString,
+                                                        validateStep: validateStep, executionIdentity: executionIdentity)
+                    guard tab.id == pinnedID else { completion(.failure(.notPlayable)); return }
+                    completion(.success(tab))
                 } catch {
                     completion(.failure(.notPlayable))
                 }
@@ -2493,19 +2880,31 @@ final class TerminalWorkspace: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: workItem)
     }
 
-    func upsertShortcut(_ shortcut: TerminalShortcut) {
-        reloadShortcutsFromDisk()
-        for existingShortcut in shortcuts where existingShortcut.id == shortcut.id {
-            TerminalShortcutStore.deleteProtectedInputs(removedFrom: [existingShortcut], keeping: [shortcut])
-        }
-        shortcuts.removeAll { $0.id == shortcut.id }
-        shortcuts.insert(shortcut.normalized, at: 0)
-        persistShortcuts()
+    private func notifySecretLibraryChanged() {
+        NotificationCenter.default.post(name: .museTermSecretVaultDidChange, object: nil)
     }
 
-    private func persistShortcuts() {
-        shortcuts = Array(shortcuts.map(\.normalized).filter(\.isPlayable).prefix(24))
-        TerminalShortcutStore.save(shortcuts)
+    @discardableResult
+    func upsertShortcut(_ shortcut: TerminalShortcut) -> Bool {
+        do {
+            let normalized = shortcut.normalized
+            // Return the committed snapshot from the same transaction. A second
+            // read could fail after persistence and incorrectly report failure.
+            shortcuts = try TerminalShortcutStore.mutateStoredShortcuts { current in
+                if let index = current.firstIndex(where: { $0.id == normalized.id }) {
+                    current[index] = normalized
+                } else {
+                    current.append(normalized)
+                }
+            }
+            shortcutPlaybackError = nil
+            notifySecretLibraryChanged()
+            return true
+        } catch {
+            shortcutPlaybackError = error.localizedDescription
+            NSLog("MuseTerm shortcut save failed: %@", error.localizedDescription)
+            return false
+        }
     }
 
     private func trackQuickPaths(for tab: TerminalSession) {

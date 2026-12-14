@@ -102,6 +102,20 @@ ensure
 end
 
 begin
+  # SwiftUI itself needs WindowServer even when no windows have been created.
+  # Detect restricted/headless runners before spawning a GUI process that will abort.
+  probe = <<~SWIFT
+    import CoreGraphics
+    import Foundation
+    guard CGSessionCopyCurrentDictionary() != nil,
+          CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) != nil else {
+      FileHandle.standardError.write(Data("No accessible macOS GUI session. Run this check from a logged-in desktop.".utf8))
+      exit(1)
+    }
+  SWIFT
+  module_cache = File.join(qa, "ModuleCache")
+  run("/usr/bin/swift", "-module-cache-path", module_cache, "-e", probe)
+  checks << "gui_session_available"
   FileUtils.cp_r(source, app)
   plist = File.join(app, "Contents/Info.plist")
   info = JSON.parse(run("/usr/bin/plutil", "-convert", "json", "-o", "-", plist))
@@ -157,7 +171,7 @@ begin
   sleep 1
   FileUtils.mkdir_p(File.dirname(prefix))
   window_script = 'import CoreGraphics; import Foundation; let pid = Int(CommandLine.arguments[1])!; let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []; if let w = windows.first(where: { ($0[kCGWindowOwnerPID as String] as? Int) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 }), let id = w[kCGWindowNumber as String] as? Int { print(id) }'
-  window_id = run("/usr/bin/swift", "-e", window_script, pid.to_s).strip
+  window_id = run("/usr/bin/swift", "-module-cache-path", module_cache, "-e", window_script, pid.to_s).strip
   raise "QA application has no visible window" if window_id.empty?
   run("/usr/sbin/screencapture", "-x", "-o", "-l", window_id, "#{prefix}.png")
   checks << "native_application_window_captured"

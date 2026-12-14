@@ -1,14 +1,14 @@
 import Foundation
 
 /// A preference declared by a plugin. Values stay in the host; plugins never store a secret here.
-struct TerminalPluginPreference: Equatable, Sendable {
-    enum Kind: String, Equatable, Sendable {
+nonisolated struct TerminalPluginPreference: Equatable, Sendable {
+    nonisolated enum Kind: String, Equatable, Sendable {
         case text
         case boolean
         case dropdown
     }
 
-    struct Choice: Equatable, Sendable {
+    nonisolated struct Choice: Equatable, Sendable {
         let title: String
         let value: String
     }
@@ -20,7 +20,7 @@ struct TerminalPluginPreference: Equatable, Sendable {
 }
 
 /// A command declared by a plugin manifest. The palette can show it without running the plugin.
-struct TerminalPluginCommand: Equatable, Sendable {
+nonisolated struct TerminalPluginCommand: Equatable, Sendable {
     static let maximumPriority = 380
 
     let id: String
@@ -31,8 +31,19 @@ struct TerminalPluginCommand: Equatable, Sendable {
     let exportName: String
 }
 
+/// A screen classifier declared by the manifest. The host never calls it until the
+/// `agent.screen.read` permission is granted and the runtime classifier is enabled.
+nonisolated struct TerminalPluginScreenProvider: Equatable, Sendable {
+    let id: String
+    let kinds: [TerminalAgentKind]
+    let executables: [String]
+    let exportName: String
+    let ruleVersion: Int
+    let priority: Int
+}
+
 /// One installed plugin, read from its package.json. `enabled` is the user's switch and defaults to off.
-struct TerminalPlugin: Identifiable, Equatable, Sendable {
+nonisolated struct TerminalPlugin: Identifiable, Equatable, Sendable {
     let id: String
     let directory: URL
     let displayName: String
@@ -40,10 +51,14 @@ struct TerminalPlugin: Identifiable, Equatable, Sendable {
     let permissions: [String]
     let commands: [TerminalPluginCommand]
     let preferences: [TerminalPluginPreference]
+    let screenProviders: [TerminalPluginScreenProvider]
+    let autoRespondProviders: [TerminalPluginAutoRespondProvider]
     let suggestExport: String?
     let recordingExport: String?
     var enabled: Bool
     var source: String
+    /// True after a manifest gained a permission that the user has not confirmed yet.
+    var requiresPermissionReview: Bool = false
 
     var entryURL: URL {
         directory.appendingPathComponent(entry)
@@ -54,10 +69,12 @@ struct TerminalPlugin: Identifiable, Equatable, Sendable {
 }
 
 /// The result of running one declared export. `fill` never includes a return; the host confirms it first.
-enum TerminalPluginResult: Equatable, Sendable {
+nonisolated enum TerminalPluginResult: Equatable, Sendable {
     case message(title: String, body: String?)
     case fill(command: String)
     case suggestions([(command: String, explanation: String)])
+    case screen(TerminalAgentScreenDetection)
+    case autoRespond(TerminalPluginAutoRespondDecision)
 
     static func == (lhs: TerminalPluginResult, rhs: TerminalPluginResult) -> Bool {
         switch (lhs, rhs) {
@@ -67,6 +84,10 @@ enum TerminalPluginResult: Equatable, Sendable {
             return left == right
         case let (.suggestions(left), .suggestions(right)):
             return left.map { "\($0.command)\n\($0.explanation)" } == right.map { "\($0.command)\n\($0.explanation)" }
+        case let (.screen(left), .screen(right)):
+            return left == right
+        case let (.autoRespond(left), .autoRespond(right)):
+            return left == right
         default:
             return false
         }
@@ -74,7 +95,7 @@ enum TerminalPluginResult: Equatable, Sendable {
 }
 
 /// What a plugin is told after a recording has been saved. No bytes, no text, no secret lengths.
-struct TerminalPluginRecordingEvent: Equatable, Sendable {
+nonisolated struct TerminalPluginRecordingEvent: Equatable, Sendable {
     let id: String
     let title: String
     let eventCount: Int
@@ -85,7 +106,7 @@ struct TerminalPluginRecordingEvent: Equatable, Sendable {
 }
 
 /// Where a command would run. Command exports only receive the first three fields.
-struct TerminalPluginTabContext: Equatable, Sendable {
+nonisolated struct TerminalPluginTabContext: Equatable, Sendable {
     let id: String
     let targetKind: String
     let environment: String
@@ -96,16 +117,16 @@ struct TerminalPluginTabContext: Equatable, Sendable {
     let shell: String?
 }
 
-struct TerminalPluginIssue: Equatable {
+nonisolated struct TerminalPluginIssue: Equatable {
     let path: String
     let message: String
 }
 
-struct TerminalPluginManifestFailure: Error {
+nonisolated struct TerminalPluginManifestFailure: Error {
     let issues: [TerminalPluginIssue]
 }
 
-enum TerminalPluginError: LocalizedError, Equatable {
+nonisolated enum TerminalPluginError: LocalizedError, Equatable {
     case notInstalled(String)
     case disabled(String)
     case missingExport(String)

@@ -650,6 +650,56 @@ final class musetermTests: XCTestCase {
         XCTAssertEqual(payload["truncated"] as? Bool, true)
     }
 
+    func testMCPReadScreenReportsErrorCodeWhenStateMissing() throws {
+        let fixture = try makeMuseTermCLITestFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+        // Remove the published state so the read path fails with a stable code instead
+        // of prose an agent cannot branch on.
+        let tools = fixture.root
+            .appendingPathComponent("Library/Application Support/MuseTerm/Tools", isDirectory: true)
+        try FileManager.default.removeItem(at: tools.appendingPathComponent("state.json"))
+
+        let response = try runMuseTermMCPRequest(
+            fixture.scriptURL,
+            home: fixture.root,
+            request: [
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": ["name": "read_screen", "arguments": [:]]
+            ]
+        )
+
+        let error = try XCTUnwrap(response["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? Int, -32000)
+        let data = try XCTUnwrap(error["data"] as? [String: Any])
+        XCTAssertEqual(data["errorCode"] as? String, "tool_state_missing")
+    }
+
+    func testMCPReadScreenReportsErrorCodeWhenTabIsGone() throws {
+        let fixture = try makeMuseTermCLITestFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+        let response = try runMuseTermMCPRequest(
+            fixture.scriptURL,
+            home: fixture.root,
+            request: [
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": ["name": "read_screen", "arguments": ["tab": "no-such-tab"]]
+            ]
+        )
+
+        let error = try XCTUnwrap(response["error"] as? [String: Any])
+        let data = try XCTUnwrap(error["data"] as? [String: Any])
+        XCTAssertEqual(data["errorCode"] as? String, "tool_tab_not_found")
+        // The caller needs the live tab list to recover, not just a denial.
+        let available = try XCTUnwrap(data["availableTabIDs"] as? [String])
+        XCTAssertEqual(available, ["tab-1"])
+    }
+
     func testMCPReadHistoryReportsMetadata() throws {
         let fixture = try makeMuseTermCLITestFixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }

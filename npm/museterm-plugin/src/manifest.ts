@@ -2,15 +2,37 @@ import { readFileSync } from "node:fs"
 
 import { Ajv2020, type ErrorObject, type ValidateFunction } from "ajv/dist/2020.js"
 
-/** Permissions a plugin may declare. There is no screen, network, or keychain permission. */
+/** Permissions a plugin may declare. There is no network, keychain, or PTY-history permission. */
 export const pluginPermissions = [
   "palette",
   "terminal.fill",
   "ai.suggest",
   "recording.observe",
+  "agent.screen.read",
+  "agent.auto_respond",
 ] as const
 
 export type PluginPermission = (typeof pluginPermissions)[number]
+
+export type AgentScreenKind = "claude" | "codex" | "agy" | "willdeep"
+
+export interface PluginScreenProvider {
+  id: string
+  kinds: readonly AgentScreenKind[]
+  /** Extra executable names mapped to one of the declared kinds. Built-in names are reserved. */
+  executables?: readonly string[]
+  export: string
+  /** The plugin's own classifier rules version, for logs and diagnostics. */
+  ruleVersion?: number
+  priority?: number
+}
+
+export interface PluginAutoRespondProvider {
+  id: string
+  kinds: readonly AgentScreenKind[]
+  export: string
+  priority?: number
+}
 
 export const manifestSchemaVersion = 1
 
@@ -75,6 +97,8 @@ export interface PluginManifest {
   recording?: {
     onFinished: string
   }
+  screenProviders?: readonly PluginScreenProvider[]
+  autoRespondProviders?: readonly PluginAutoRespondProvider[]
 }
 
 export interface PluginPackage {
@@ -115,6 +139,18 @@ const versionPattern = /^(\d+)\.(\d+)\.(\d+)(?:-rc(\d+))?$/
 const lifecycleScripts = ["preinstall", "install", "postinstall", "prepare"]
 const dependencyFields = ["dependencies", "devDependencies", "optionalDependencies"]
 const remoteDependencyPattern = /^(?:file:|link:|git\+|git:|github:|gitlab:|bitbucket:)/
+const reservedExecutables = new Set([
+  "claude",
+  "codex",
+  "agy",
+  "willdeep",
+  "claude-code",
+  "codex-cli",
+  "agy-cli",
+  "antigravity",
+  "antigravity-cli",
+  "willdeep-cli",
+])
 
 /**
  * Checks a package.json value against the manifest schema and the host rules
@@ -153,6 +189,7 @@ export function checkPluginPackage(
   issues.push(...permissionIssues(manifest))
   issues.push(...duplicateIssues(manifest))
   issues.push(...dropdownDefaultIssues(manifest))
+  issues.push(...screenProviderIssues(manifest))
   issues.push(...engineIssues(manifest, options.appVersion))
   return issues
 }
@@ -207,6 +244,18 @@ function permissionIssues(manifest: PluginManifest): ManifestIssue[] {
       message: "声明了录制观察就必须有 recording.observe 权限",
     })
   }
+  if (manifest.screenProviders !== undefined && !granted.has("agent.screen.read")) {
+    issues.push({
+      path: "/museterm/permissions",
+      message: "声明了屏幕分类就必须有 agent.screen.read 权限",
+    })
+  }
+  if (manifest.autoRespondProviders !== undefined && !granted.has("agent.auto_respond")) {
+    issues.push({
+      path: "/museterm/permissions",
+      message: "声明了自动应答就必须有 agent.auto_respond 权限",
+    })
+  }
   return issues
 }
 
@@ -228,6 +277,20 @@ function duplicateIssues(manifest: PluginManifest): ManifestIssue[] {
   )
   const preferenceNames = manifest.preferences?.map((preference) => preference.name) ?? []
   issues.push(...duplicates(preferenceNames, "/museterm/preferences", "偏好名称重复"))
+  issues.push(
+    ...duplicates(
+      manifest.screenProviders?.map((provider) => provider.id) ?? [],
+      "/museterm/screenProviders",
+      "屏幕分类器 id 重复",
+    ),
+  )
+  issues.push(
+    ...duplicates(
+      manifest.autoRespondProviders?.map((provider) => provider.id) ?? [],
+      "/museterm/autoRespondProviders",
+      "自动应答器 id 重复",
+    ),
+  )
   manifest.preferences?.forEach((preference, index) => {
     if (preference.type !== "dropdown") return
     issues.push(
@@ -237,6 +300,27 @@ function duplicateIssues(manifest: PluginManifest): ManifestIssue[] {
         "选项值重复",
       ),
     )
+  })
+  return issues
+}
+
+function screenProviderIssues(manifest: PluginManifest): ManifestIssue[] {
+  const issues: ManifestIssue[] = []
+  manifest.screenProviders?.forEach((provider, index) => {
+    if ((provider.executables?.length ?? 0) > 0 && provider.kinds.length !== 1) {
+      issues.push({
+        path: `/museterm/screenProviders/${index}/kinds`,
+        message: "声明 executables 时 kinds 只能有一项",
+      })
+    }
+    provider.executables?.forEach((executable, executableIndex) => {
+      if (reservedExecutables.has(executable) || executable.startsWith("willdeep-")) {
+        issues.push({
+          path: `/museterm/screenProviders/${index}/executables/${executableIndex}`,
+          message: "不能覆盖内置 Agent 的可执行名",
+        })
+      }
+    })
   })
   return issues
 }

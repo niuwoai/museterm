@@ -9,32 +9,10 @@ require 'timeout'
 require 'tmpdir'
 
 # Local contract test. The fixtures never contact a running MuseTerm or a real Keychain.
-SOURCE = File.expand_path('../../museterm', __dir__)
 RUBY = '/usr/bin/ruby'
 REQUEST_TIMEOUT = 8
 TOKEN = 'sk-museterm-' + ('f' * 43)
 REFERENCE = "muse-secret-ref:#{SecureRandom.uuid}"
-
-
-def swift_source(name)
-  File.read(File.join(SOURCE, "#{name}.swift"), encoding: 'UTF-8')
-end
-
-
-def embedded_script(name)
-  body = swift_source(name)[/#"""\n(.*?)\n"""#/m, 1] || raise("No embedded script in #{name}")
-  body.gsub(/\\#\((\w+)\.(\w+)\)/) do
-    module_name = Regexp.last_match(1)
-    member = Regexp.last_match(2)
-    if member == 'script'
-      embedded_script(module_name)
-    else
-      source = swift_source(module_name)
-      pattern = member.end_with?('Pattern') ? /\b#{member} = #"([^\n]*)"#/ : /\b#{member} = "([^\n]+)"/
-      source[pattern, 1] || raise("Missing #{module_name}.#{member}")
-    end
-  end
-end
 
 
 def assert(condition, message)
@@ -138,6 +116,11 @@ cases = {
       assert(payload['text'] == '[REDACTED]' && payload['truncated'] == true, 'history was not safely truncated')
     end
   end,
+  'cli_errors_do_not_echo_plaintext' => lambda do |env, script, _tools|
+    out, err, status = Open3.capture3(env, RUBY, script, TOKEN)
+    assert(!status.success? && err.include?('[REDACTED]'), 'unknown command did not return a redacted error')
+    assert(!([out, err].any? { |text| text.include?(TOKEN) }), 'CLI error echoed the value')
+  end,
   'cli_plaintext_is_rejected_before_queueing' => lambda do |env, script, tools|
     out, err, status = Open3.capture3(env, RUBY, script, 'input', '--timeout', '0.25', TOKEN)
     assert(!status.success? && err.include?('secret_plaintext_rejected'), 'write was not rejected')
@@ -146,7 +129,8 @@ cases = {
   end
 }
 
-script = embedded_script('MuseTermCLIInstaller')
+cli_source = ARGV.shift || abort('Usage: museterm_secret_bridge_test.rb GENERATED_CLI [REPORT_DIR]')
+script = File.read(cli_source, encoding: 'UTF-8')
 results = cases.map do |name, test|
   begin
     fixture(script) { |env, path, tools| test.call(env, path, tools) }

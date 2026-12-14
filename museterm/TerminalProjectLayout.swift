@@ -149,7 +149,7 @@ struct TerminalProjectLayout: Codable, Equatable {
         try select(terminal: new)
     }
 
-    mutating func remove(terminal: UUID) throws {
+    mutating func remove(terminal: UUID, removeEmptyProject: Bool = false) throws {
         guard let (project, tab) = location(of: terminal) else { throw TerminalProjectLayoutError.missingTarget }
         if let remaining = projects[project].tabs[tab].layout.removing(terminal) {
             projects[project].tabs[tab].layout = remaining
@@ -160,6 +160,12 @@ struct TerminalProjectLayout: Codable, Equatable {
             let removed = projects[project].tabs.remove(at: tab)
             if projects[project].selectedTabID == removed.id {
                 projects[project].selectedTabID = projects[project].tabs[min(tab, max(0, projects[project].tabs.count - 1))...].first?.id
+            }
+            if removeEmptyProject && projects[project].tabs.isEmpty {
+                let removedProject = projects.remove(at: project)
+                if selectedProjectID == removedProject.id {
+                    selectedProjectID = projects[min(project, max(0, projects.count - 1))...].first?.id
+                }
             }
         }
     }

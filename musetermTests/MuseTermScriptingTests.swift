@@ -211,6 +211,7 @@ final class MuseTermScriptingTests: XCTestCase {
         XCTAssertEqual(TerminalShortcutPlayback.decision(for: lockedOut, origin: .user), .play)
     }
 
+    @MainActor
     func testLegacyShortcutJSONKeepsDirectReplay() throws {
         let id = UUID()
         let json = """

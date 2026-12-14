@@ -8,6 +8,8 @@ enum RuntimeFailure: String, Error {
     case writeFailed = "write_failed", resizeFailed = "resize_failed"
     case inputEchoChanged = "input_echo_changed", inputForegroundChanged = "input_foreground_changed"
     case replayRedrawUnavailable = "replay_redraw_unavailable"
+    case contextDenied = "execution_context_denied"
+    case inputBackpressure = "pty_backpressure"
 }
 
 final class RuntimeSession {
@@ -20,6 +22,10 @@ final class RuntimeSession {
     var owner: String?
     var leaseDeadline: TimeInterval = 0
     var leaseExpiresAt: Date?
+    var lastReleaseReason: String?
+    private var leaseExecutionIdentity: TerminalRuntimeExecutionIdentity?
+    private var lastExecutionPolicyCheck: TimeInterval = 0
+    let executionSecurity: RuntimeExecutionSecurity
     var columns: Int
     var rows: Int
     var exitStatus: Int32?
@@ -41,7 +47,33 @@ final class RuntimeSession {
         let offset: UInt64
         let startedAt: TimeInterval
     }
+    struct PendingAIInput {
+        let requestID: UUID
+        let clientFD: Int32
+        let executionScope: String
+        let owner: String
+        let startedEmpty: Bool
+        let initialEchoEnabled: Bool
+        let startedAt: TimeInterval
+        var lastProgressAt: TimeInterval
+        let stallTimeout: TimeInterval
+        let totalTimeout: TimeInterval
+    }
+    struct SettledAIInput {
+        let requestID: UUID
+        let clientFD: Int32
+        let executionScope: String
+        let result: Result<Bool, RuntimeFailure>
+    }
+    enum InputOutcome {
+        case immediate(Bool)
+        case deferred
+    }
+    private static let canonicalInputHighWater = 256
     private var replayRedraw: ReplayRedraw?
+    private var willDeepForeground: (runID: UUID, group: pid_t)?
+    private var pendingAIInput: PendingAIInput?
+    private var settledAIInputs: [SettledAIInput] = []
 
     init(id: UUID, launch: TerminalRuntimeLaunch, nativeRoot: URL, events: TerminalSessionEventStore,
          attention: TerminalAttentionStore) throws {
@@ -50,6 +82,8 @@ final class RuntimeSession {
         reminderPolicy = launch.reminderPolicy ?? TerminalReminderPolicy()
         guard reminderPolicy.isValid else { throw RuntimeFailure.invalidRequest }
         journal = try TerminalRuntimeOutputJournal(initialGrid: .init(columns: launch.columns, rows: launch.rows))
+        executionSecurity = try RuntimeExecutionSecurity(id: id, generation: journal.generation, launch: launch,
+                                                         root: nativeRoot.deletingLastPathComponent())
         let strings = [launch.executable, launch.directory, launch.executableName ?? ""]
             + launch.arguments + launch.environment.map { "\($0.key)=\($0.value)" }
         guard launch.executable.hasPrefix("/"), launch.directory.hasPrefix("/"),
@@ -91,6 +125,15 @@ final class RuntimeSession {
     }
 
     var running: Bool { exitStatus == nil }
+    var hasPendingAIInput: Bool { pendingAIInput != nil }
+    var pendingAIInputClientFD: Int32? { pendingAIInput?.clientFD }
+    var isCanonicalInputBackpressured: Bool {
+        guard fd >= 0, museterm_pty_canonical(fd) == 1 else { return false }
+        return museterm_pty_unread_input(fd) >= Self.canonicalInputHighWater
+    }
+    var wantsPollOut: Bool {
+        !pendingInput.isEmpty && !(pendingAIInput != nil && isCanonicalInputBackpressured)
+    }
     var info: TerminalRuntimeSessionInfo {
         .init(id: id, revision: revision, pid: pid, generation: journal.generation, controlEpoch: controlEpoch,
               directory: directory, running: running, exitStatus: exitStatus, columns: columns, rows: rows,
@@ -98,12 +141,19 @@ final class RuntimeSession {
               agent: agentMonitor.snapshot,
             controlExpiresAt: leaseExpiresAt, outputRevision: outputRevision,
             commands: Array(commandLedger.commands.suffix(TerminalRuntimeCommandLedger.maximumProjectedCommands)),
-            reminderPolicy: reminderPolicy, outputGridSequence: journal.head(includingGrid: true).gridSequence)
+            reminderPolicy: reminderPolicy, outputGridSequence: journal.head(includingGrid: true).gridSequence,
+            executionSafety: executionSecurity.state, pendingInputBytes: pendingInput.count,
+            lastControlReleaseReason: lastReleaseReason)
     }
 
     func refresh() {
         updateAgent { $0.expire(now: Date()) }
-        if owner != nil && ProcessInfo.processInfo.systemUptime >= leaseDeadline { releaseControl() }
+        if owner != nil && ProcessInfo.processInfo.systemUptime >= leaseDeadline { releaseControl(reason: "lease_expired") }
+        let uptime = ProcessInfo.processInfo.systemUptime
+        if uptime - lastExecutionPolicyCheck >= 0.25 {
+            lastExecutionPolicyCheck = uptime
+            revokeConflictingExecutionLease()
+        }
         if running {
             var result: Int32 = 0
             let status = museterm_pty_poll_exit(pid, &result)
@@ -112,8 +162,9 @@ final class RuntimeSession {
                 do { try readOutput() }
                 catch { NSLog("MuseTerm runtime final output drain failed: %@", String(describing: error)) }
                 exitStatus = result; pendingInput.removeAll(); revision += 1
+                failPendingAIInput(.unavailable)
                 if fd < 0, let command = commandLedger.finish() { publishCommand(command) }
-                if owner != nil { releaseControl() }
+                if owner != nil { releaseControl(reason: "process_exited") }
                 updateAgent { $0.exit(now: Date()) }
                 events.publish(tabID: id, kind: .processExited)
                 recordProcessExit(result)
@@ -121,8 +172,9 @@ final class RuntimeSession {
             }
             else if status < 0 && errno == ECHILD {
                 exitStatus = -1; pendingInput.removeAll(); revision += 1
+                failPendingAIInput(.unavailable)
                 if fd < 0, let command = commandLedger.finish() { publishCommand(command) }
-                if owner != nil { releaseControl() }
+                if owner != nil { releaseControl(reason: "process_exited") }
                 recordProcessExit(nil)
             }
         }
@@ -139,6 +191,19 @@ final class RuntimeSession {
         return value
     }
 
+    func bindAgent(kind: TerminalAgentKind, commandID: UUID? = nil, onlyIfUnbound: Bool = false) throws -> TerminalAgentGrant {
+        let group = fd >= 0 && kind == .willdeep ? tcgetpgrp(fd) : 0
+        let grant = try updateAgent {
+            try $0.bind(kind: kind, commandID: commandID, onlyIfUnbound: onlyIfUnbound, now: Date())
+        }
+        willDeepForeground = group > 0 ? (grant.runID, group) : nil
+        if owner != nil {
+            releaseControl(reason: "agent_attached")
+            events.publish(tabID: id, kind: .controlChanged)
+        }
+        return grant
+    }
+
     func validate(_ request: TerminalRuntimeRequest, control: Bool = false) throws {
         guard request.generation == journal.generation else { throw RuntimeFailure.generationChanged }
         if control && request.controlEpoch != controlEpoch { throw RuntimeFailure.controlChanged }
@@ -149,8 +214,9 @@ final class RuntimeSession {
         guard running else { throw RuntimeFailure.unavailable }
         if request.action == .releaseControl {
             guard request.owner == nil || owner == nil || request.owner == owner else { throw RuntimeFailure.controlOwned }
-            releaseControl(); return
+            releaseControl(reason: request.owner == nil ? "human_unlock" : "released"); return
         }
+        try validateExecutionIdentity(request)
         guard let requested = request.owner, !requested.isEmpty, requested.utf8.count <= 128,
               requested.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value < 127 }) else {
             throw RuntimeFailure.invalidRequest
@@ -159,23 +225,107 @@ final class RuntimeSession {
             guard owner == requested else { throw RuntimeFailure.controlChanged }
         } else {
             guard owner == nil || owner == requested else { throw RuntimeFailure.controlOwned }
-            if owner == nil { releaseControl() }
+            if owner == nil { releaseControl(reason: nil) }
         }
         owner = requested
+        lastReleaseReason = nil
+        leaseExecutionIdentity = request.executionIdentity
         leaseDeadline = ProcessInfo.processInfo.systemUptime + TerminalRuntimeLimits.leaseSeconds
         leaseExpiresAt = Date().addingTimeInterval(TerminalRuntimeLimits.leaseSeconds)
         revision += 1
     }
 
-    func releaseControl() {
+    func changeExecutionContext(_ request: TerminalRuntimeRequest) throws {
+        // SSH profile evidence is submitted asynchronously right after launch
+        // and must not fail just because an AI takeover bumped controlEpoch.
+        try validate(request, control: request.action != .observeSSHConnection)
+        guard running else { throw RuntimeFailure.unavailable }
+        switch request.action {
+        case .addExecutionContexts:
+            guard let labels = request.assignedExecutionContexts else { throw RuntimeFailure.invalidRequest }
+            if request.executionIdentity != nil { try validateExecutionIdentity(request) }
+            else { guard request.source == .human else { throw RuntimeFailure.invalidRequest } }
+            try executionSecurity.addContexts(labels, identity: request.executionIdentity)
+        case .observeSSHConnection:
+            // Connection evidence can only be submitted by the native App's
+            // configured target path, never by an AI/MCP request body.
+            guard request.source == .human, request.executionIdentity == nil,
+                  let target = request.sshConnectionEvidence else { throw RuntimeFailure.invalidRequest }
+            try executionSecurity.observeSSH(target)
+        default: throw RuntimeFailure.invalidRequest
+        }
+        revision += 1
+        revokeConflictingExecutionLease()
+        events.publish(tabID: id, kind: .controlChanged)
+    }
+
+    func validateExecutionIdentity(_ request: TerminalRuntimeRequest) throws {
+        if let bound = leaseExecutionIdentity, request.executionIdentity != bound {
+            throw RuntimeFailure.contextDenied
+        }
+        if let identity = request.executionIdentity {
+            guard request.owner == identity.owner, executionSecurity.allows(identity) else {
+                throw RuntimeFailure.contextDenied
+            }
+        }
+    }
+
+    /// Protected operations need no terminal lease, but must still prove the
+    /// current token policy, purpose and unbound-or-matching lease identity.
+    func authorizeProtectedOperation(_ identity: TerminalRuntimeExecutionIdentity?) throws {
+        guard let identity, executionSecurity.allows(identity) else {
+            throw RuntimeFailure.contextDenied
+        }
+        if let bound = leaseExecutionIdentity, bound != identity {
+            throw RuntimeFailure.contextDenied
+        }
+    }
+
+    private func revokeConflictingExecutionLease() {
+        if let identity = leaseExecutionIdentity, !executionSecurity.allows(identity) {
+            releaseControl(reason: "context_revoked")
+            events.publish(tabID: id, kind: .controlChanged)
+        }
+    }
+
+    func releaseControl(reason: String? = nil) {
+        if let reason { lastReleaseReason = reason }
         owner = nil; leaseDeadline = 0; leaseExpiresAt = nil; controlEpoch = UUID()
+        leaseExecutionIdentity = nil
         nextInputSequence = 1
         revision += 1
         // Queued AI bytes must not outlive a human reclaim or expired lease.
         pendingInput.removeAll()
+        if pendingAIInput != nil {
+            let failure: RuntimeFailure
+            switch reason {
+            case "context_revoked": failure = .contextDenied
+            case "process_exited": failure = .unavailable
+            default: failure = .controlChanged
+            }
+            failPendingAIInput(failure)
+        }
     }
 
-    func input(_ request: TerminalRuntimeRequest) throws -> Bool {
+    func takeSettledAIInputs() -> [SettledAIInput] {
+        guard !settledAIInputs.isEmpty else { return [] }
+        let items = settledAIInputs
+        settledAIInputs.removeAll()
+        return items
+    }
+
+    private func failPendingAIInput(_ failure: RuntimeFailure) {
+        guard let pending = pendingAIInput else { return }
+        pendingAIInput = nil
+        settledAIInputs.append(.init(
+            requestID: pending.requestID,
+            clientFD: pending.clientFD,
+            executionScope: pending.executionScope,
+            result: .failure(failure)
+        ))
+    }
+
+    func beginInput(_ request: TerminalRuntimeRequest, clientFD: Int32, executionScope: String) throws -> InputOutcome {
         try validate(request, control: request.source != .protocolReply)
         guard running, fd >= 0 else { throw RuntimeFailure.unavailable }
         guard let data = request.data, !data.isEmpty, data.count <= TerminalRuntimeLimits.maximumOutputBytes,
@@ -189,6 +339,16 @@ final class RuntimeSession {
             guard TerminalRuntimeReplyPolicy.allows(data) else { throw RuntimeFailure.invalidRequest }
         case nil: throw RuntimeFailure.invalidRequest
         }
+        if request.source != .protocolReply {
+            try validateExecutionIdentity(request)
+            let previousRevision = executionSecurity.state.revision
+            try executionSecurity.observeInput(data)
+            if previousRevision != executionSecurity.state.revision {
+                revision += 1
+                revokeConflictingExecutionLease()
+            }
+            try validateExecutionIdentity(request)
+        }
         guard request.inputSequence == nextInputSequence, nextInputSequence < UInt64.max else {
             throw RuntimeFailure.controlChanged
         }
@@ -199,6 +359,19 @@ final class RuntimeSession {
         if let expected = request.expectedForegroundPID {
             guard expected > 0, tcgetpgrp(fd) == expected else { throw RuntimeFailure.inputForegroundChanged }
         }
+        if request.source == .ai {
+            guard pendingAIInput == nil else { throw RuntimeFailure.inputBackpressure }
+            if !pendingInput.isEmpty {
+                try flushInput()
+                if !pendingInput.isEmpty {
+                    throw RuntimeFailure.inputBackpressure
+                }
+            }
+        }
+        // Drain any pending PTY echo before writing so the slave output queue
+        // does not stall the remote shell or local ssh process.
+        try readOutput()
+        guard running, fd >= 0 else { throw RuntimeFailure.unavailable }
         // Reserve before any write, including a partial failure. Even after the
         // bounded request cache evicts an ACK, an old input cannot execute twice.
         nextInputSequence += 1
@@ -210,16 +383,120 @@ final class RuntimeSession {
         let wasEmpty = pendingInput.isEmpty
         pendingInput.append(data)
         let echoed = museterm_pty_echo(fd) == 1
-        try flushInput()
-        // Never record input whose actual write is deferred or echo is unknown.
-        return wasEmpty && pendingInput.isEmpty && echoed
+        if request.source != .ai {
+            try flushInput()
+            // Never record input whose actual write is deferred or echo is unknown.
+            return .immediate(wasEmpty && pendingInput.isEmpty && echoed)
+        }
+        if !isCanonicalInputBackpressured {
+            try flushInput(chunkLimit: TerminalRuntimeLimits.aiInputChunkBytes)
+        }
+        if pendingInput.isEmpty {
+            return .immediate(wasEmpty && echoed && fd >= 0 && museterm_pty_echo(fd) == 1)
+        }
+        // Paced event-loop delivery: keep draining PTY echo (POLLIN) and writing
+        // 512-byte chunks (POLLOUT) until all bytes are delivered or the PTY stalls.
+        // On any stall, disconnect, or control change, unwritten bytes are discarded
+        // immediately so nothing can silently replay later.
+        let requestedTimeout = request.inputTimeout.flatMap { $0.isFinite ? $0 : nil }
+        let totalTimeout = min(
+            TerminalRuntimeLimits.maximumAIInputTotalTimeout,
+            max(1.0, requestedTimeout ?? TerminalRuntimeLimits.defaultAIInputTotalTimeout)
+        )
+        let stallTimeout = min(TerminalRuntimeLimits.aiInputStallTimeout, totalTimeout)
+        let now = ProcessInfo.processInfo.systemUptime
+        pendingAIInput = PendingAIInput(
+            requestID: request.id,
+            clientFD: clientFD,
+            executionScope: executionScope,
+            owner: request.owner ?? "",
+            startedEmpty: wasEmpty,
+            initialEchoEnabled: echoed,
+            startedAt: now,
+            lastProgressAt: now,
+            stallTimeout: stallTimeout,
+            totalTimeout: totalTimeout
+        )
+        return .deferred
     }
 
-    func flushInput() throws {
-        guard !pendingInput.isEmpty, fd >= 0 else { return }
-        let count = pendingInput.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, $0.count) }
-        if count > 0 { pendingInput.removeFirst(count) }
-        else if count < 0 && errno != EAGAIN && errno != EINTR { throw RuntimeFailure.writeFailed }
+    @discardableResult
+    func maintainPendingAIInput(clientConnected: Bool) throws -> Int {
+        guard let pending = pendingAIInput else { return 0 }
+        guard clientConnected else {
+            pendingInput.removeAll()
+            pendingAIInput = nil
+            revision += 1
+            return 0
+        }
+        guard running, fd >= 0 else {
+            pendingInput.removeAll()
+            revision += 1
+            failPendingAIInput(.unavailable)
+            return 0
+        }
+        guard owner == pending.owner else {
+            pendingInput.removeAll()
+            revision += 1
+            failPendingAIInput(.controlChanged)
+            return 0
+        }
+        if !pendingInput.isEmpty && museterm_pty_canonical(fd) == 1 && !isCanonicalInputBackpressured {
+            let written = try flushInput()
+            if written > 0 || pendingAIInput == nil { return written }
+        }
+        guard let active = pendingAIInput else { return 0 }
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - active.lastProgressAt >= active.stallTimeout || now - active.startedAt >= active.totalTimeout {
+            // Never retain unwritten AI bytes that could silently replay once
+            // a stalled SSH/PTY drains later.
+            pendingInput.removeAll()
+            revision += 1
+            failPendingAIInput(.inputBackpressure)
+        }
+        return 0
+    }
+
+    @discardableResult
+    func flushInput(chunkLimit: Int? = nil) throws -> Int {
+        guard !pendingInput.isEmpty, fd >= 0 else { return 0 }
+        if let identity = leaseExecutionIdentity, !executionSecurity.allows(identity) {
+            releaseControl(reason: "context_revoked")
+            throw RuntimeFailure.contextDenied
+        }
+        if pendingAIInput != nil && isCanonicalInputBackpressured {
+            return 0
+        }
+        let limit = chunkLimit ?? (pendingAIInput != nil ? TerminalRuntimeLimits.aiInputChunkBytes : pendingInput.count)
+        let writeLength = min(pendingInput.count, limit)
+        let count = pendingInput.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, writeLength) }
+        if count > 0 {
+            pendingInput.removeFirst(count)
+            if var pending = pendingAIInput {
+                let now = ProcessInfo.processInfo.systemUptime
+                pending.lastProgressAt = now
+                pendingAIInput = pending
+                leaseDeadline = now + TerminalRuntimeLimits.leaseSeconds
+                leaseExpiresAt = Date().addingTimeInterval(TerminalRuntimeLimits.leaseSeconds)
+                if pendingInput.isEmpty {
+                    let echoed = pending.startedEmpty && pending.initialEchoEnabled && museterm_pty_echo(fd) == 1
+                    pendingAIInput = nil
+                    revision += 1
+                    settledAIInputs.append(.init(
+                        requestID: pending.requestID,
+                        clientFD: pending.clientFD,
+                        executionScope: pending.executionScope,
+                        result: .success(echoed)
+                    ))
+                }
+            }
+            return count
+        } else if count < 0 && errno != EAGAIN && errno != EINTR {
+            pendingInput.removeAll()
+            failPendingAIInput(.writeFailed)
+            throw RuntimeFailure.writeFailed
+        }
+        return 0
     }
 
     func readOutput() throws {
@@ -247,6 +524,10 @@ final class RuntimeSession {
             }
             else if count == 0 || (count < 0 && errno != EAGAIN && errno != EINTR) {
                 Darwin.close(fd); fd = -1
+                if pendingAIInput != nil {
+                    pendingInput.removeAll()
+                    failPendingAIInput(.unavailable)
+                }
                 if !running, let command = commandLedger.finish() { publishCommand(command) }
                 break
             } else { break }
@@ -279,6 +560,7 @@ final class RuntimeSession {
               replayed.gridSequence == head.gridSequence, replayed.offset <= head.offset,
               request.columns == columns, request.rows == rows,
               let foreground = request.expectedForegroundPID, foreground > 0,
+              let binding = willDeepForeground, binding.runID == agent.runID, binding.group == foreground,
               tcgetpgrp(fd) == foreground, museterm_pty_echo(fd) == 0,
               try journal.read(after: nil, limit: 1, includingGrid: true).hasGap else {
             throw RuntimeFailure.replayRedrawUnavailable
@@ -324,6 +606,7 @@ final class RuntimeSession {
         if running { _ = kill(pid, SIGHUP) }
         if fd >= 0 { Darwin.close(fd); fd = -1 }
         pendingInput.removeAll()
+        failPendingAIInput(.unavailable)
         nativeAgentContext.invalidate()
         updateAgent { $0.exit(now: Date(), close: true) }
     }

@@ -73,6 +73,18 @@ int museterm_pty_echo(int fd) {
     return (mode.c_lflag & ECHO) != 0;
 }
 
+int museterm_pty_canonical(int fd) {
+    struct termios mode;
+    if (tcgetattr(fd, &mode) < 0) return -1;
+    return (mode.c_lflag & ICANON) != 0;
+}
+
+int museterm_pty_unread_input(int fd) {
+    int count = 0;
+    if (ioctl(fd, FIONREAD, &count) < 0) return -1;
+    return count;
+}
+
 int museterm_pty_poll_exit(pid_t pid, int *status) {
     int raw = 0;
     pid_t result = waitpid(pid, &raw, WNOHANG);

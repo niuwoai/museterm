@@ -516,11 +516,17 @@ final class TerminalRuntimeViewTests: XCTestCase {
         let id = UUID()
         let capacity = TerminalRuntimeOutputJournal.defaultCapacity
         let program = #"""
+        require 'fiddle'
         STDOUT.sync = true
         abort unless system('stty', 'raw', '-echo')
         Signal.trap('WINCH', 'IGNORE')
         STDOUT.write("\e[0m" * \#(capacity / 4 + 1))
-        sleep 20
+        exit unless STDIN.read(1)
+        replacement = fork { sleep 15 }
+        Process.setpgid(replacement, replacement)
+        set_foreground = Fiddle::Function.new(Fiddle::Handle::DEFAULT['tcsetpgrp'], [Fiddle::TYPE_INT, Fiddle::TYPE_INT], Fiddle::TYPE_INT)
+        abort unless set_foreground.call(STDIN.fileno, replacement) == 0
+        Process.wait(replacement)
         """#
         var create = TerminalRuntimeRequest(action: .create)
         create.sessionID = id
@@ -544,14 +550,14 @@ final class TerminalRuntimeViewTests: XCTestCase {
         let foreground = try XCTUnwrap(observer.request(report).foregroundPID)
         let before = try XCTUnwrap(listed)
 
-        func requestRedraw(from info: TerminalRuntimeSessionInfo) throws -> TerminalRuntimeSessionInfo {
+        func requestRedraw(from info: TerminalRuntimeSessionInfo, foregroundGroup: Int32? = nil) throws -> TerminalRuntimeSessionInfo {
             let requester = try TerminalRuntimeConnection(root: root)
             defer { requester.close() }
             var redraw = TerminalRuntimeRequest(action: .redrawAfterReplayGap)
             redraw.sessionID = id; redraw.generation = info.generation
             redraw.columns = info.columns; redraw.rows = info.rows
             redraw.after = .init(generation: info.generation, offset: info.outputOffset, gridSequence: info.outputGridSequence)
-            redraw.expectedForegroundPID = foreground; redraw.expectedAgentRunID = grant.runID
+            redraw.expectedForegroundPID = foregroundGroup ?? foreground; redraw.expectedAgentRunID = grant.runID
             let response = try requester.request(redraw)
             XCTAssertTrue(response.features?.contains(TerminalRuntimeLimits.replayRedrawFeature) == true)
             return try XCTUnwrap(response.session)
@@ -582,6 +588,30 @@ final class TerminalRuntimeViewTests: XCTestCase {
         XCTAssertEqual(final.rows, secondTemporary.rows)
         XCTAssertEqual(final.pid, before.pid)
         XCTAssertEqual(final.nextInputSequence, before.nextInputSequence)
+
+        // The agent lease is still fresh, but a different foreground group
+        // has taken the PTY. A request using the fresh group must be refused.
+        var input = TerminalRuntimeRequest(action: .input)
+        input.sessionID = id; input.generation = final.generation; input.controlEpoch = final.controlEpoch
+        input.source = .human; input.inputSequence = final.nextInputSequence; input.data = Data("x".utf8)
+        _ = try observer.request(input)
+        var inspection = TerminalRuntimeRequest(action: .inspectInput)
+        inspection.sessionID = id; inspection.generation = final.generation
+        var newForeground: Int32?
+        try await waitUntil("replacement process group in the foreground") {
+            guard let response = try? observer.request(inspection), response.echoEnabled == false,
+                  let group = response.foregroundPID, group != foreground else { return false }
+            newForeground = group
+            return true
+        }
+        let switched = try XCTUnwrap(inspect())
+        XCTAssertEqual(switched.agent?.runID, grant.runID)
+        XCTAssertThrowsError(try requestRedraw(from: switched, foregroundGroup: try XCTUnwrap(newForeground))) { error in
+            guard case .rejected("replay_redraw_unavailable")? = error as? TerminalRuntimeConnectionError else {
+                return XCTFail("Unexpected redraw error: \(error)")
+            }
+        }
+        XCTAssertEqual(inspect()?.outputGridSequence, final.outputGridSequence)
     }
 
     func testMouseReportsReachActualPTYThroughHumanInputQueue() async throws {
@@ -766,6 +796,97 @@ final class TerminalRuntimeViewTests: XCTestCase {
         XCTAssertTrue(after.contains("__FIRST_FRAME__"))
     }
 
+    func testZModemUploadThroughActualRuntimeAndInteractiveShell() async throws {
+        try await exerciseRuntimeZModemUpload(sshHops: 0)
+    }
+
+    func testZModemUploadThroughActualRuntimeAndTwoInteractiveSSHHops() async throws {
+        try await exerciseRuntimeZModemUpload(sshHops: 2)
+    }
+
+    func testZModemCancellationThroughActualRuntimeAndTwoInteractiveSSHHops() async throws {
+        try await exerciseRuntimeZModemUpload(sshHops: 2, cancel: true)
+    }
+
+    func testZModemLargeBinaryUploadThroughActualRuntimeAndTwoSSHHops() async throws {
+        try await exerciseRuntimeZModemUpload(sshHops: 2, byteCount: 2 * 1024 * 1024)
+    }
+
+    func testZModemDownloadThroughActualRuntimeAndTwoInteractiveSSHHops() async throws {
+        try await exerciseRuntimeZModemUpload(sshHops: 2, download: true)
+    }
+
+    private func exerciseRuntimeZModemUpload(sshHops: Int, cancel: Bool = false, byteCount: Int = 256 * 1024,
+                                           download: Bool = false) async throws {
+        guard ZModemLocalTool.executable(named: "sz") != nil,
+              ZModemLocalTool.executable(named: "rz") != nil else {
+            throw XCTSkip("Local lrzsz is required")
+        }
+        let (root, helper) = try await startService()
+        let source = root.appendingPathComponent(download ? "runtime input 'quoted' $data.bin" : "runtime-upload.bin")
+        let destination = root.appendingPathComponent("received", isDirectory: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        let payload = byteCount > 256 * 1024 ? Data(repeating: 0xFF, count: byteCount)
+            : Data((0..<byteCount).map { UInt8($0 % 256) })
+        try payload.write(to: source)
+        let session = TerminalSession(sequence: 1)
+        attach(session, launch: .init(executable: "/bin/bash", arguments: ["--noprofile", "--norc", "-i"],
+            environment: ["PATH": "/opt/homebrew/bin:/usr/bin:/bin", "HOME": root.path,
+                          "TERM": "xterm-256color", "PS1": "__UPLOAD_SHELL__ "], directory: destination.path),
+            root: root, helper: helper)
+        try await waitUntil("interactive upload shell ready") { session.controller.visibleScreenText().contains("__UPLOAD_SHELL__") }
+        let fixture = sshHops > 0 ? try TerminalRuntimeSSHTestFixture(interactiveShell: true) : nil
+        defer { if let fixture { do { try fixture.stop() } catch { XCTFail("SSH fixture cleanup failed: \(error)") } } }
+        if let fixture {
+            let metadata = fixture.metadata
+            let ssh = "/usr/bin/ssh -F /dev/null -tt -p \(metadata.port) -i '\(metadata.root)/client' "
+                + "-o IdentityAgent=none -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes "
+                + "-o UserKnownHostsFile='\(metadata.root)/known_hosts' -o GlobalKnownHostsFile=/dev/null \(metadata.user)@127.0.0.1\n"
+            for hop in 1...sshHops {
+                session.controller.sendProcessInput(bytes: Array(ssh.utf8))
+                try await waitUntil("interactive SSH hop \(hop)") {
+                    session.controller.visibleScreenText().components(separatedBy: "__SSH_INTERACTIVE__").count > hop
+                }
+            }
+            session.controller.sendProcessInput(bytes: Array("cd '\(destination.path)'; printf '%s%s\\n' '__UPLOAD_TARGET_' 'READY__'\n".utf8))
+            try await waitUntil("deep upload target") {
+                session.controller.visibleScreenText().components(separatedBy: "\n").contains("__UPLOAD_TARGET_READY__")
+            }
+        }
+        let received = destination.appendingPathComponent(download ? "downloaded.bin" : source.lastPathComponent)
+        if download { session.controller.startZModemDownload(remotePath: source.path, destinationFile: received) }
+        else { session.controller.startZModemUpload(fileURLs: [source]) }
+        if cancel {
+            try await waitUntil("transfer started before cancel") { session.fileTransferStatus?.phase == .transferring }
+            session.controller.requestUserCancelZModemTransfer()
+            try await Task.sleep(nanoseconds: 6_000_000_000)
+            XCTAssertEqual(session.fileTransferStatus?.phase, .failed)
+            XCTAssertFalse(session.fileTransferStatus?.reason?.contains(L10n.string("file_transfer.error.recovery_timeout")) == true)
+            session.controller.sendProcessInput(bytes: Array("printf '%s%s\\n' '__AFTER_' 'ZMODEM_CANCEL__'\n".utf8))
+            try await waitUntil("interactive shell usable after cancel") {
+                session.controller.visibleScreenText().components(separatedBy: "\n").contains("__AFTER_ZMODEM_CANCEL__")
+            }
+            return
+        }
+        for _ in 0..<4800 {
+            if let status = session.fileTransferStatus, !status.isActive { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        let attachment = XCTAttachment(string: session.controller.visibleScreenText())
+        attachment.name = "owned-runtime-zmodem-screen"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        XCTAssertEqual(session.fileTransferStatus?.phase, .completed,
+                       "Actual App/Runtime transfer failed: \(session.fileTransferStatus?.reason ?? "no status"); input=\(session.controller.runtimeInputErrorCode ?? "none")")
+        XCTAssertEqual(session.fileTransferStatus?.progress?.bytesTransferred, Int64(payload.count))
+        XCTAssertEqual(session.fileTransferStatus?.progress?.totalBytes, Int64(payload.count))
+        XCTAssertNotNil(session.fileTransferStatus?.progress?.bytesPerSecond)
+        XCTAssertEqual(session.fileTransferStatus?.progress?.percent, 1)
+        if FileManager.default.fileExists(atPath: received.path) {
+            XCTAssertEqual(try Data(contentsOf: received), payload)
+        } else { XCTFail("The receiver never created the uploaded file") }
+    }
+
     private func attach(_ session: TerminalSession, launch: TerminalRuntimeLaunch, root: URL, helper: URL,
                         size: NSSize = NSSize(width: 900, height: 600), ready: @escaping () -> Void = {}) {
         let controller = session.controller
@@ -776,6 +897,119 @@ final class TerminalRuntimeViewTests: XCTestCase {
         controller.layoutTerminalViews()
         windows.append(window); viewers.append(controller)
         controller.startRuntime(launch, root: root, executable: helper, ready: ready)
+    }
+
+    func testSessionTunnelUploadsBundledHelperAndRestoresRuntimePTY() async throws {
+        let (root, helper) = try await startService()
+        let session = TerminalSession(sequence: 1)
+        let launch = TerminalRuntimeLaunch(executable: "/bin/zsh", arguments: ["-f"],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TMPDIR": root.path, "TERM": "xterm-256color"],
+            directory: root.path)
+        attach(session, launch: launch, root: root, helper: helper)
+        let controller = session.controller
+        try await waitUntil("tunnel runtime connected") { controller.runtimeHandle?.connected == true }
+        controller.sendProcessInput(bytes: Array("mst_tty=$(stty -g); printf '__%s__\\n' TUNNEL_SHELL_READY\r".utf8))
+        try await waitUntil("interactive shell ready") { controller.visibleScreenText().contains("__TUNNEL_SHELL_READY__") }
+
+        let port = try SessionTunnelTests.unusedLoopbackPort()
+        try controller.startSessionTunnel(configuration: .init(
+            name: "runtime-test", targetHost: "127.0.0.1", targetPort: 9, localPort: Int(port)
+        ))
+        try await waitUntil("bundled helper uploaded through runtime") {
+            session.sessionTunnelStatus?.phase == .running || session.sessionTunnelStatus?.phase == .failed
+        }
+        XCTAssertEqual(session.sessionTunnelStatus?.phase, .running, session.sessionTunnelStatus?.errorMessage ?? "")
+        controller.stopSessionTunnel()
+        try await waitUntil("remote shell restored") { session.sessionTunnelStatus == nil }
+        controller.sendProcessInput(bytes: Array("[ \"$(stty -g)\" = \"$mst_tty\" ] && printf '__%s__\\n' TUNNEL_TTY_RESTORED\r".utf8))
+        try await waitUntil("shell accepted input in original TTY mode") {
+            controller.visibleScreenText().contains("__TUNNEL_TTY_RESTORED__")
+        }
+    }
+
+    func testMCPSessionTunnelStartsRunsAndStopsUnderOwnedAILease() async throws {
+        let (root, helper) = try await startService()
+        let defaultsName = "TerminalRuntimeMCPTunnel.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        preferences.toolBridgeWritesEnabled = true
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        workspace.preferences = preferences
+        let session = try XCTUnwrap(workspace.selectedTab)
+        let launch = TerminalRuntimeLaunch(
+            executable: "/bin/zsh",
+            arguments: ["-f"],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TMPDIR": root.path, "TERM": "xterm-256color"],
+            directory: root.path
+        )
+        attach(session, launch: launch, root: root, helper: helper)
+        let controller = session.controller
+        try await waitUntil("MCP tunnel runtime connected") { controller.runtimeHandle?.connected == true }
+        controller.sendProcessInput(bytes: Array("printf '__%s__\\n' MCP_TUNNEL_READY\r".utf8))
+        try await waitUntil("MCP tunnel shell ready") { controller.visibleScreenText().contains("__MCP_TUNNEL_READY__") }
+
+        MuseTermKeychain._useTestStorage(true)
+        defer { MuseTermKeychain._useTestStorage(false) }
+        try MuseTermKeychain.save("mcp-tunnel-token", account: "mcp-tunnel-fixture", serviceName: TerminalToolAccess.keychainServiceName)
+        let toolRoot = root.appendingPathComponent("mcp-tunnel-bridge")
+        let bridge = TerminalToolBridge(rootDirectory: toolRoot)
+        bridge.attach(workspace: workspace)
+        defer { bridge.stop() }
+
+        func request(_ action: String, controlID: String, extra: [String: Any] = [:]) async throws -> [String: Any] {
+            let id = UUID().uuidString
+            var body: [String: Any] = [
+                "id": id, "action": action, "tab": session.id.uuidString,
+                "controlID": controlID, "clientID": "mcp-tunnel-fixture", "authToken": "mcp-tunnel-token"
+            ]
+            for (k, v) in extra { body[k] = v }
+            try TerminalToolPrivateWriter.write(JSONSerialization.data(withJSONObject: body),
+                to: toolRoot.appendingPathComponent("requests/\(id).json"))
+            let result = toolRoot.appendingPathComponent("responses/\(id).json")
+            try await waitUntil("tool response \(action)") { FileManager.default.fileExists(atPath: result.path) }
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: result)) as? [String: Any])
+        }
+
+        let acquired = try await request("takeover_tab", controlID: "mcp-tunnel-owner")
+        XCTAssertEqual(acquired["ok"] as? Bool, true)
+
+        let port = try SessionTunnelTests.unusedLoopbackPort()
+        let tunnelArgs: [String: Any] = [
+            "tunnelName": "mcp-runtime-test",
+            "targetHost": "127.0.0.1",
+            "targetPort": 9,
+            "localPort": Int(port)
+        ]
+
+        // Another MCP session must not hijack or start a tunnel on a tab leased by a different owner.
+        let otherDenied = try await request("start_session_tunnel", controlID: "other-mcp-owner", extra: tunnelArgs)
+        XCTAssertEqual(otherDenied["ok"] as? Bool, false)
+        XCTAssertEqual(otherDenied["error"] as? String, TerminalAIControlError.owned.localizedDescription)
+
+        // The owning MCP session starts the tunnel and uploads the helper under its own AI lease.
+        let started = try await request("start_session_tunnel", controlID: "mcp-tunnel-owner", extra: tunnelArgs)
+        XCTAssertEqual(started["ok"] as? Bool, true, "Owning MCP session should start tunnel, got error: \(started["error"] ?? "nil")")
+        try await waitUntil("MCP tunnel reached running under AI lease") {
+            session.sessionTunnelStatus?.phase == .running || session.sessionTunnelStatus?.phase == .failed
+        }
+        XCTAssertEqual(session.sessionTunnelStatus?.phase, .running, session.sessionTunnelStatus?.errorMessage ?? "")
+
+        // Another MCP session cannot stop the tunnel owned by the current lease holder.
+        let otherStopDenied = try await request("stop_session_tunnel", controlID: "other-mcp-owner")
+        XCTAssertEqual(otherStopDenied["ok"] as? Bool, false)
+
+        // The owning MCP session stops the tunnel cleanly.
+        let stopped = try await request("stop_session_tunnel", controlID: "mcp-tunnel-owner")
+        XCTAssertEqual(stopped["ok"] as? Bool, true)
+        try await waitUntil("MCP tunnel stopped cleanly") { session.sessionTunnelStatus == nil }
+
+        // After releasing the lease, starting a tunnel requires re-acquiring the lease.
+        let released = try await request("release_tab", controlID: "mcp-tunnel-owner")
+        XCTAssertEqual(released["ok"] as? Bool, true)
+        let afterRelease = try await request("start_session_tunnel", controlID: "mcp-tunnel-owner", extra: tunnelArgs)
+        XCTAssertEqual(afterRelease["ok"] as? Bool, false)
+        XCTAssertEqual(afterRelease["aiLastLeaseReleaseReason"] as? String, "released")
     }
 
     func testActualSwiftTermViewerDetachesAndRestoresOriginalPTY() async throws {
@@ -1236,7 +1470,9 @@ final class TerminalRuntimeViewTests: XCTestCase {
         let reopened = TerminalRuntimeWorkspaceLifecycle(root: root, enabled: true)
         let a = reopened.makeWorkspace(automaticallyStartProcesses: false)
         try await waitUntil("unopened window record remains reserved") { !a.runtimeDiscoveryInProgress }
-        XCTAssertEqual(a.tabs.count, 1, "Discovery must not take a terminal reserved by the unopened second record")
+        // The app runs one terminal window: the unopened record is folded into the first
+        // recovered window instead of being claimed by a second window.
+        XCTAssertEqual(a.tabs.count, 2, "Discovery must merge the unopened second record into the first window")
         let b = reopened.makeWorkspace(automaticallyStartProcesses: false)
         try await waitUntil("saved records and backend discovery converge") {
             !a.runtimeDiscoveryInProgress && !b.runtimeDiscoveryInProgress
@@ -1678,6 +1914,74 @@ final class TerminalRuntimeViewTests: XCTestCase {
         XCTAssertNil(session.runtimeConnectionIssue)
     }
 
+    func testPasteChunksKeepUTF8AndOnlyOnePairOfBrackets() {
+        let limit = TerminalRuntimeLimits.maximumOutputBytes
+        for bracketed in [true, false] {
+            let framing = bracketed ? EscapeSequences.bracketedPasteStart.count + EscapeSequences.bracketedPasteEnd.count : 0
+            for count in [limit - framing, limit - framing + 1, TerminalRuntimeInputQueue.maximumPasteBytes] {
+                var bytes = Array(repeating: UInt8(65), count: count)
+                let split = limit - framing - 1
+                let sample = "中🙂".utf8
+                if split + sample.count <= bytes.count {
+                    bytes.replaceSubrange(split..<(split + sample.count), with: sample)
+                }
+                var received = Data()
+                var offset = 0
+                while offset < count {
+                    let (chunk, end) = TerminalRuntimeInputQueue.pasteChunk(bytes, bracketed: bracketed, offset: offset)
+                    guard end > offset else { return XCTFail("Paste stalled") }
+                    XCTAssertLessThanOrEqual(chunk.count, limit)
+                    XCTAssertNotNil(String(data: chunk, encoding: .utf8))
+                    received.append(chunk)
+                    offset = end
+                }
+                var expected = Data()
+                if bracketed { expected.append(contentsOf: EscapeSequences.bracketedPasteStart) }
+                expected.append(contentsOf: bytes)
+                if bracketed { expected.append(contentsOf: EscapeSequences.bracketedPasteEnd) }
+                XCTAssertEqual(received, expected)
+            }
+        }
+    }
+
+    func testLargePasteUsesOneApprovalAndKeepsReturnAfterClosingBracket() async throws {
+        let (root, helper) = try await startService()
+        let session = TerminalSession(sequence: 1)
+        let capture = root.appendingPathComponent("received")
+        attach(session, launch: .init(executable: "/bin/sh",
+            arguments: ["-c", "stty raw -echo; printf '__PASTE_READER__'; exec cat > received"],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TERM": "xterm-256color"],
+            directory: root.path), root: root, helper: helper)
+        try await waitUntil("raw PTY ready") { session.controller.visibleScreenText().contains("__PASTE_READER__") }
+        let handle = try XCTUnwrap(session.controller.runtimeHandle)
+        let text = String(repeating: "终端🙂\n", count: 32_768)
+        let bytes = Array(text.utf8)
+        var approvals = [Int]()
+        var commits = [Int]()
+        let queue = TerminalRuntimeInputQueue(handle: handle, approve: { data, _, source, _, _ in
+            XCTAssertEqual(source, .human)
+            approvals.append(data.count)
+            return true
+        }, committed: { data, _, _ in commits.append(data.count) },
+           failed: { error in XCTFail("Paste failed: \(error)") })
+        defer { queue.cancel() }
+        let terminal = try XCTUnwrap(session.controller.container.subviews.compactMap { $0 as? FocusableLocalProcessTerminalView }.first)
+        XCTAssertFalse(terminal.sendPaste(String(repeating: "🙂", count: TerminalRuntimeInputQueue.maximumPasteBytes / 4 + 1)))
+        XCTAssertEqual(session.runtimeConnectionIssue, .pasteTooLarge)
+        XCTAssertFalse(queue.enqueue(bytes, source: .human, owner: nil))
+        XCTAssertFalse(queue.enqueue(bytes, source: .ai, owner: "tool"))
+        XCTAssertTrue(queue.enqueuePaste(text, bracketed: true))
+        XCTAssertFalse(queue.enqueuePaste(text, bracketed: false))
+        XCTAssertTrue(queue.enqueue([13], source: .human, owner: nil))
+        let expected = Data(EscapeSequences.bracketedPasteStart + bytes + EscapeSequences.bracketedPasteEnd + [13])
+        try await waitUntil("paste and Return delivered") {
+            commits.count == 2 && (try? Data(contentsOf: capture).count) == expected.count
+        }
+        XCTAssertEqual(try Data(contentsOf: capture), expected)
+        XCTAssertEqual(approvals, [bytes.count, 1])
+        XCTAssertEqual(commits, approvals)
+    }
+
     func testBracketedPasteIntoCleanInteractiveZshExecutesOnlyAfterReturn() async throws {
         let (root, helper) = try await startService()
         let session = TerminalSession(sequence: 1)
@@ -1888,6 +2192,566 @@ final class TerminalRuntimeViewTests: XCTestCase {
         XCTAssertFalse(session.controller.visibleScreenText().contains("__STALE_BRIDGE_INPUT"))
     }
 
+    func testRuntimeBindAgentReleasesActiveAILeaseWithReason() async throws {
+        let (root, helper) = try await startService()
+        let defaultsName = "TerminalRuntimeBindAgentLease.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        preferences.toolBridgeWritesEnabled = true
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        workspace.preferences = preferences
+        let session = try XCTUnwrap(workspace.selectedTab)
+        attach(session, launch: .init(executable: "/bin/sh", arguments: ["-i"],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TERM": "xterm-256color"], directory: root.path), root: root, helper: helper)
+        try await waitUntil("runtime connected for bindAgent lease test") { session.controller.runtimeHandle?.connected == true }
+        MuseTermKeychain._useTestStorage(true)
+        defer { MuseTermKeychain._useTestStorage(false) }
+        try MuseTermKeychain.save("bind-lease-token", account: "bind-lease-fixture", serviceName: TerminalToolAccess.keychainServiceName)
+        let toolRoot = root.appendingPathComponent("bind-lease-bridge")
+        let bridge = TerminalToolBridge(rootDirectory: toolRoot)
+        bridge.attach(workspace: workspace)
+        defer { bridge.stop() }
+
+        func request(_ action: String, extra: [String: Any] = [:]) async throws -> [String: Any] {
+            let id = UUID().uuidString
+            var body: [String: Any] = [
+                "id": id, "action": action, "tab": session.id.uuidString,
+                "controlID": "owner-agent-test", "clientID": "bind-lease-fixture", "authToken": "bind-lease-token"
+            ]
+            for (k, v) in extra { body[k] = v }
+            try TerminalToolPrivateWriter.write(JSONSerialization.data(withJSONObject: body),
+                to: toolRoot.appendingPathComponent("requests/\(id).json"))
+            let result = toolRoot.appendingPathComponent("responses/\(id).json")
+            try await waitUntil("tool response \(action)") { FileManager.default.fileExists(atPath: result.path) }
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: result)) as? [String: Any])
+        }
+
+        let acquired = try await request("takeover_tab")
+        XCTAssertEqual(acquired["ok"] as? Bool, true)
+        XCTAssertEqual(acquired["aiControlled"] as? Bool, true)
+        XCTAssertNotNil(acquired["aiLeaseExpiresAt"] as? String)
+
+        let bound = try await request("bind_agent", extra: ["agentKind": "willdeep"])
+        XCTAssertEqual(bound["ok"] as? Bool, true)
+        try await waitUntil("agent attachment released lease") {
+            session.aiLease == nil && session.lastAILeaseReleaseReason == "agent_attached"
+        }
+
+        let blocked = try await request("send_text", extra: ["text": "echo should_not_enter_agent\r"])
+        XCTAssertEqual(blocked["ok"] as? Bool, false)
+        XCTAssertEqual(blocked["aiLastLeaseReleaseReason"] as? String, "agent_attached")
+        let errorText = try XCTUnwrap(blocked["error"] as? String)
+        XCTAssertTrue(errorText.contains(TerminalAIControlError.localizedReleaseReason("agent_attached")),
+            "Expected agent_attached release reason in error, got: \(errorText)")
+    }
+
+    func testRuntimeAIInputFailsImmediatelyOnPTYBackpressureWithoutReplaying() async throws {
+        let (root, helper) = try await startService()
+        let defaultsName = "TerminalRuntimeBackpressure.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        preferences.toolBridgeWritesEnabled = true
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        workspace.preferences = preferences
+        let session = try XCTUnwrap(workspace.selectedTab)
+        attach(session, launch: .init(
+            executable: "/bin/sh",
+            arguments: ["-c", "stty raw -echo; printf '__STALL_READY__\\n'; sleep 30"],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TERM": "xterm-256color"],
+            directory: root.path
+        ), root: root, helper: helper)
+        try await waitUntil("stalled PTY child ready") {
+            session.controller.runtimeHandle?.connected == true && session.controller.visibleScreenText().contains("__STALL_READY__")
+        }
+        MuseTermKeychain._useTestStorage(true)
+        defer { MuseTermKeychain._useTestStorage(false) }
+        try MuseTermKeychain.save("bp-token", account: "bp-fixture", serviceName: TerminalToolAccess.keychainServiceName)
+        let toolRoot = root.appendingPathComponent("bp-bridge")
+        let bridge = TerminalToolBridge(rootDirectory: toolRoot)
+        bridge.attach(workspace: workspace)
+        defer { bridge.stop() }
+
+        func request(_ action: String, text: String? = nil) async throws -> [String: Any] {
+            let id = UUID().uuidString
+            var body: [String: Any] = [
+                "id": id, "action": action, "tab": session.id.uuidString,
+                "controlID": "owner-bp", "clientID": "bp-fixture", "authToken": "bp-token"
+            ]
+            body["text"] = text
+            try TerminalToolPrivateWriter.write(JSONSerialization.data(withJSONObject: body),
+                to: toolRoot.appendingPathComponent("requests/\(id).json"))
+            let result = toolRoot.appendingPathComponent("responses/\(id).json")
+            try await waitUntil("tool response \(action)") { FileManager.default.fileExists(atPath: result.path) }
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: result)) as? [String: Any])
+        }
+
+        let acquired = try await request("takeover_tab")
+        XCTAssertEqual(acquired["ok"] as? Bool, true)
+
+        let payload = String(repeating: "A", count: 8192)
+        var backpressureReply: [String: Any]?
+        for _ in 0..<16 {
+            let reply = try await request("send_text", text: payload)
+            if reply["ok"] as? Bool == false {
+                backpressureReply = reply
+                break
+            }
+        }
+        let failed = try XCTUnwrap(backpressureReply, "Expected PTY backpressure failure when child stops reading stdin")
+        XCTAssertEqual(failed["error"] as? String, L10n.string("runtime.error.pty_backpressure"))
+        XCTAssertEqual(session.runtimeInfo?.pendingInputBytes ?? 0, 0)
+    }
+
+    func testRuntimeBridgeSendTextSubmitIsAtomicAndIdempotent() async throws {
+        let (root, helper) = try await startService()
+        let defaultsName = "TerminalRuntimeSubmit.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        preferences.toolBridgeWritesEnabled = true
+        preferences.confirmMultilinePaste = false
+
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        workspace.preferences = preferences
+        let session = try XCTUnwrap(workspace.selectedTab)
+        attach(session, launch: .init(executable: "/bin/sh", arguments: ["-i"],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TERM": "xterm-256color"], directory: root.path), root: root, helper: helper)
+        try await waitUntil("Runtime submit test attached") { session.controller.runtimeHandle?.connected == true }
+
+        MuseTermKeychain._useTestStorage(true)
+        defer { MuseTermKeychain._useTestStorage(false) }
+        try MuseTermKeychain.save("rt-submit-token", account: "rt-submit-fixture", serviceName: TerminalToolAccess.keychainServiceName)
+
+        let toolRoot = root.appendingPathComponent("submit-bridge")
+        let bridge = TerminalToolBridge(rootDirectory: toolRoot)
+        bridge.attach(workspace: workspace)
+        defer { bridge.stop() }
+
+        func request(_ action: String, extra: [String: Any] = [:]) async throws -> [String: Any] {
+            let id = UUID().uuidString
+            var body: [String: Any] = [
+                "id": id,
+                "action": action,
+                "tab": session.id.uuidString,
+                "controlID": "rt-submit-owner",
+                "clientID": "rt-submit-fixture",
+                "authToken": "rt-submit-token",
+                "expiresAt": Date().addingTimeInterval(15).timeIntervalSince1970
+            ]
+            body.merge(extra) { _, new in new }
+            try TerminalToolPrivateWriter.write(
+                JSONSerialization.data(withJSONObject: body),
+                to: toolRoot.appendingPathComponent("requests/\(id).json")
+            )
+            let responseURL = toolRoot.appendingPathComponent("responses/\(id).json")
+            try await waitUntil("Runtime submit bridge response \(action)") {
+                FileManager.default.fileExists(atPath: responseURL.path)
+            }
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: responseURL)) as? [String: Any])
+        }
+
+        let acquired = try await request("takeover_tab")
+        XCTAssertEqual(acquired["ok"] as? Bool, true)
+
+        let counterFile = root.appendingPathComponent("rt-counter.txt")
+        let cmd = "printf 'Z' >> '\(counterFile.path)'"
+
+        let first = try await request("send_text", extra: [
+            "text": cmd,
+            "submit": true,
+            "idempotencyKey": "rt-step-1"
+        ])
+        XCTAssertEqual(first["ok"] as? Bool, true)
+        XCTAssertEqual(first["submitted"] as? Bool, true)
+        XCTAssertNil(first["deduplicated"])
+
+        let retry = try await request("send_text", extra: [
+            "text": cmd,
+            "submit": true,
+            "idempotencyKey": "rt-step-1"
+        ])
+        XCTAssertEqual(retry["ok"] as? Bool, true)
+        XCTAssertEqual(retry["submitted"] as? Bool, true)
+        XCTAssertEqual(retry["deduplicated"] as? Bool, true)
+
+        let conflict = try await request("send_text", extra: [
+            "text": "printf 'W' >> '\(counterFile.path)'",
+            "submit": true,
+            "idempotencyKey": "rt-step-1"
+        ])
+        XCTAssertEqual(conflict["ok"] as? Bool, false)
+        XCTAssertEqual(conflict["error"] as? String, TerminalAIControlError.idempotencyConflict.localizedDescription)
+
+        let heredocFile = root.appendingPathComponent("rt-heredoc.txt")
+        let heredocReply = try await request("send_text", extra: [
+            "text": "cat <<'EOF' > '\(heredocFile.path)'\nfirst-line\nsecond-line\nEOF",
+            "submit": true,
+            "idempotencyKey": "rt-heredoc-1"
+        ])
+        XCTAssertEqual(heredocReply["ok"] as? Bool, true)
+        XCTAssertEqual(heredocReply["submitted"] as? Bool, true)
+
+        try await waitUntil("Runtime submit files written") {
+            FileManager.default.fileExists(atPath: counterFile.path)
+                && FileManager.default.fileExists(atPath: heredocFile.path)
+        }
+        try await Task.sleep(for: .milliseconds(200))
+
+        XCTAssertEqual(try String(contentsOf: counterFile, encoding: .utf8), "Z")
+        XCTAssertEqual(try String(contentsOf: heredocFile, encoding: .utf8), "first-line\nsecond-line\n")
+    }
+
+    func testRuntimeAIInputStreamsLargePayloadOverRawEchoingPTY() async throws {
+        let (root, helper) = try await startService()
+        let defaultsName = "TerminalRuntimeLargeRawEcho.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        preferences.toolBridgeWritesEnabled = true
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        workspace.preferences = preferences
+        let session = try XCTUnwrap(workspace.selectedTab)
+
+        let captureURL = root.appendingPathComponent("raw-echo-capture.txt")
+        let expectedLines = (0..<128).map { String(format: "RAW-%04d-%@", $0, String(repeating: "x", count: 54)) + "\n" }
+        let payload = expectedLines.joined()
+        XCTAssertEqual(payload.utf8.count, 8192)
+
+        let script = """
+        import os, sys, termios, time
+        fd = sys.stdin.fileno()
+        attrs = termios.tcgetattr(fd)
+        attrs[3] &= ~(termios.ICANON | termios.ECHO)
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+        os.write(1, b"__RAW_ECHO_READY__\\n")
+        target = \(payload.utf8.count)
+        out_path = \(String(reflecting: captureURL.path))
+        received = bytearray()
+        while len(received) < target:
+            chunk = os.read(fd, 512)
+            if not chunk:
+                break
+            received.extend(chunk)
+            time.sleep(0.005)
+            echoed = b"\\x1b[32m" + chunk + b"\\x1b[0m"
+            off = 0
+            while off < len(echoed):
+                off += os.write(1, echoed[off:])
+        with open(out_path, "wb") as f:
+            f.write(received)
+        os.write(1, b"\\n__RAW_ECHO_DONE__\\n")
+        time.sleep(5)
+        """
+
+        attach(session, launch: .init(
+            executable: "/usr/bin/python3",
+            arguments: ["-u", "-c", script],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TERM": "xterm-256color"],
+            directory: root.path
+        ), root: root, helper: helper)
+        try await waitUntil("raw echoing PTY child ready") {
+            session.controller.runtimeHandle?.connected == true && session.controller.visibleScreenText().contains("__RAW_ECHO_READY__")
+        }
+
+        MuseTermKeychain._useTestStorage(true)
+        defer { MuseTermKeychain._useTestStorage(false) }
+        try MuseTermKeychain.save("raw-echo-token", account: "raw-echo-fixture", serviceName: TerminalToolAccess.keychainServiceName)
+        let toolRoot = root.appendingPathComponent("raw-echo-bridge")
+        let bridge = TerminalToolBridge(rootDirectory: toolRoot)
+        bridge.attach(workspace: workspace)
+        defer { bridge.stop() }
+
+        func request(_ action: String, text: String? = nil) async throws -> [String: Any] {
+            let id = UUID().uuidString
+            var body: [String: Any] = [
+                "id": id, "action": action, "tab": session.id.uuidString,
+                "controlID": "owner-raw-echo", "clientID": "raw-echo-fixture", "authToken": "raw-echo-token",
+                "expiresAt": Date().addingTimeInterval(10).timeIntervalSince1970
+            ]
+            body["text"] = text
+            try TerminalToolPrivateWriter.write(JSONSerialization.data(withJSONObject: body),
+                to: toolRoot.appendingPathComponent("requests/\(id).json"))
+            let result = toolRoot.appendingPathComponent("responses/\(id).json")
+            try await waitUntil("tool response \(action)") { FileManager.default.fileExists(atPath: result.path) }
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: result)) as? [String: Any])
+        }
+
+        let acquired = try await request("takeover_tab")
+        XCTAssertEqual(acquired["ok"] as? Bool, true)
+
+        let reply = try await request("send_text", text: payload)
+        XCTAssertEqual(reply["ok"] as? Bool, true, "Large raw-mode echoing send_text should succeed, got error: \(reply["error"] ?? "nil")")
+        XCTAssertEqual(session.runtimeInfo?.pendingInputBytes ?? 0, 0)
+
+        try await waitUntil("raw echoing child captured all bytes") {
+            FileManager.default.fileExists(atPath: captureURL.path) && session.controller.visibleScreenText().contains("__RAW_ECHO_DONE__")
+        }
+        let captured = try String(contentsOf: captureURL, encoding: .utf8)
+        XCTAssertEqual(captured, payload)
+    }
+
+    func testRuntimeAIInputStreamsLargeMultilinePayloadOverCanonicalPTY() async throws {
+        let (root, helper) = try await startService()
+        let defaultsName = "TerminalRuntimeLargeCanon.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        preferences.toolBridgeWritesEnabled = true
+        preferences.confirmMultilinePaste = false
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        workspace.preferences = preferences
+        let session = try XCTUnwrap(workspace.selectedTab)
+
+        let captureURL = root.appendingPathComponent("canon-capture.txt")
+        let lines = (0..<80).map { String(format: "CANON-%04d-%@", $0, String(repeating: "z", count: 68)) + "\n" }
+        let payload = lines.joined()
+        XCTAssertEqual(payload.utf8.count, 6400)
+
+        let script = """
+        import os, sys, time
+        os.write(1, b"__CANON_READY__\\n")
+        out_path = \(String(reflecting: captureURL.path))
+        received = bytearray()
+        target = \(payload.utf8.count)
+        while len(received) < target:
+            line = sys.stdin.buffer.readline()
+            if not line:
+                break
+            received.extend(line)
+            time.sleep(0.005)
+        with open(out_path, "wb") as f:
+            f.write(received)
+        os.write(1, b"__CANON_DONE__\\n")
+        time.sleep(5)
+        """
+
+        attach(session, launch: .init(
+            executable: "/usr/bin/python3",
+            arguments: ["-u", "-c", script],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TERM": "xterm-256color"],
+            directory: root.path
+        ), root: root, helper: helper)
+        try await waitUntil("canonical PTY child ready") {
+            session.controller.runtimeHandle?.connected == true && session.controller.visibleScreenText().contains("__CANON_READY__")
+        }
+
+        MuseTermKeychain._useTestStorage(true)
+        defer { MuseTermKeychain._useTestStorage(false) }
+        try MuseTermKeychain.save("canon-token", account: "canon-fixture", serviceName: TerminalToolAccess.keychainServiceName)
+        let toolRoot = root.appendingPathComponent("canon-bridge")
+        let bridge = TerminalToolBridge(rootDirectory: toolRoot)
+        bridge.attach(workspace: workspace)
+        defer { bridge.stop() }
+
+        func request(_ action: String, text: String? = nil) async throws -> [String: Any] {
+            let id = UUID().uuidString
+            var body: [String: Any] = [
+                "id": id, "action": action, "tab": session.id.uuidString,
+                "controlID": "owner-canon", "clientID": "canon-fixture", "authToken": "canon-token",
+                "expiresAt": Date().addingTimeInterval(10).timeIntervalSince1970
+            ]
+            body["text"] = text
+            try TerminalToolPrivateWriter.write(JSONSerialization.data(withJSONObject: body),
+                to: toolRoot.appendingPathComponent("requests/\(id).json"))
+            let result = toolRoot.appendingPathComponent("responses/\(id).json")
+            try await waitUntil("tool response \(action)") { FileManager.default.fileExists(atPath: result.path) }
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: result)) as? [String: Any])
+        }
+
+        let acquired = try await request("takeover_tab")
+        XCTAssertEqual(acquired["ok"] as? Bool, true)
+
+        let reply = try await request("send_text", text: payload)
+        XCTAssertEqual(reply["ok"] as? Bool, true, "Large canonical send_text should succeed without dropping bytes, got error: \(reply["error"] ?? "nil")")
+        XCTAssertEqual(session.runtimeInfo?.pendingInputBytes ?? 0, 0)
+
+        try await waitUntil("canonical child captured all bytes") {
+            FileManager.default.fileExists(atPath: captureURL.path) && session.controller.visibleScreenText().contains("__CANON_DONE__")
+        }
+        let captured = try String(contentsOf: captureURL, encoding: .utf8)
+        XCTAssertEqual(captured, payload)
+    }
+
+    func testRuntimeAIInputDiscardsTailAndNeverReplaysAfterStallClears() async throws {
+        let (root, helper) = try await startService()
+        let defaultsName = "TerminalRuntimeNoReplay.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        preferences.toolBridgeWritesEnabled = true
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        workspace.preferences = preferences
+        let session = try XCTUnwrap(workspace.selectedTab)
+
+        let drainedURL = root.appendingPathComponent("stall-drained.txt")
+        let script = """
+        import fcntl, os, sys, termios, time
+        fd = sys.stdin.fileno()
+        attrs = termios.tcgetattr(fd)
+        attrs[3] &= ~(termios.ICANON | termios.ECHO)
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+        os.write(1, b"__RESUME_READY__\\n")
+        time.sleep(2.4)
+        fcntl.fcntl(fd, fcntl.F_SETFL, os.O_NONBLOCK)
+        drained = bytearray()
+        end = time.time() + 0.5
+        while time.time() < end:
+            try:
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    break
+                drained.extend(chunk)
+            except BlockingIOError:
+                time.sleep(0.02)
+        with open(\(String(reflecting: drainedURL.path)), "wb") as f:
+            f.write(drained)
+        os.write(1, b"__STALL_DRAINED__\\n")
+        time.sleep(5)
+        """
+
+        attach(session, launch: .init(
+            executable: "/usr/bin/python3",
+            arguments: ["-u", "-c", script],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TERM": "xterm-256color"],
+            directory: root.path
+        ), root: root, helper: helper)
+        try await waitUntil("resuming stall PTY child ready") {
+            session.controller.runtimeHandle?.connected == true && session.controller.visibleScreenText().contains("__RESUME_READY__")
+        }
+
+        MuseTermKeychain._useTestStorage(true)
+        defer { MuseTermKeychain._useTestStorage(false) }
+        try MuseTermKeychain.save("nr-token", account: "nr-fixture", serviceName: TerminalToolAccess.keychainServiceName)
+        let toolRoot = root.appendingPathComponent("nr-bridge")
+        let bridge = TerminalToolBridge(rootDirectory: toolRoot)
+        bridge.attach(workspace: workspace)
+        defer { bridge.stop() }
+
+        func request(_ action: String, text: String? = nil) async throws -> [String: Any] {
+            let id = UUID().uuidString
+            var body: [String: Any] = [
+                "id": id, "action": action, "tab": session.id.uuidString,
+                "controlID": "owner-nr", "clientID": "nr-fixture", "authToken": "nr-token"
+            ]
+            body["text"] = text
+            try TerminalToolPrivateWriter.write(JSONSerialization.data(withJSONObject: body),
+                to: toolRoot.appendingPathComponent("requests/\(id).json"))
+            let result = toolRoot.appendingPathComponent("responses/\(id).json")
+            try await waitUntil("tool response \(action)") { FileManager.default.fileExists(atPath: result.path) }
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: result)) as? [String: Any])
+        }
+
+        let acquired = try await request("takeover_tab")
+        XCTAssertEqual(acquired["ok"] as? Bool, true)
+
+        let payload = String(repeating: "B", count: 8000) + "__NEVER_REPLAY_TAIL__"
+        let reply = try await request("send_text", text: payload)
+        XCTAssertEqual(reply["ok"] as? Bool, false)
+        XCTAssertEqual(reply["error"] as? String, L10n.string("runtime.error.pty_backpressure"))
+        XCTAssertEqual(session.runtimeInfo?.pendingInputBytes ?? 0, 0)
+
+        try await waitUntil("child woke up and drained stdin") {
+            FileManager.default.fileExists(atPath: drainedURL.path) && session.controller.visibleScreenText().contains("__STALL_DRAINED__")
+        }
+        let drained = try String(contentsOf: drainedURL, encoding: .utf8)
+        XCTAssertFalse(drained.contains("__NEVER_REPLAY_TAIL__"), "Aborted AI tail must never replay after PTY resumes")
+        XCTAssertLessThan(drained.utf8.count, 2048)
+    }
+
+    func testRuntimeAIInputCancelsAndDiscardsTailOnReleaseDuringSlowWrite() async throws {
+        let (root, helper) = try await startService()
+        let defaultsName = "TerminalRuntimeReleaseMidWrite.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        preferences.toolBridgeWritesEnabled = true
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        workspace.preferences = preferences
+        let session = try XCTUnwrap(workspace.selectedTab)
+
+        let captureURL = root.appendingPathComponent("release-mid-write.txt")
+        let script = """
+        import fcntl, os, select, sys, termios, time
+        fd = sys.stdin.fileno()
+        attrs = termios.tcgetattr(fd)
+        attrs[3] &= ~(termios.ICANON | termios.ECHO)
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+        os.write(1, b"__SLOW_READY__\\n")
+        received = bytearray()
+        end = time.time() + 3.0
+        while time.time() < end:
+            r, _, _ = select.select([fd], [], [], 0.05)
+            if r:
+                chunk = os.read(fd, 256)
+                if not chunk:
+                    break
+                received.extend(chunk)
+                time.sleep(0.18)
+        with open(\(String(reflecting: captureURL.path)), "wb") as f:
+            f.write(received)
+        os.write(1, b"__SLOW_DONE__\\n")
+        time.sleep(5)
+        """
+
+        attach(session, launch: .init(
+            executable: "/usr/bin/python3",
+            arguments: ["-u", "-c", script],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TERM": "xterm-256color"],
+            directory: root.path
+        ), root: root, helper: helper)
+        try await waitUntil("slow reader child ready") {
+            session.controller.runtimeHandle?.connected == true && session.controller.visibleScreenText().contains("__SLOW_READY__")
+        }
+
+        MuseTermKeychain._useTestStorage(true)
+        defer { MuseTermKeychain._useTestStorage(false) }
+        try MuseTermKeychain.save("rel-token", account: "rel-fixture", serviceName: TerminalToolAccess.keychainServiceName)
+        let toolRoot = root.appendingPathComponent("rel-bridge")
+        let bridge = TerminalToolBridge(rootDirectory: toolRoot)
+        bridge.attach(workspace: workspace)
+        defer { bridge.stop() }
+
+        func submit(_ action: String, text: String? = nil) throws -> URL {
+            let id = UUID().uuidString
+            var body: [String: Any] = [
+                "id": id, "action": action, "tab": session.id.uuidString,
+                "controlID": "owner-rel", "clientID": "rel-fixture", "authToken": "rel-token",
+                "expiresAt": Date().addingTimeInterval(15).timeIntervalSince1970
+            ]
+            body["text"] = text
+            try TerminalToolPrivateWriter.write(JSONSerialization.data(withJSONObject: body),
+                to: toolRoot.appendingPathComponent("requests/\(id).json"))
+            return toolRoot.appendingPathComponent("responses/\(id).json")
+        }
+
+        func readReply(_ url: URL, label: String) async throws -> [String: Any] {
+            try await waitUntil("tool response \(label)") { FileManager.default.fileExists(atPath: url.path) }
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        }
+
+        let acquired = try await readReply(try submit("takeover_tab"), label: "takeover_tab")
+        XCTAssertEqual(acquired["ok"] as? Bool, true)
+
+        let payload = String(repeating: "C", count: 8000) + "__TAIL_AFTER_UNLOCK__"
+        let sendReplyURL = try submit("send_text", text: payload)
+        try await Task.sleep(nanoseconds: 250_000_000)
+
+        let releaseReply = try await readReply(try submit("release_tab"), label: "release_tab")
+        XCTAssertEqual(releaseReply["ok"] as? Bool, true)
+
+        let sendReply = try await readReply(sendReplyURL, label: "send_text")
+        XCTAssertEqual(sendReply["ok"] as? Bool, false)
+        XCTAssertEqual(session.runtimeInfo?.pendingInputBytes ?? 0, 0)
+
+        try await waitUntil("slow reader finished") {
+            FileManager.default.fileExists(atPath: captureURL.path) && session.controller.visibleScreenText().contains("__SLOW_DONE__")
+        }
+        let captured = try String(contentsOf: captureURL, encoding: .utf8)
+        XCTAssertFalse(captured.contains("__TAIL_AFTER_UNLOCK__"), "Remaining AI bytes must be discarded immediately on lease release")
+    }
+
     func testAgentToolBridgeAndNativeReportsShareBackendAuthority() async throws {
         let (root, helper) = try await startService()
         let defaultsName = "TerminalRuntimeAgentBridge.\(UUID())"
@@ -1923,6 +2787,16 @@ final class TerminalRuntimeViewTests: XCTestCase {
         let denied = try await request("bind_agent", extra: ["agentKind": "willdeep"])
         XCTAssertEqual(denied["ok"] as? Bool, false)
         XCTAssertNil(session.agentStatus)
+        let mobileClientID = TerminalToolAccess.mobileControlClientID
+        let mobileToken = UUID().uuidString
+        try MuseTermKeychain.save(mobileToken, account: mobileClientID, serviceName: TerminalToolAccess.keychainServiceName)
+        let mobile = ["clientID": mobileClientID, "authToken": mobileToken, "agentKind": "codex"]
+        let mobileBind = TerminalAgentToolService.mobileBindAction
+        let legacyMobileBind = try await request("bind_agent", extra: mobile)
+        XCTAssertEqual(legacyMobileBind["ok"] as? Bool, false)
+        let initialMobileBind = try await request(mobileBind, extra: mobile)
+        XCTAssertEqual(initialMobileBind["ok"] as? Bool, true)
+        XCTAssertEqual((initialMobileBind["agent"] as? [String: Any])?["kind"] as? String, "codex")
         let bound = try await request("bind_agent", extra: ["agentKind": "willdeep"], paired: true)
         XCTAssertEqual(bound["ok"] as? Bool, true)
         let grant = try XCTUnwrap(bound["agentGrant"] as? [String: Any])
@@ -1939,6 +2813,10 @@ final class TerminalRuntimeViewTests: XCTestCase {
         let actual = try XCTUnwrap(backend.request(.init(action: .list)).sessions?.first)
         XCTAssertEqual(actual.agent?.instanceID.uuidString, grant["instanceID"] as? String)
         XCTAssertEqual(actual.agent?.activity, .blocked)
+        let refusedMobileBind = try await request(mobileBind, extra: mobile)
+        XCTAssertEqual(refusedMobileBind["error"] as? String, TerminalAgentReportError.alreadyBound.rawValue)
+        XCTAssertNil(refusedMobileBind["agentGrant"])
+        XCTAssertEqual(try backend.request(.init(action: .list)).sessions?.first?.agent, actual.agent)
         var invalid = report
         invalid["sequence"] = 2; invalid["token"] = "wrong-fixture-status-token"
         let rejected = try await request("report_agent_state", extra: ["agentReport": invalid])
@@ -1974,7 +2852,7 @@ final class TerminalRuntimeViewTests: XCTestCase {
         binding["reportRoot"] = try XCTUnwrap(replacement["agentReportRoot"] as? String)
         let bindingFile = root.appendingPathComponent("private-cli-binding.json")
         try TerminalToolPrivateWriter.write(JSONSerialization.data(withJSONObject: binding), to: bindingFile)
-        let definitions = try XCTUnwrap(MuseTermCLIInstaller.script.components(separatedBy: "\ncommand = ARGV.shift").first)
+        let definitions = MuseTermCLIInstaller.scriptDefinitions
         let script = root.appendingPathComponent("direct-agent-report.rb")
         try (definitions + "\nputs JSON.generate(report_agent_binding({\"bindingFile\" => ARGV.fetch(0), \"activity\" => \"working\"}))\n")
             .write(to: script, atomically: true, encoding: .utf8)
@@ -1998,6 +2876,61 @@ final class TerminalRuntimeViewTests: XCTestCase {
         XCTAssertEqual(final.agent?.kind, .codex)
         XCTAssertEqual(final.agent?.activity, .working)
         XCTAssertNil(final.controlOwner)
+    }
+
+    func testGetAgentStateReturnsForegroundObservedAgentOnRuntimeTab() async throws {
+        let (root, helper) = try await startService()
+        let defaultsName = "TerminalRuntimeForegroundAgent.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        workspace.preferences = preferences
+        let session = try XCTUnwrap(workspace.selectedTab)
+
+        let fakeBin = root.appendingPathComponent("fake-bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeBin, withIntermediateDirectories: true)
+        let fakeSource = fakeBin.appendingPathComponent("agy.c")
+        try "#include <unistd.h>\nint main(void){sleep(30);return 0;}\n".write(to: fakeSource, atomically: true, encoding: .utf8)
+        let fakeAgy = fakeBin.appendingPathComponent("agy")
+        let compile = Process()
+        compile.executableURL = URL(fileURLWithPath: "/usr/bin/cc")
+        compile.arguments = [fakeSource.path, "-o", fakeAgy.path]
+        try compile.run()
+        compile.waitUntilExit()
+        XCTAssertEqual(compile.terminationStatus, 0)
+
+        attach(session, launch: .init(
+            executable: fakeAgy.path,
+            arguments: [],
+            executableName: "agy",
+            environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TERM": "xterm-256color"],
+            directory: root.path
+        ), root: root, helper: helper)
+        try await waitUntil("foreground agy runtime attached") {
+            session.controller.runtimeHandle?.connected == true
+        }
+
+        let toolRoot = root.appendingPathComponent("fg-agent-bridge")
+        let bridge = TerminalToolBridge(rootDirectory: toolRoot)
+        bridge.attach(workspace: workspace)
+        defer { bridge.stop() }
+
+        let id = UUID().uuidString
+        let body: [String: Any] = ["id": id, "action": "get_agent_state", "tab": session.id.uuidString]
+        try TerminalToolPrivateWriter.write(
+            JSONSerialization.data(withJSONObject: body),
+            to: toolRoot.appendingPathComponent("requests/\(id).json")
+        )
+        let resultURL = toolRoot.appendingPathComponent("responses/\(id).json")
+        try await waitUntil("get_agent_state response") {
+            FileManager.default.fileExists(atPath: resultURL.path)
+        }
+        let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: resultURL)) as? [String: Any])
+        XCTAssertEqual(reply["ok"] as? Bool, true)
+        let agent = try XCTUnwrap(reply["agent"] as? [String: Any], "Expected foreground agy process in get_agent_state response, got: \(reply)")
+        XCTAssertEqual(agent["kind"] as? String, "agy")
+        XCTAssertEqual(agent["source"] as? String, "foregroundProcess")
     }
 
     func testLateViewerPacketCannotUndoAcknowledgedAgentInboxVersion() throws {
@@ -2074,7 +3007,7 @@ final class TerminalRuntimeViewTests: XCTestCase {
     }
 
     private func eventCLI(_ fixture: OfflineEventFixture, body: String) throws -> (Process, Pipe, Pipe, Pipe) {
-        let definitions = try XCTUnwrap(MuseTermCLIInstaller.script.components(separatedBy: "\ncommand = ARGV.shift").first)
+        let definitions = MuseTermCLIInstaller.scriptDefinitions
         let path = fixture.root.appendingPathComponent("event-cli-\(UUID()).rb")
         try (definitions + "\n" + body + "\n").write(to: path, atomically: true, encoding: .utf8)
         let process = Process(), input = Pipe(), output = Pipe(), errors = Pipe()

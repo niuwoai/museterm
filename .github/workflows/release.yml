@@ -1,37 +1,77 @@
-name: Release
+name: Release Checks
 
 on:
+  pull_request:
   push:
+    branches:
+      - main
     tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "可选：检查已发布标签，例如 v1.271.0；留空检查默认分支"
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-checks-${{ github.event_name }}-${{ github.event.pull_request.number || inputs.tag || github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build:
-    name: Build and Release
-    runs-on: macos-latest
+  versions:
+    name: Version and tag checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      
-      - name: Setup Xcode
-        uses: maxim-lobanov/setup-xcode@v1
+      - name: Checkout checker and tests
+        uses: actions/checkout@v4
         with:
-          xcode-version: latest-stable
-      
-      - name: Build
-        run: |
-          xcodebuild -scheme museterm -destination 'platform=macOS' -configuration Release build
-      
-      - name: Get version
-        id: version
-        run: |
-          VERSION=${GITHUB_REF#refs/tags/v}
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-      
-      - name: Create Release
-        uses: softprops/action-gh-release@v1
+          path: .ci-tools
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.default_branch || github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Checkout exact release source
+        uses: actions/checkout@v4
         with:
-          name: MuseTerm ${{ steps.version.outputs.version }}
-          tag_name: ${{ github.ref_name }}
-          generate_release_notes: true
+          path: .release-source
+          ref: ${{ github.event_name == 'workflow_dispatch' && (inputs.tag || github.event.repository.default_branch) || github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Setup Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          working-directory: .ci-tools
+
+      - name: Test version checker and read-only workflow policy
+        run: ruby .ci-tools/scripts/test/release_versions_test.rb
+
+      - name: Check version chain and tag provenance
+        if: ${{ !cancelled() }}
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || '' }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          args=(--root "$GITHUB_WORKSPACE/.release-source"
+                --main-ref "refs/remotes/origin/$DEFAULT_BRANCH"
+                --report-dir "$GITHUB_WORKSPACE/reports/release-ci")
+          if [ -n "$RELEASE_TAG" ]; then
+            args+=(--tag "$RELEASE_TAG")
+          fi
+          ruby .ci-tools/scripts/check_release_versions.rb "${args[@]}"
+
+      - name: Upload validation reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-version-checks-${{ github.run_id }}
+          path: reports/release-ci/
+          if-no-files-found: warn
+          retention-days: 14

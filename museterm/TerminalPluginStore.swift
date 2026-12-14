@@ -4,7 +4,12 @@ import Foundation
 /// Installed plugins live under Application Support, one directory each, mode 0700.
 /// A plugin stays disabled until the user confirms its permissions.
 final class TerminalPluginStore: ObservableObject {
-    static let shared = TerminalPluginStore()
+    static let shared: TerminalPluginStore = {
+        if let root = ProcessInfo.processInfo.environment["MUSETERM_PLUGIN_TEST_ROOT"], !root.isEmpty {
+            return TerminalPluginStore(directory: URL(fileURLWithPath: root, isDirectory: true))
+        }
+        return TerminalPluginStore()
+    }()
 
     @Published private(set) var plugins: [TerminalPlugin] = []
     @Published var lastError = ""
@@ -76,6 +81,11 @@ final class TerminalPluginStore: ObservableObject {
     func setEnabled(_ enabled: Bool, id: String) {
         guard var state = readState(), state[id] != nil else { return }
         state[id]?.enabled = enabled
+        if enabled, let plugin = plugins.first(where: { $0.id == id }) {
+            // Enabling means the user just confirmed the permissions shown in the alert.
+            state[id]?.confirmedPermissions = plugin.permissions
+            state[id]?.requiresPermissionReview = false
+        }
         try? write(state)
         reload()
     }
@@ -95,16 +105,57 @@ final class TerminalPluginStore: ObservableObject {
     }
 
     private func load() -> [TerminalPlugin] {
-        let state = readState() ?? [:]
+        var state = readState() ?? [:]
         guard let entries = try? fileManager.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         ) else { return [] }
-        return entries.compactMap { entry in
+        var stateChanged = false
+        let plugins = entries.compactMap { entry -> TerminalPlugin? in
             guard let data = try? Data(contentsOf: entry.appendingPathComponent("package.json")),
                   case .success(let draft) = TerminalPluginManifest.read(packageData: data) else { return nil }
-            let record = state[draft.id]
+            var record = state[draft.id]
+            var enabled = record?.enabled ?? false
+            if enabled {
+                if let confirmed = record?.confirmedPermissions {
+                    // A plugin that gains a permission must be confirmed again before it runs.
+                    if !Set(draft.permissions).isSubset(of: Set(confirmed)) {
+                        enabled = false
+                        record?.enabled = false
+                        record?.requiresPermissionReview = true
+                        state[draft.id] = record
+                        stateChanged = true
+                    }
+                } else if draft.permissions.contains("agent.screen.read")
+                            || draft.permissions.contains("agent.auto_respond") {
+                    // New sensitive permissions: an already-enabled plugin must opt in explicitly.
+                    enabled = false
+                    record?.enabled = false
+                    record?.requiresPermissionReview = true
+                    state[draft.id] = record
+                    stateChanged = true
+                } else {
+                    // Older state files did not record what the user confirmed. Treat the current
+                    // permissions as confirmed once, then require confirmation for future growth.
+                    record?.confirmedPermissions = draft.permissions
+                    record?.requiresPermissionReview = false
+                    state[draft.id] = record
+                    stateChanged = true
+                }
+            } else if record?.requiresPermissionReview == true {
+                let confirmed = record?.confirmedPermissions ?? []
+                let stillGrowing = confirmed.isEmpty
+                    ? (draft.permissions.contains("agent.screen.read")
+                        || draft.permissions.contains("agent.auto_respond"))
+                    : !Set(draft.permissions).isSubset(of: Set(confirmed))
+                if !stillGrowing {
+                    // A later manifest update removed the extra permission; the hint is stale.
+                    record?.requiresPermissionReview = false
+                    state[draft.id] = record
+                    stateChanged = true
+                }
+            }
             return TerminalPlugin(
                 id: draft.id,
                 directory: entry,
@@ -113,18 +164,25 @@ final class TerminalPluginStore: ObservableObject {
                 permissions: draft.permissions,
                 commands: draft.commands,
                 preferences: draft.preferences,
+                screenProviders: draft.screenProviders,
+                autoRespondProviders: draft.autoRespondProviders,
                 suggestExport: draft.suggestExport.isEmpty ? nil : draft.suggestExport,
                 recordingExport: draft.recordingExport.isEmpty ? nil : draft.recordingExport,
-                enabled: record?.enabled ?? false,
+                enabled: enabled,
                 source: record?.source ?? "local",
+                requiresPermissionReview: record?.requiresPermissionReview ?? false,
                 entry: draft.entry
             )
         }.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+        if stateChanged { try? write(state) }
+        return plugins
     }
 
     private struct PluginState: Codable {
         var enabled: Bool
         var source: String
+        var confirmedPermissions: [String]? = nil
+        var requiresPermissionReview: Bool? = nil
     }
 
     private func readState() -> [String: PluginState]? {

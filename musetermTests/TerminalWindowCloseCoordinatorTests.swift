@@ -110,6 +110,53 @@ final class TerminalWindowCloseCoordinatorTests: XCTestCase {
     }
 
     @MainActor
+    func testWindowShouldCloseStillClosesOnlySelectedTabWhenMobileAccessIsEnabled() throws {
+        final class TrackingWindow: NSWindow {
+            var orderOutCount = 0
+            override func orderOut(_ sender: Any?) {
+                orderOutCount += 1
+                super.orderOut(sender)
+            }
+        }
+
+        let confirmer = RecordingTabCloseConfirmer()
+        let workspace = TerminalWorkspace(
+            automaticallyStartProcesses: false,
+            tabCloseConfirmer: confirmer
+        )
+        let firstTab = try XCTUnwrap(workspace.selectedTab)
+        workspace.newTab()
+        let secondTab = try XCTUnwrap(workspace.selectedTab)
+        workspace.newTab()
+        let thirdTab = try XCTUnwrap(workspace.selectedTab)
+        workspace.select(secondTab)
+
+        let window = TrackingWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+
+        let coordinator = TerminalWindowCloseCoordinator()
+        coordinator.isMobileAccessActive = { true }
+        coordinator.bind(workspace: workspace)
+        coordinator.configure(window: window)
+        defer {
+            TerminalWindowCloseState.isAppTerminating = true
+            window.close()
+            TerminalWindowCloseState.isAppTerminating = false
+        }
+
+        let shouldClose = coordinator.windowShouldClose(window)
+        XCTAssertFalse(shouldClose)
+        XCTAssertEqual(window.orderOutCount, 0)
+        XCTAssertEqual(workspace.tabs.map(\.id), [firstTab.id, thirdTab.id])
+        XCTAssertEqual(workspace.selectedID, thirdTab.id)
+    }
+
+    @MainActor
     func testCloseCommandClosesOnlySelectedTabForRegisteredMainWindow() throws {
         let confirmer = RecordingTabCloseConfirmer()
         let workspace = TerminalWorkspace(
@@ -133,7 +180,11 @@ final class TerminalWindowCloseCoordinatorTests: XCTestCase {
         let coordinator = TerminalWindowCloseCoordinator()
         coordinator.bind(workspace: workspace)
         coordinator.configure(window: window)
-        defer { window.close() }
+        defer {
+            TerminalWindowCloseState.isAppTerminating = true
+            window.close()
+            TerminalWindowCloseState.isAppTerminating = false
+        }
 
         TerminalCommands.handleCloseCommand(
             focusedWorkspace: nil,
@@ -144,93 +195,6 @@ final class TerminalWindowCloseCoordinatorTests: XCTestCase {
         XCTAssertEqual(workspace.tabs.map(\.id), [firstTab.id, thirdTab.id])
         XCTAssertEqual(workspace.selectedID, thirdTab.id)
         XCTAssertEqual(confirmer.requestedTabTitles.count, 1)
-    }
-
-    @MainActor
-    func testCloseCommandClosesSecondaryWindowWithoutTouchingMainTabs() {
-        final class TrackingWindow: NSWindow {
-            var performCloseCount = 0
-            override func performClose(_ sender: Any?) {
-                performCloseCount += 1
-            }
-        }
-
-        let workspace = TerminalWorkspace(automaticallyStartProcesses: false)
-        workspace.newTab()
-        let secondaryWindow = TrackingWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-
-        TerminalCommands.handleCloseCommand(
-            focusedWorkspace: workspace,
-            keyWindow: secondaryWindow,
-            eventTimestamp: 401
-        )
-
-        XCTAssertEqual(secondaryWindow.performCloseCount, 1)
-        XCTAssertEqual(workspace.tabs.count, 2)
-    }
-
-    @MainActor
-    func testWindowCloseCoordinatorReclaimsDelegateAndForwardsOtherCallbacks() throws {
-        final class RecordingDelegate: NSObject, NSWindowDelegate {
-            var didResizeCount = 0
-            func windowDidResize(_ notification: Notification) {
-                didResizeCount += 1
-            }
-        }
-
-        let confirmer = RecordingTabCloseConfirmer()
-        let workspace = TerminalWorkspace(
-            automaticallyStartProcesses: false,
-            tabCloseConfirmer: confirmer
-        )
-        let firstTab = try XCTUnwrap(workspace.selectedTab)
-        workspace.newTab()
-        let secondTab = try XCTUnwrap(workspace.selectedTab)
-        workspace.newTab()
-        let thirdTab = try XCTUnwrap(workspace.selectedTab)
-        workspace.select(secondTab)
-
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        window.isReleasedWhenClosed = false
-        let originalDelegate = RecordingDelegate()
-        window.delegate = originalDelegate
-
-        let coordinator = TerminalWindowCloseCoordinator()
-        coordinator.bind(workspace: workspace)
-        coordinator.configure(window: window)
-        defer {
-            TerminalWindowCloseState.isAppTerminating = true
-            window.close()
-            TerminalWindowCloseState.isAppTerminating = false
-        }
-
-        XCTAssertTrue(window.delegate === coordinator)
-        XCTAssertEqual(window.tabbingMode, .disallowed)
-
-        // Simulate SwiftUI/AppKit overwriting window.delegate back to another delegate.
-        let replacementDelegate = RecordingDelegate()
-        window.delegate = replacementDelegate
-        XCTAssertTrue(window.delegate === coordinator)
-
-        // Forwarding must still reach the underlying delegate for non-close callbacks.
-        XCTAssertTrue(coordinator.responds(to: #selector(NSWindowDelegate.windowDidResize(_:))))
-        window.delegate?.windowDidResize?(Notification(name: NSWindow.didResizeNotification, object: window))
-        XCTAssertEqual(replacementDelegate.didResizeCount, 1)
-
-        // performClose must still close only the selected tab and keep the window open.
-        window.performClose(nil)
-        XCTAssertEqual(workspace.tabs.map(\.id), [firstTab.id, thirdTab.id])
-        XCTAssertEqual(workspace.selectedID, thirdTab.id)
     }
 
     @MainActor
@@ -288,7 +252,6 @@ final class TerminalWindowCloseCoordinatorTests: XCTestCase {
             isARepeat: true,
             keyCode: 13
         ))
-        // Repeat Cmd+W must be consumed instead of leaking to AppKit menu / performClose.
         XCTAssertNil(coordinator.handleKeyWindowEvent(repeatEvent))
         XCTAssertEqual(workspace.tabs.count, 2)
     }

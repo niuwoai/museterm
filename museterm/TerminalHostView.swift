@@ -12,64 +12,8 @@ private struct LocalShellLaunchDescriptor {
     let shellName: String
 }
 
-struct TerminalHostView: NSViewRepresentable {
-    @ObservedObject var session: TerminalSession
-    @ObservedObject var preferences: TerminalPreferences
-    @Environment(\.terminalKeyboardOverlayActive) private var keyboardOverlayActive
-    let isActive: Bool
-    var focusesInput = true
-
-    /// 自动聚焦条件：窗格可见、持有输入焦点，且没有键盘浮层。浮层（命令面板、
-    /// AI 指令输入条）开着时，终端必须让出第一响应者，否则用户敲进浮层的字符
-    /// 会被 shell 收走。
-    private var shouldAutoFocus: Bool {
-        TerminalInputFocusPolicy.shouldAutoFocus(
-            isActive: isActive,
-            focusesInput: focusesInput,
-            keyboardOverlayActive: keyboardOverlayActive
-        )
-    }
-
-    func makeNSView(context: Context) -> NSView {
-        let controller = session.controller
-        controller.setKeyboardOverlayActive(keyboardOverlayActive)
-        controller.setActive(isActive)
-        DispatchQueue.main.async {
-            controller.ensureProcessStarted()
-            if shouldAutoFocus {
-                controller.focusTerminalAutomatically()
-            }
-        }
-        return controller.container
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        session.controller.setKeyboardOverlayActive(keyboardOverlayActive)
-        session.controller.layoutTerminalViews()
-        session.controller.apply(preferences: preferences)
-        let didBecomeActive = session.controller.setActive(isActive)
-        DispatchQueue.main.async {
-            session.controller.ensureProcessStarted()
-            if shouldAutoFocus {
-                // 控制器在执行时还会再检查一次浮层状态：SwiftUI 的延迟聚焦和命令面板
-                // 的延迟聚焦是两条独立的异步任务，先排队的终端聚焦可能后执行。
-                session.controller.focusTerminalAutomatically()
-            }
-            // 只在切到前台时整屏重绘；打字时 session 频繁发布变更也会走到这里，
-            // 每次都全量重绘会白白吃 CPU。浮层开着时也要照常重绘，不只是聚焦时。
-            if didBecomeActive {
-                session.controller.invalidateDisplay()
-            }
-        }
-    }
-}
-
 final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     private static let minimumStartSize = CGSize(width: 120, height: 80)
-    private static let uploadReadyMarker = "__MUSETERM_ZMODEM_UPLOAD_READY__"
-    private static let uploadMissingMarker = "__MUSETERM_ZMODEM_UPLOAD_MISSING__"
-    private static let downloadReadyMarker = "__MUSETERM_ZMODEM_DOWNLOAD_READY__"
-    private static let downloadMissingMarker = "__MUSETERM_ZMODEM_DOWNLOAD_MISSING__"
     let container = NSView(frame: .zero)
     private let visualEffectView = NSVisualEffectView(frame: .zero)
     private let tintView = NSView(frame: .zero)
@@ -114,6 +58,9 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     /// or torn-down bridge exits later on a background queue; the stale
     /// callback must not clobber the status of a newer transfer.
     private var activeZModemTransferToken: UUID?
+    private var zModemRemoteBoundary: ZModemRemoteBoundary?
+    private var zModemRecovering = false
+    private static let zModemRecoveryTimeout: TimeInterval = 5
     private var activeSessionTunnel: SessionTunnelBridge?
     private var activeSessionTunnelID: UUID?
     private let shellIntegrationParser = TerminalShellIntegrationParser()
@@ -144,18 +91,40 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     // 节流快照的缓存副本：给 tool bridge 等只读消费方复用，避免它们再各自全量扫 buffer。
     // contentRevision 随每次快照刷新递增，供外部做“内容没变就跳过”的脏检查。
     private var cachedHistoryText: String?
+    private var cachedRedactedScreen: (raw: String, redacted: String)?
+    private var cachedRedactedHistory: (revision: Int, maxCharacters: Int, text: String)?
     private(set) var contentRevision = 0
     private var agentForegroundPID: pid_t?
     private var agentForegroundRunID = UUID()
+    private(set) var agentForegroundKind: TerminalAgentKind?
+    private(set) var agentForegroundName = ""
     private var lastAgentSampleUptime: TimeInterval = -.infinity
+    private var pluginScreenEvidence: TerminalPluginScreenEvidence?
 
-    func sampleAgentForeground(now: Date = Date()) {
-        guard session?.runtimeOwnsAgent != true else { return }
+    func updateRuntimeForegroundPID(_ pid: pid_t?) {
+        guard let pid, pid > 0 else { return }
+        runtimeForegroundPID = pid
+    }
+
+    func sampleAgentForeground(now: Date = Date(), force: Bool = false) {
         guard case .localShell = session?.launchConfiguration else { return }
         let uptime = ProcessInfo.processInfo.systemUptime
-        guard uptime - lastAgentSampleUptime >= 1 else { return }
+        guard force || uptime - lastAgentSampleUptime >= 1 else { return }
         lastAgentSampleUptime = uptime
         guard didStart, terminalView.backendIsRunning else { return }
+        if session?.runtimeOwnsAgent == true {
+            if let activeAgent = session?.agentStatus, activeAgent.activity != .exited {
+                let screenTitle = TerminalAgentSessionTitleParser.extractFromScreenTop(
+                    TerminalAgentScreenReader.liveTop(terminalView),
+                    kind: activeAgent.kind
+                )
+                session?.setObservedAgentScreenTitle(screenTitle)
+                session?.refreshWillDeepSessionTitleIfNeeded()
+            } else {
+                session?.setObservedAgentScreenTitle(nil)
+            }
+            return
+        }
         let pid = runtimeHandle == nil ? tcgetpgrp(terminalView.backendChildFileDescriptor) : (runtimeForegroundPID ?? 0)
         let shellPID = runtimeHandle == nil ? terminalView.backendShellPID : (session?.runtimeInfo?.pid ?? 0)
         if agentForegroundPID != pid {
@@ -165,18 +134,181 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         var name = [CChar](repeating: 0, count: 1_024)
         let length = pid > 0 ? proc_name(pid, &name, UInt32(name.count)) : 0
         let executable = length > 0 ? String(cString: name) : ""
-        let foregroundKind = TerminalAgentScreenRules.kind(executable: executable)
-        let activeCommand = foregroundKind == nil && pid > 0 && shellPID > 0 && pid != shellPID
+        let builtInKind = TerminalAgentScreenRules.kind(executable: executable)
+        let screenPlugins = TerminalPluginStore.shared.enabledPlugins(with: "agent.screen.read")
+        let aliasKind = builtInKind == nil
+            ? TerminalPluginScreenRegistry.aliasKind(forExecutable: executable, plugins: screenPlugins)
+            : nil
+        let activeCommand = builtInKind == nil && aliasKind == nil && pid > 0 && shellPID > 0 && pid != shellPID
             ? session?.activeObservedAgentCommand() : nil
-        let kind = foregroundKind ?? activeCommand?.kind
-        let source: TerminalAgentSource = foregroundKind != nil ? .foregroundProcess : .shellCommand
+        let kind = builtInKind ?? aliasKind ?? activeCommand?.kind
+        let source: TerminalAgentSource = builtInKind != nil || aliasKind != nil ? .foregroundProcess : .shellCommand
+        agentForegroundKind = kind
+        agentForegroundName = executable
         let runID = activeCommand?.id ?? kind.flatMap { session?.observedAgentCommandID(kind: $0) } ?? agentForegroundRunID
+        if pluginScreenEvidence?.runID != runID || pluginScreenEvidence?.kind != kind {
+            pluginScreenEvidence = nil
+        }
+        let screenTitle = kind.flatMap {
+            TerminalAgentSessionTitleParser.extractFromScreenTop(
+                TerminalAgentScreenReader.liveTop(terminalView),
+                kind: $0
+            )
+        }
+        let screen = kind == nil ? "" : liveAgentScreenText()
+        var detection: TerminalAgentScreenDetection?
+        var hasFreshPluginEvidence = false
+        if let kind {
+            let builtInDetection = TerminalAgentScreenRules.detect(kind: kind, screen: screen)
+            if builtInDetection.activity == .unknown,
+               let evidence = pluginScreenEvidence,
+               evidence.matches(runID: runID, kind: kind, screen: screen, now: now) {
+                detection = evidence.detection
+                hasFreshPluginEvidence = true
+            } else {
+                detection = builtInDetection
+            }
+        }
         session?.observeAgentForeground(kind: kind, processRunID: runID,
-            screen: kind == nil ? "" : liveAgentScreenText(), source: source, now: now)
+            screen: screen, source: source, screenTitle: screenTitle, detection: detection, now: now)
+
+        if let session, let kind, let detection, let preferences {
+            considerAutoRespond(
+                session: session,
+                kind: kind,
+                runID: runID,
+                screen: screen,
+                detection: detection,
+                preferences: preferences
+            )
+        }
+
+        if let kind, let detection, detection.activity == .unknown, !screen.isEmpty,
+           !hasFreshPluginEvidence,
+           session?.agentStatus?.source != .integration,
+           container.window?.isVisible == true,
+           let selection = TerminalPluginScreenRegistry.selection(for: kind, plugins: screenPlugins) {
+            let tab = TerminalPluginTabContext(
+                id: session?.id.uuidString ?? "",
+                targetKind: "local",
+                environment: "local",
+                targetName: "",
+                user: nil,
+                host: nil,
+                workingDirectory: nil,
+                shell: nil
+            )
+            let tabKey = "\(session?.id.uuidString ?? ""):\(runID.uuidString)"
+            TerminalPluginScreenClassifier.shared.classify(
+                selection: selection, kind: kind, screen: screen, tab: tab, tabKey: tabKey,
+                sandboxContext: TerminalPluginSandbox.context()
+            ) { [weak self] pluginDetection in
+                guard let self, let session = self.session, self.agentForegroundPID == pid else { return }
+                let currentRunID = session.observedAgentCommandID(kind: kind) ?? self.agentForegroundRunID
+                let currentScreen = self.liveAgentScreenText()
+                guard currentRunID == runID, currentScreen == screen,
+                      TerminalAgentScreenRules.detect(kind: kind, screen: currentScreen).activity == .unknown else {
+                    return
+                }
+                self.pluginScreenEvidence = TerminalPluginScreenEvidence(
+                    runID: runID, kind: kind, screen: screen,
+                    detection: pluginDetection, capturedAt: Date()
+                )
+                session.observeAgentForeground(kind: kind, processRunID: runID,
+                    screen: screen, source: source, screenTitle: screenTitle,
+                    detection: pluginDetection, now: Date())
+            }
+        }
     }
 
     private func liveAgentScreenText() -> String {
         TerminalAgentScreenReader.liveTail(terminalView)
+    }
+
+    private func considerAutoRespond(
+        session: TerminalSession,
+        kind: TerminalAgentKind,
+        runID: UUID,
+        screen: String,
+        detection: TerminalAgentScreenDetection,
+        preferences: TerminalPreferences
+    ) {
+        let action = TerminalAgentAutoRespondCoordinator.shared.evaluate(
+            session: session,
+            kind: kind,
+            runID: runID,
+            screen: screen,
+            detection: detection,
+            preferences: preferences,
+            nodeExecutable: {
+                let path = UserDefaults.standard.string(forKey: TerminalPluginSettings.nodePathKey) ?? ""
+                let url = URL(fileURLWithPath: path)
+                return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
+            }()
+        )
+        guard case let .send(choice, prompt, fingerprint, tabKey) = action else { return }
+        let liveScreen = liveAgentScreenText()
+        guard TerminalAgentAutoRespondCoordinator.shared.confirmStillSendable(
+            kind: kind,
+            liveScreen: liveScreen,
+            prompt: prompt
+        ) else {
+            TerminalAgentAutoRespondCoordinator.shared.abortPendingSend(tabKey: tabKey)
+            return
+        }
+        // Sync path only needs a stable authorize owner; it does not take a lease.
+        let syncOwner = "\(TerminalAgentAutoRespondCoordinator.ownerPrefix):\(kind.rawValue)"
+        let bytes = Array("\(choice)\r".utf8)
+        do {
+            if runtimeHandle != nil {
+                // Local Mobile Control rejects the sync PTY write path. Use the same
+                // short-lease contract as the assistant fill (`requested: nil`): it
+                // sets assistantLeaseOwner, keeps aiRequiresTakeover false, and asks
+                // the caller to release after ACK. A named owner would arm retake and
+                // permanently break the next auto-respond on this tab.
+                let lease = try session.runtimeToolInputOwner(requested: nil)
+                do {
+                    try enqueueRuntimeToolInput(
+                        bytes,
+                        owner: lease.owner,
+                        completion: { result in
+                            switch result {
+                            case .success:
+                                TerminalAgentAutoRespondCoordinator.shared.markSent(
+                                    tabKey: tabKey,
+                                    fingerprint: fingerprint,
+                                    prompt: prompt
+                                )
+                            case .failure(let error):
+                                TerminalAgentAutoRespondCoordinator.shared.clearPendingSend(tabKey: tabKey)
+                                TerminalAgentAutoRespondCoordinator.shared.markSendFailed(
+                                    reason: error.localizedDescription
+                                )
+                            }
+                        },
+                        afterSettled: lease.releaseAfterWrite ? { [weak session] in
+                            guard let session, session.aiLease?.owner == lease.owner else { return }
+                            session.releaseAIControl(reason: "plugin-auto-respond")
+                        } : nil
+                    )
+                } catch {
+                    if lease.releaseAfterWrite {
+                        session.releaseAIControl(reason: "plugin-auto-respond")
+                    }
+                    throw error
+                }
+            } else {
+                try sendToolInput(bytes: bytes, owner: syncOwner)
+                TerminalAgentAutoRespondCoordinator.shared.markSent(
+                    tabKey: tabKey,
+                    fingerprint: fingerprint,
+                    prompt: prompt
+                )
+            }
+        } catch {
+            TerminalAgentAutoRespondCoordinator.shared.clearPendingSend(tabKey: tabKey)
+            TerminalAgentAutoRespondCoordinator.shared.markSendFailed(reason: error.localizedDescription)
+        }
     }
 
     init(session: TerminalSession) {
@@ -520,10 +652,12 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             runtime: session?.runtimeInfo.map { .init(pid: $0.pid, generation: $0.generation,
                 connected: runtimeHandle?.connected == true, errorCode: runtimeHandle?.lastError?.diagnosticCode,
                 errorStage: runtimeHandle?.lastErrorStage, attachOnly: session?.runtimeAttachOnly == true ? true : nil,
-                eventCursor: runtimeHandle?.eventCursor, outputRevision: $0.outputRevision, commands: $0.commands) },
+                eventCursor: runtimeHandle?.eventCursor, outputRevision: $0.outputRevision, commands: $0.commands,
+                pendingInputBytes: $0.pendingInputBytes) },
             aiControlled: session?.aiLease != nil,
             aiLeaseExpiresAt: session?.aiLease?.expiresAt,
             aiRequiresTakeover: session?.aiRequiresTakeover,
+            aiLastLeaseReleaseReason: session?.lastAILeaseReleaseReason,
             id: session?.id.uuidString ?? UUID().uuidString,
             index: index,
             title: session?.tabTitle ?? "",
@@ -535,8 +669,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             state: session?.toolStateText ?? "unknown",
             columns: terminalView.terminalDimensions.cols,
             rows: terminalView.terminalDimensions.rows,
-            screen: TerminalSecretBoundary.redact(visibleScreenText()),
-            history: String(TerminalSecretBoundary.redact(latestHistoryText()).suffix(maxHistoryCharacters)),
+            screen: redactedVisibleScreenText(),
+            history: redactedHistoryTail(maxCharacters: maxHistoryCharacters),
             commandDiagnostics: TerminalToolCommandDiagnosticsSnapshot(
                 diagnostics: CommandBlockDiagnostics(blocks: recentCommandBlocks)
             ),
@@ -569,6 +703,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     private var isSendingToolInput = false
     private var isSendingBuiltInSSHTrackingHook = false
     private var toolInputOwner: String?
+    private var lastToolInputRejectionError: Error?
     private var pendingRuntimeToolInputObserver: ((Result<Void, Error>) -> Void)?
 
     func mouseClickInputBytes(button: TerminalToolMouseButton, column: Int, row: Int) throws -> [UInt8] {
@@ -605,21 +740,26 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         if runtimeHandle == nil { try session?.archiveAIInput(bytes, echoEnabled: terminalView.terminalEchoEnabled) }
         isSendingToolInput = true
         toolInputOwner = owner
+        lastToolInputRejectionError = nil
         defer {
             isSendingToolInput = false
             toolInputOwner = nil
+            lastToolInputRejectionError = nil
         }
         sendProcessInput(bytes: bytes)
-        guard terminalView.didSendLastInput else { throw TerminalAIControlError.inputRejected }
+        guard terminalView.didSendLastInput else {
+            throw lastToolInputRejectionError ?? TerminalAIControlError.inputRejected
+        }
     }
 
-    func sendToolInput(bytes: [UInt8], owner: String?, completion: @escaping (Result<Void, Error>) -> Void) {
+    func sendToolInput(bytes: [UInt8], owner: String?, inputTimeout: TimeInterval? = nil,
+                       completion: @escaping (Result<Void, Error>) -> Void) {
         do {
             guard runtimeHandle != nil else {
                 try sendToolInput(bytes: bytes, owner: owner)
                 completion(.success(())); return
             }
-            try enqueueRuntimeToolInput(bytes, owner: owner, completion: completion)
+            try enqueueRuntimeToolInput(bytes, owner: owner, inputTimeout: inputTimeout, completion: completion)
         } catch { completion(.failure(error)) }
     }
 
@@ -630,21 +770,25 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     /// `afterSettled` always runs once the write is acknowledged, so a lease taken
     /// only for this write can be released without swallowing the observer.
     func enqueueRuntimeToolInput(_ bytes: [UInt8], owner: String?,
+                                 inputTimeout: TimeInterval? = nil,
                                  completion: ((Result<Void, Error>) -> Void)? = nil,
                                  afterSettled: (() -> Void)? = nil) throws {
-        guard runtimeHandle != nil else { throw TerminalAIControlError.inputRejected }
+        guard let handle = runtimeHandle else { throw TerminalAIControlError.inputRejected }
         try session?.authorizeAIInput(owner: owner)
         guard !TerminalSecretBoundary.rejectsInput(bytes) else { throw TerminalToolError.plaintextSecret }
         guard didStart, terminalView.backendIsRunning else { throw TerminalToolError.processUnavailable }
+        guard handle.connected else { throw TerminalAIControlError.runtimeDisconnected }
         guard activeSessionTunnel == nil else { throw TerminalToolError.sessionTunnelActive }
-        guard runtimeInputQueue?.enqueue(bytes, source: .ai, owner: owner, completion: { [weak self] result in
+        guard activeZModemTransfer == nil, !zModemRecovering else { throw TerminalAIControlError.zmodemActive }
+        guard let queue = runtimeInputQueue else { throw TerminalAIControlError.runtimeDisconnected }
+        if let enqueueError = queue.enqueueWithError(bytes, source: .ai, owner: owner, inputTimeout: inputTimeout, completion: { [weak self] result in
             let observer = self?.pendingRuntimeToolInputObserver
             self?.pendingRuntimeToolInputObserver = nil
             if let completion { completion(result) } else { observer?(result) }
             if case .failure(let error) = result { self?.runtimeInputFailed(error) }
             afterSettled?()
-        }) == true else {
-            throw TerminalAIControlError.inputRejected
+        }) {
+            throw enqueueError
         }
     }
 
@@ -686,20 +830,22 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         owner: String?,
         completion: @escaping (Result<Void, Error>) -> Void
     ) throws {
-        guard runtimeHandle != nil else { throw TerminalAIControlError.inputRejected }
+        guard let handle = runtimeHandle else { throw TerminalAIControlError.inputRejected }
         try session?.authorizeAIInput(owner: owner)
         guard didStart, terminalView.backendIsRunning else { throw TerminalToolError.processUnavailable }
+        guard handle.connected else { throw TerminalAIControlError.runtimeDisconnected }
         guard activeSessionTunnel == nil else { throw TerminalToolError.sessionTunnelActive }
         guard activeZModemTransfer == nil, pendingZModemProbe == nil,
               !isAwaitingAutomaticUploadSelection else {
-            throw TerminalAIControlError.inputRejected
+            throw TerminalAIControlError.zmodemActive
         }
-        guard runtimeInputQueue?.enqueue(bytes, source: .ai, owner: owner, isMouseEvent: true,
+        guard let queue = runtimeInputQueue else { throw TerminalAIControlError.runtimeDisconnected }
+        if let enqueueError = queue.enqueueWithError(bytes, source: .ai, owner: owner, isMouseEvent: true,
             completion: { [weak self] result in
                 if case .failure(let error) = result { self?.runtimeInputFailed(error) }
                 completion(result)
-            }) == true else {
-            throw TerminalAIControlError.inputRejected
+            }) {
+            throw enqueueError
         }
     }
 
@@ -847,16 +993,20 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             return
         }
 
+        guard !zModemRecovering, activeZModemTransfer == nil, pendingZModemProbe == nil else { return }
         cancelActiveZModemTransfer()
+        let command = ZModemRemoteCommand(kind: .upload)
+        zModemRemoteBoundary = ZModemRemoteBoundary(marker: command.doneMarker)
         let probe = PendingZModemProbe(
             kind: .upload,
-            readyMarker: Self.uploadReadyMarker,
-            missingMarker: Self.uploadMissingMarker,
+            readyMarker: command.readyMarker,
+            missingMarker: command.missingMarker,
+            unsupportedMarker: command.unsupportedMarker,
             startLocalTransfer: { [weak self] initialRemoteBytes in
                 self?.startLocalZModemTransfer(
                     kind: .upload,
                     executableURL: toolURL,
-                    arguments: ["-b"] + fileURLs.map(\.path),
+                    arguments: ZModemRemoteCommand.uploadArguments + fileURLs.map(\.path),
                     currentDirectory: nil,
                     initialRemoteBytes: initialRemoteBytes
                 )
@@ -864,7 +1014,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         )
         pendingZModemProbe = probe
         session?.updateFileTransferStatus(.checkingRemote(kind: .upload))
-        sendProcessInput(bytes: Array(remoteUploadProbeCommand.utf8))
+        sendProcessInput(bytes: Array(command.command.utf8))
         scheduleZModemProbeTimeout(probeID: probe.id)
     }
 
@@ -899,16 +1049,23 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             return
         }
 
+        guard !zModemRecovering, activeZModemTransfer == nil, pendingZModemProbe == nil else {
+            downloadPlan.cleanup()
+            return
+        }
         cancelActiveZModemTransfer()
+        let command = ZModemRemoteCommand(kind: .download, remotePath: cleanedRemotePath)
+        zModemRemoteBoundary = ZModemRemoteBoundary(marker: command.doneMarker)
         let probe = PendingZModemProbe(
             kind: .download,
-            readyMarker: Self.downloadReadyMarker,
-            missingMarker: Self.downloadMissingMarker,
+            readyMarker: command.readyMarker,
+            missingMarker: command.missingMarker,
+            unsupportedMarker: command.unsupportedMarker,
             startLocalTransfer: { [weak self] initialRemoteBytes in
                 self?.startLocalZModemTransfer(
                     kind: .download,
                     executableURL: toolURL,
-                    arguments: ["-E"],
+                    arguments: ["-vv", "-E"],
                     currentDirectory: downloadPlan.temporaryDirectory,
                     initialRemoteBytes: initialRemoteBytes,
                     downloadPlan: downloadPlan
@@ -917,11 +1074,11 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         )
         pendingZModemProbe = probe
         session?.updateFileTransferStatus(.checkingRemote(kind: .download))
-        sendProcessInput(bytes: Array(remoteDownloadProbeCommand(remotePath: cleanedRemotePath).utf8))
+        sendProcessInput(bytes: Array(command.command.utf8))
         scheduleZModemProbeTimeout(probeID: probe.id)
     }
 
-    func startSessionTunnel(configuration: SessionTunnelConfiguration) throws {
+    func startSessionTunnel(configuration: SessionTunnelConfiguration, owner: String? = nil) throws {
         guard didStart, terminalView.backendIsRunning else {
             throw SessionTunnelStartError.processUnavailable
         }
@@ -943,15 +1100,16 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             configuration: configuration,
             token: bridgeToken,
             shouldSendBootstrapCommand: !usesUITestFixture,
-            sendToRemote: { [weak self] bytes in
-                guard !usesUITestFixture else { return }
+            sendToRemote: { [weak self] bytes, completion in
+                guard !usesUITestFixture else { completion?(.accepted); return }
                 DispatchQueue.main.async {
                     guard let self,
                           self.activeSessionTunnelID == bridgeID,
                           self.terminalView.backendIsRunning else {
+                        completion?(.rejected)
                         return
                     }
-                    self.terminalView.sendBackend(bytes[...])
+                    self.sendSessionTunnelBytes(bytes, owner: owner, completion: completion)
                 }
             },
             onStatus: { [weak self] status in
@@ -971,7 +1129,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                 } else {
                     self.session?.updateSessionTunnelStatus(nil)
                     if !usesUITestFixture, self.terminalView.backendIsRunning {
-                        self.terminalView.sendBackend([0x0D][...])
+                        self.sendSessionTunnelBytes([0x0D], owner: owner, completion: nil)
                     }
                 }
             }
@@ -986,6 +1144,53 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
            ) {
             bridge.acceptRemoteData(ready)
         }
+    }
+
+    private func sendSessionTunnelBytes(
+        _ bytes: [UInt8],
+        owner: String?,
+        completion: ((SessionTunnelInputResult) -> Void)?
+    ) {
+        guard let handle = runtimeHandle else {
+            terminalView.sendBackend(bytes[...], completion: completion)
+            return
+        }
+        guard handle.connected, let info = handle.info, info.running else {
+            completion?(.rejected)
+            return
+        }
+        let source: TerminalRuntimeInputSource
+        let effectiveOwner: String?
+        let inputTimeout: TimeInterval?
+        if let controlOwner = info.controlOwner {
+            guard let owner, controlOwner == owner else {
+                completion?(.rejected)
+                return
+            }
+            source = .ai
+            effectiveOwner = owner
+            inputTimeout = SessionTunnelUpload.responseTimeout
+        } else {
+            source = .human
+            effectiveOwner = nil
+            inputTimeout = nil
+        }
+        let accepted = handle.send(
+            Data(bytes),
+            source: source,
+            owner: effectiveOwner,
+            inputTimeout: inputTimeout
+        ) { [weak self, weak handle] result in
+            switch result {
+            case .success:
+                completion?(.accepted)
+            case .failure(let error):
+                completion?(.rejected)
+                guard let self, let handle, self.runtimeHandle === handle else { return }
+                self.runtimeInputFailed(error)
+            }
+        }
+        if !accepted { completion?(.rejected) }
     }
 
     func stopSessionTunnel() {
@@ -1169,53 +1374,25 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             self.isSendingToolInput = false
             self.isSendingBuiltInSSHTrackingHook = false
             self.toolInputOwner = nil
-            self.session?.expireAIControlIfNeeded()
-            guard fromTool || self.session?.aiLease == nil else { return false }
-            guard self.activeSessionTunnel == nil else { return false }
-            guard fromBuiltInSSHTrackingHook || self.approveProcessInputIfNeeded(data: data, echoEnabled: echoEnabled) else {
-                return false
-            }
-            if fromTool {
-                do { try self.session?.authorizeAIInput(owner: owner) }
-                catch { return false }
-            }
-            if self.activeZModemTransfer != nil {
-                // ZMODEM 传输期间键盘输入不得混入协议流；Ctrl+C 双端中止，
-                // 其余按键一律吞掉。
-                if data.contains(0x03) {
-                    self.requestUserCancelZModemTransfer()
-                }
-                return false
-            }
-            if self.pendingZModemProbe != nil {
-                // 探测阶段远端仍是 shell：按键放行（不记录）；Ctrl+C 在
-                // 打断远端命令的同时结束本地的探测等待。
-                if data.contains(0x03), let probe = self.pendingZModemProbe {
-                    self.pendingZModemProbe = nil
-                    self.session?.updateFileTransferStatus(
-                        .failed(kind: probe.kind, reason: L10n.string("file_transfer.error.cancelled"))
-                    )
-                }
-                return true
-            }
-            if self.runtimeHandle != nil {
-                return true // Recording and command inference wait for the real PTY ACK.
-            }
-            self.session?.recordInputIfNeeded(data: data, echoEnabled: echoEnabled)
-            // historySnapshot 是 @autoclosure：仅在回车/Ctrl-C 需要切分命令时才全量扫历史。
-            self.session?.observeProcessInput(
+            switch self.evaluateProcessInputApproval(
                 data: data,
                 echoEnabled: echoEnabled,
-                historySnapshot: self.fullHistoryText()
-            )
-            self.updatePendingSafetyInput(data: data, echoEnabled: echoEnabled)
-            return true
+                fromTool: fromTool,
+                fromBuiltInSSHTrackingHook: fromBuiltInSSHTrackingHook,
+                owner: owner
+            ) {
+            case .failure(let error):
+                if fromTool { self.lastToolInputRejectionError = error }
+                return false
+            case .success:
+                return true
+            }
         }
         terminalView.onReceivedProcessData = { [weak self] data in
             guard let self else { return nil }
             if self.handleProcessOutputForSessionTunnel(data) { return [] }
             self.observeSSHProcessOutput(data)
-            if self.handleProcessOutputForZModem(data) { return [] }
+            if let replacement = self.filterProcessOutputForZModem(data) { return replacement }
             // The frames stay in the bytes the screen parses. The parser swallows this OSC number
             // and reports it through the observation, which is what fills the column. The shell
             // integration parser keeps at most its own retained limit, so a frame whose marker
@@ -1305,6 +1482,28 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         terminalView.feed(text: "\n\(text)\n")
     }
 
+    private func filterProcessOutputForZModem(_ data: ArraySlice<UInt8>) -> [UInt8]? {
+        if let boundary = zModemRemoteBoundary {
+            // After the remote command completed, all later bytes belong to the
+            // shell even if the local process has not delivered onExit yet.
+            if boundary.finished {
+                guard activeZModemTransfer == nil else { return nil }
+                zModemRemoteBoundary = nil
+                return handleProcessOutputForZModem(data) ? [] : nil
+            }
+            let output = boundary.accept(Array(data))
+            if !zModemRecovering, !output.protocolBytes.isEmpty {
+                _ = handleProcessOutputForZModem(output.protocolBytes[...])
+            }
+            if boundary.finished {
+                zModemRecovering = false
+                return output.shellBytes
+            }
+            return []
+        }
+        return handleProcessOutputForZModem(data) ? [] : nil
+    }
+
     private func handleProcessOutputForZModem(_ data: ArraySlice<UInt8>) -> Bool {
         noteStartupOutputActivity()
         if let activeZModemTransfer {
@@ -1333,6 +1532,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                 pendingZModemProbe.startLocalTransfer(initialRemoteBytes)
             case .missing:
                 reportRemoteToolMissing(kind: pendingZModemProbe.kind)
+            case .unsupported:
+                reportMoshUnsupported(kind: pendingZModemProbe.kind)
             }
         }
         return true
@@ -1373,7 +1574,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             self.startLocalZModemTransfer(
                 kind: .upload,
                 executableURL: toolURL,
-                arguments: ["-b"] + panel.urls.map(\.path),
+                arguments: ZModemRemoteCommand.uploadArguments + panel.urls.map(\.path),
                 currentDirectory: nil,
                 initialRemoteBytes: remoteBytes
             )
@@ -1429,6 +1630,40 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         return refreshHistoryTextCache()
     }
 
+    func redactedVisibleScreenText() -> String {
+        let raw = toolVisibleScreenText()
+        if let cached = cachedRedactedScreen, cached.raw == raw {
+            return cached.redacted
+        }
+        let redacted = TerminalSecretBoundary.redact(raw)
+        cachedRedactedScreen = (raw: raw, redacted: redacted)
+        return redacted
+    }
+
+    func redactedHistoryTail(maxCharacters: Int) -> String {
+        guard maxCharacters > 0 else { return "" }
+        let raw = latestHistoryText()
+        if let cached = cachedRedactedHistory,
+           cached.revision == contentRevision,
+           cached.maxCharacters == maxCharacters {
+            return cached.text
+        }
+        // Slice a bounded tail with generous overlap before redaction so secrets
+        // straddling the suffix boundary (e.g. folded tokens or PEM blocks) are
+        // still caught without scanning multi-megabyte scrollback on every write.
+        let overlap = 4_096
+        let candidate: String
+        if raw.utf8.count > maxCharacters + overlap {
+            candidate = String(raw.suffix(maxCharacters + overlap))
+        } else {
+            candidate = raw
+        }
+        let redacted = TerminalSecretBoundary.redact(candidate)
+        let result = redacted.utf8.count > maxCharacters ? String(redacted.suffix(maxCharacters)) : redacted
+        cachedRedactedHistory = (revision: contentRevision, maxCharacters: maxCharacters, text: result)
+        return result
+    }
+
     @discardableResult
     private func refreshHistoryTextCache() -> String {
         let text = fullHistoryText()
@@ -1475,6 +1710,93 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                 session?.updateExecutionContext(context)
             }
         }
+    }
+
+    private func evaluateProcessInputApproval(
+        data: [UInt8],
+        echoEnabled: Bool,
+        fromTool: Bool,
+        fromBuiltInSSHTrackingHook: Bool,
+        owner: String?
+    ) -> Result<Void, Error> {
+        session?.expireAIControlIfNeeded()
+        guard fromTool || session?.aiLease == nil else {
+            return .failure(TerminalAIControlError.owned)
+        }
+        guard activeSessionTunnel == nil else {
+            return .failure(TerminalToolError.sessionTunnelActive)
+        }
+        if !fromBuiltInSSHTrackingHook {
+            if fromTool {
+                // AI/MCP input must never enter NSAlert.runModal(), which freezes
+                // the main RunLoop and starves TerminalToolBridge timers.
+                if let safetyError = nonModalToolSafetyRejection(data: data, echoEnabled: echoEnabled) {
+                    return .failure(safetyError)
+                }
+            } else if !approveProcessInputIfNeeded(data: data, echoEnabled: echoEnabled) {
+                return .failure(TerminalAIControlError.inputRejected)
+            }
+        }
+        if fromTool {
+            do { try session?.authorizeAIInput(owner: owner) }
+            catch { return .failure(error) }
+        }
+        if activeZModemTransfer != nil {
+            // ZMODEM 传输期间键盘输入不得混入协议流；Ctrl+C 双端中止，
+            // 其余按键一律吞掉。
+            if data.contains(0x03) {
+                requestUserCancelZModemTransfer()
+            }
+            return .failure(TerminalAIControlError.zmodemActive)
+        }
+        if zModemRecovering { return .failure(TerminalAIControlError.zmodemActive) }
+        if pendingZModemProbe != nil {
+            // Ctrl+C aborts the probe and waits for its completion boundary.
+            if data.contains(0x03), let probe = pendingZModemProbe {
+                pendingZModemProbe = nil
+                recoverRemoteZModem(kind: probe.kind)
+                session?.updateFileTransferStatus(
+                    .failed(kind: probe.kind, reason: L10n.string("file_transfer.error.cancelled"))
+                )
+                return .failure(TerminalAIControlError.zmodemActive)
+            }
+            return .success(())
+        }
+        if runtimeHandle != nil {
+            return .success(()) // Recording and command inference wait for the real PTY ACK.
+        }
+        session?.recordInputIfNeeded(data: data, echoEnabled: echoEnabled)
+        // historySnapshot 是 @autoclosure：仅在回车/Ctrl-C 需要切分命令时才全量扫历史。
+        session?.observeProcessInput(
+            data: data,
+            echoEnabled: echoEnabled,
+            historySnapshot: fullHistoryText()
+        )
+        updatePendingSafetyInput(data: data, echoEnabled: echoEnabled)
+        return .success(())
+    }
+
+    private func nonModalToolSafetyRejection(data: [UInt8], echoEnabled: Bool) -> TerminalAIControlError? {
+        guard echoEnabled, activeZModemTransfer == nil, pendingZModemProbe == nil else { return nil }
+        guard let preferences else { return nil }
+
+        let safetyPolicy = session?.safetyPolicy ?? .inherit
+        let shouldConfirmMultilinePaste = safetyPolicy.resolves(globalValue: preferences.confirmMultilinePaste)
+        let shouldConfirmDangerousCommands = safetyPolicy.resolves(globalValue: preferences.confirmDangerousCommands)
+
+        if shouldConfirmMultilinePaste,
+           let text = String(bytes: data, encoding: .utf8),
+           SafetyInputAnalyzer.isMultilinePaste(text) {
+            return .safetyMultilineRejected(SafetyInputAnalyzer.nonEmptyLineCount(in: text))
+        }
+
+        guard shouldConfirmDangerousCommands else { return nil }
+        guard let command = pendingCommandCandidate(afterAppending: data) else { return nil }
+        guard let rule = SafetyInputAnalyzer.dangerousRule(
+            for: command,
+            customRulesText: preferences.customDangerousCommandRules
+        ) else { return nil }
+        return .safetyDangerousCommandRejected(rule.localizedName)
     }
 
     private func approveProcessInputIfNeeded(data: [UInt8], echoEnabled: Bool) -> Bool {
@@ -1550,6 +1872,11 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         initialRemoteBytes: [UInt8],
         downloadPlan: ZModemDownloadPlan? = nil
     ) {
+        guard zModemRemoteBoundary?.finished != true else {
+            downloadPlan?.cleanup()
+            reportFileTransferFailure(kind: kind, reason: L10n.string("file_transfer.error.remote_ended"))
+            return
+        }
         do {
             let token = UUID()
             let transfer = try ZModemBridgeProcess(
@@ -1558,8 +1885,20 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                 currentDirectory: currentDirectory,
                 onOutput: { [weak self] output in
                     DispatchQueue.main.async {
-                        guard let self, self.terminalView.backendIsRunning else { return }
-                    self.terminalView.sendBackend(output[...])
+                        guard let self, self.terminalView.backendIsRunning,
+                              self.activeZModemTransferToken == token,
+                              !self.zModemRecovering,
+                              self.zModemRemoteBoundary?.finished != true else { return }
+                        self.terminalView.sendBackend(output[...])
+                    }
+                },
+                onAcknowledgedOutput: { [weak self] output, acknowledge in
+                    DispatchQueue.main.async {
+                        guard let self, self.terminalView.backendIsRunning,
+                              self.activeZModemTransferToken == token,
+                              !self.zModemRecovering else { acknowledge(.rejected); return }
+                        if self.zModemRemoteBoundary?.finished == true { acknowledge(.accepted); return }
+                        self.terminalView.sendBackend(output[...], completion: acknowledge)
                     }
                 },
                 onProgress: { [weak self] progress in
@@ -1587,6 +1926,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                 transfer.acceptRemoteData(initialRemoteBytes)
             }
         } catch {
+            recoverRemoteZModem(kind: kind)
             reportFileTransferFailure(kind: kind, reason: error.localizedDescription)
         }
     }
@@ -1600,12 +1940,15 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         activeZModemTransfer = nil
         activeZModemTransferToken = nil
         defer { downloadPlan?.cleanup() }
+        if exitCode != 0 || endReason != .none { recoverRemoteZModem(kind: kind) }
 
         switch endReason {
         case .userCancelled:
             let reason = L10n.string("file_transfer.error.cancelled")
             reportFileTransferFailure(kind: kind, reason: reason)
             terminalView.feed(text: "\n\(reason)\n")
+        case .inputRejected:
+            reportFileTransferFailure(kind: kind, reason: L10n.string("file_transfer.error.input_rejected"))
         case .timedOut:
             let reason = L10n.format("file_transfer.error.stalled", Int(activeTransferIdleTimeout))
             reportFileTransferFailure(kind: kind, reason: reason)
@@ -1613,8 +1956,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         case .none:
             if exitCode == 0 {
                 do {
-                    try downloadPlan?.moveDownloadedFileToDestination()
-                    session?.updateFileTransferStatus(.completed(kind: kind))
+                    let saved = try downloadPlan?.moveDownloadedFileToDestination()
+                    session?.updateFileTransferStatus(.completed(kind: kind, progress: session?.fileTransferStatus?.progress, fileName: saved?.lastPathComponent))
                     terminalView.feed(text: "\n\(L10n.string(kind == .upload ? "file_transfer.upload.completed" : "file_transfer.download.completed"))\n")
                 } catch {
                     reportFileTransferFailure(kind: kind, reason: error.localizedDescription)
@@ -1632,9 +1975,43 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     /// Silently tear down any probe/transfer so a new one can take the PTY
     /// (or the PTY itself died). The stale bridge's late `onExit` is dropped
     /// by the token guard.
+    private func recoverRemoteZModem(kind: TerminalFileTransferKind) {
+        guard zModemRemoteBoundary?.finished != true else { return }
+        pendingZModemProbe = nil
+        automaticZModemUploadDetector.reset()
+        let cancel = ZModemBridgeProcess.remoteCancelSequence + [UInt8(0x03)]
+        let boundary = zModemRemoteBoundary
+        zModemRecovering = boundary != nil
+        terminalView.sendBackend(cancel[...]) { [weak self, weak boundary] result in
+            DispatchQueue.main.async {
+                guard let self, let boundary, self.zModemRemoteBoundary === boundary,
+                      !boundary.finished else { return }
+                guard case .accepted = result else {
+                    self.failZModemRecovery(kind: kind)
+                    return
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.zModemRecoveryTimeout) { [weak self, weak boundary] in
+                    guard let self, let boundary, self.zModemRemoteBoundary === boundary,
+                          self.zModemRecovering, !boundary.finished else { return }
+                    self.failZModemRecovery(kind: kind)
+                }
+            }
+        }
+    }
+
+    private func failZModemRecovery(kind: TerminalFileTransferKind) {
+        zModemRemoteBoundary = nil
+        zModemRecovering = false
+        let hint = L10n.string("file_transfer.error.recovery_timeout")
+        let original = session?.fileTransferStatus?.reason
+        reportFileTransferFailure(kind: kind, reason: original.map { $0 + "\n" + hint } ?? hint)
+    }
+
     private func cancelActiveZModemTransfer() {
         pendingZModemProbe = nil
         isAwaitingAutomaticUploadSelection = false
+        zModemRemoteBoundary = nil
+        zModemRecovering = false
         automaticUploadRemoteBytes.removeAll(keepingCapacity: true)
         automaticZModemUploadDetector.reset()
         activeZModemTransferToken = nil
@@ -1651,6 +2028,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         }
         if let probe = pendingZModemProbe {
             pendingZModemProbe = nil
+            recoverRemoteZModem(kind: probe.kind)
             session?.updateFileTransferStatus(
                 .failed(kind: probe.kind, reason: L10n.string("file_transfer.error.cancelled"))
             )
@@ -1671,6 +2049,12 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         terminalView.feed(text: "\n\(reason)\n\(L10n.string("file_transfer.remote_install"))\n")
     }
 
+    private func reportMoshUnsupported(kind: TerminalFileTransferKind) {
+        let reason = L10n.string("file_transfer.error.mosh_unsupported")
+        reportFileTransferFailure(kind: kind, reason: reason)
+        terminalView.feed(text: "\n\(reason)\n")
+    }
+
     private func reportFileTransferFailure(kind: TerminalFileTransferKind, reason: String) {
         session?.updateFileTransferStatus(.failed(kind: kind, reason: reason))
     }
@@ -1680,22 +2064,9 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             guard let self, self.pendingZModemProbe?.id == probeID else { return }
             let kind = self.pendingZModemProbe?.kind ?? .upload
             self.pendingZModemProbe = nil
+            self.recoverRemoteZModem(kind: kind)
             self.reportFileTransferFailure(kind: kind, reason: L10n.string("file_transfer.error.remote_probe_timeout"))
         }
-    }
-
-    private var remoteUploadProbeCommand: String {
-        """
-        if command -v rz >/dev/null 2>&1; then printf '\\n\(Self.uploadReadyMarker)\\n'; rz -E; else printf '\\n\(Self.uploadMissingMarker)\\n'; fi
-        """
-        + "\n"
-    }
-
-    private func remoteDownloadProbeCommand(remotePath: String) -> String {
-        """
-        if command -v sz >/dev/null 2>&1; then printf '\\n\(Self.downloadReadyMarker)\\n'; sz -e -- \(Self.shellQuoted(remotePath)); else printf '\\n\(Self.downloadMissingMarker)\\n'; fi
-        """
-        + "\n"
     }
 
     private static func shellQuoted(_ value: String) -> String {
@@ -1770,7 +2141,19 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                         rows: canStartProcess ? max(1, terminalRows) : TerminalRuntimeLimits.defaultRows),
                         root: runtimeLaunchContext?.1 ?? TerminalRuntimeService.rootDirectory,
                         executable: runtimeLaunchContext?.2 ?? TerminalRuntimeService.executableURL) { [weak self] in
-                            self?.drainSSHStartupCommands(for: profile, commands: descriptor.startupCommands)
+                            // Publish verified profile evidence before startup bytes;
+                            // opaque config options/ProxyJump never certify a safe chain.
+                            guard let self, let handle = self.runtimeHandle else { return }
+                            handle.observeSSHConnection(.init(host: profile.host, port: profile.port,
+                                user: profile.user.isEmpty ? nil : profile.user,
+                                hasUnknownInnerTarget: !profile.jumpHosts.isEmpty || !profile.extraOptions.isEmpty)) { [weak self] result in
+                                    guard let self else { return }
+                                    guard case .success = result else {
+                                        self.session?.runtimeConnectionIssue = .inputRejected
+                                        return
+                                    }
+                                    self.drainSSHStartupCommands(for: profile, commands: descriptor.startupCommands)
+                                }
                         }
                     return
                 }
@@ -2007,28 +2390,35 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         // Trusted transport bytes (tunnel/ZMODEM/redraw) retain the old direct
         // backend path. They are never command text or recording input. The
         // service still enforces generation, human ownership and bounded input.
-        terminalView.externalBackendSend = { [weak self, weak handle] bytes in
-            guard let self, let handle, self.runtimeHandle === handle else { return false }
-            return handle.send(Data(bytes), source: .human) { [weak self, weak handle] result in
-                guard let self, let handle, self.runtimeHandle === handle else { return }
-                if case .failure(let error) = result { self.runtimeInputFailed(error) }
+        terminalView.externalBackendSend = { [weak self, weak handle] bytes, completion in
+            guard let self, let handle, self.runtimeHandle === handle else { completion?(.rejected); return }
+            let accepted = handle.send(Data(bytes), source: .human) { [weak self, weak handle] result in
+                switch result {
+                case .success:
+                    completion?(.accepted)
+                case .failure(let error):
+                    completion?(.rejected)
+                    guard let self, let handle, self.runtimeHandle === handle else { return }
+                    self.runtimeInputFailed(error)
+                }
             }
+            if !accepted { completion?(.rejected) }
         }
-        runtimeInputQueue = TerminalRuntimeInputQueue(handle: handle, approve: { [weak self, weak handle] bytes, echo, source, owner, builtInTrackingHook in
-            guard let self, let handle, self.runtimeHandle === handle else { return false }
-            self.isSendingToolInput = source == .ai
-            self.isSendingBuiltInSSHTrackingHook = builtInTrackingHook
-            self.toolInputOwner = owner
-            defer {
-                self.isSendingToolInput = false
-                self.isSendingBuiltInSSHTrackingHook = false
-                self.toolInputOwner = nil
+        runtimeInputQueue = TerminalRuntimeInputQueue(handle: handle, approveWithError: { [weak self, weak handle] bytes, echo, source, owner, builtInTrackingHook in
+            guard let self, let handle, self.runtimeHandle === handle else {
+                return .failure(TerminalAIControlError.runtimeDisconnected)
             }
-            return self.terminalView.onSendToProcess?(bytes, echo) ?? false
+            return self.evaluateProcessInputApproval(
+                data: bytes,
+                echoEnabled: echo,
+                fromTool: source == .ai,
+                fromBuiltInSSHTrackingHook: builtInTrackingHook,
+                owner: owner
+            )
         }, committed: { [weak self, weak handle] bytes, source, response in
             guard let self, let handle, self.runtimeHandle === handle else { return }
             self.runtimeInputErrorCode = nil
-            if self.session?.runtimeConnectionIssue == .inputRejected || self.session?.runtimeConnectionIssue == .inputTooLarge {
+            if self.session?.runtimeConnectionIssue?.isInputIssue == true {
                 self.session?.runtimeConnectionIssue = nil
             }
             let echo = response.echoEnabled == true
@@ -2044,24 +2434,31 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         }, failed: { [weak self, weak handle] error in
             guard let self, let handle, self.runtimeHandle === handle else { return }
             self.runtimeInputFailed(error)
-        }, approveMouseEvent: { [weak self, weak handle] owner in
-            guard let self, let handle, self.runtimeHandle === handle,
-                  self.didStart, self.terminalView.backendIsRunning,
-                  self.activeSessionTunnel == nil,
-                  self.activeZModemTransfer == nil,
+        }, approveMouseEventWithError: { [weak self, weak handle] owner in
+            guard let self, let handle, self.runtimeHandle === handle else {
+                return .failure(TerminalAIControlError.runtimeDisconnected)
+            }
+            guard self.didStart, self.terminalView.backendIsRunning else {
+                return .failure(TerminalToolError.processUnavailable)
+            }
+            guard self.activeSessionTunnel == nil else {
+                return .failure(TerminalToolError.sessionTunnelActive)
+            }
+            guard self.activeZModemTransfer == nil,
                   self.pendingZModemProbe == nil,
-                  !self.isAwaitingAutomaticUploadSelection else { return false }
+                  !self.isAwaitingAutomaticUploadSelection else {
+                return .failure(TerminalAIControlError.zmodemActive)
+            }
             do {
                 try self.session?.authorizeAIInput(owner: owner)
-                return true
+                return .success(())
             } catch {
-                return false
+                return .failure(error)
             }
         }, committedMouseEvent: { [weak self, weak handle] _ in
             guard let self, let handle, self.runtimeHandle === handle else { return }
             self.runtimeInputErrorCode = nil
-            if self.session?.runtimeConnectionIssue == .inputRejected
-                || self.session?.runtimeConnectionIssue == .inputTooLarge {
+            if self.session?.runtimeConnectionIssue?.isInputIssue == true {
                 self.session?.runtimeConnectionIssue = nil
             }
         })
@@ -2083,12 +2480,13 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             }
             return accepted
         }
-        terminalView.externalPaste = { [weak self, weak handle] bytes, text in
+        terminalView.externalPaste = { [weak self, weak handle] text, bracketed in
             guard let self, let handle, self.runtimeHandle === handle else { return false }
-            let accepted = self.runtimeInputQueue?.enqueue(bytes, source: .human, owner: nil, validationBytes: text) == true
+            let accepted = self.runtimeInputQueue?.enqueuePaste(text, bracketed: bracketed) == true
             if !accepted {
-                self.session?.runtimeConnectionIssue = TerminalRuntimeInputQueue.rejectedEnqueueIssue(
-                    connected: handle.connected, byteCount: bytes.count)
+                if !handle.connected { self.session?.runtimeConnectionIssue = .disconnected }
+                else if text.utf8.count > TerminalRuntimeInputQueue.maximumPasteBytes { self.session?.runtimeConnectionIssue = .pasteTooLarge }
+                else { self.session?.runtimeConnectionIssue = .inputRejected }
             }
             return accepted
         }
@@ -2144,7 +2542,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             guard let self, let handle, self.runtimeHandle === handle, let session = self.session else { consumed(); return }
             self.runtimeForegroundPID = response.foregroundPID
             if response.hasGap == true { session.runtimeConnectionIssue = .outputGap }
-            else if session.runtimeConnectionIssue != .inputRejected && session.runtimeConnectionIssue != .inputTooLarge {
+            else if session.runtimeConnectionIssue?.isInputIssue != true {
                 session.runtimeConnectionIssue = nil
             }
             if session.runtimeOwnsAgent || session.runtimeOwnsTerminalAttention {
@@ -2155,16 +2553,22 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                 self.terminalView.applyGridSize(cols: grid.columns, rows: grid.rows)
                 appliedGrid = grid
             }
-            if response.hasGap == true {
-                initialReplayHadGap = initialReplayThrough != nil
-                self.terminalView.beginTruncatedRuntimeReplay()
-                self.terminalView.feed(text: "\u{1b}[0m\u{1b}[2J\u{1b}[H")
-            }
-            let data = response.data ?? Data()
+            var data = response.data ?? Data()
+            var effectiveHistoricalBytes = historicalBytes
             if let end = response.cursor?.offset, end >= UInt64(data.count) {
                 self.runtimeParsingOffset = end - UInt64(data.count) + UInt64(min(data.count, max(0, historicalBytes)))
             }
-            self.terminalView.receiveExternal(data, historicalBytes: historicalBytes) { [weak self, weak handle] in
+            if response.hasGap == true {
+                initialReplayHadGap = initialReplayThrough != nil
+                self.terminalView.beginTruncatedRuntimeReplay()
+                // Combine the clear-screen prefix with the replay payload so
+                // state.json snapshots never observe a transient blank viewport
+                // between synchronous clear and asynchronous flushPendingFeed().
+                let clearPrefix = Data("\u{1b}[0m\u{1b}[2J\u{1b}[H".utf8)
+                data = clearPrefix + data
+                effectiveHistoricalBytes = clearPrefix.count + max(0, historicalBytes)
+            }
+            self.terminalView.receiveExternal(data, historicalBytes: effectiveHistoricalBytes) { [weak self, weak handle] in
                 let initialReplayFinished = initialReplayThrough.map { end in
                     response.cursor.map { !end.advances($0) } ?? false
                 } ?? false
@@ -2250,7 +2654,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
 
     private func runtimeInputFailed(_ error: Error) {
         runtimeInputErrorCode = (error as? TerminalRuntimeConnectionError)?.diagnosticCode ?? "input_rejected"
-        if error is TerminalAIControlError { session?.runtimeConnectionIssue = .inputRejected }
+        if runtimeInputErrorCode == "paste_interrupted" { session?.runtimeConnectionIssue = .pasteInterrupted }
+        else if error is TerminalAIControlError { session?.runtimeConnectionIssue = .inputRejected }
         else if case TerminalRuntimeConnectionError.rejected = error { session?.runtimeConnectionIssue = .inputRejected }
         else { session?.runtimeConnectionIssue = .disconnected }
     }
@@ -2456,6 +2861,21 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         return terminalView.visibleRowsText(0..<rows).joined(separator: "\n")
     }
 
+    func toolVisibleScreenText() -> String {
+        let rows = terminalView.terminalDimensions.rows
+        guard rows > 0 else { return "" }
+        var lines = terminalView.visibleRowsText(0..<rows)
+        while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
+            lines.removeLast()
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Debug-only: the same bounded live tail the classifier uses, not full scrollback.
+    func pluginScreenTailForDebug() -> String {
+        liveAgentScreenText()
+    }
+
     var terminalColumns: Int {
         terminalView.terminalDimensions.cols
     }
@@ -2471,19 +2891,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     }
 
     private static func loginShell() -> String {
-        let bufferSize = sysconf(_SC_GETPW_R_SIZE_MAX)
-        guard bufferSize > 0 else { return "/bin/zsh" }
-
-        let buffer = UnsafeMutablePointer<Int8>.allocate(capacity: bufferSize)
-        defer { buffer.deallocate() }
-
-        var password = passwd()
-        var result: UnsafeMutablePointer<passwd>?
-        guard getpwuid_r(getuid(), &password, buffer, bufferSize, &result) == 0 else {
-            return "/bin/zsh"
-        }
-
-        return String(cString: password.pw_shell)
+        UserLoginShell.path
     }
 
     private static func localShellLaunchDescriptor(profile: TerminalProfile? = nil) -> LocalShellLaunchDescriptor {

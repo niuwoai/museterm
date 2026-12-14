@@ -188,6 +188,8 @@ final class TerminalPreferences: ObservableObject {
         static let sshRemoteCommandTrackingEnabled = "ssh.remoteCommandTrackingEnabled"
         static let performanceReportsEnabled = "diagnostics.performanceReportsEnabled"
         static let customDangerousCommandRules = "terminal.customDangerousCommandRules"
+        static let agentAutoRespondEnabled = "agent.autoRespondEnabled"
+        static let agentAutoRespondDeniedTools = "agent.autoRespondDeniedTools"
         static let notificationsEnabled = "notifications.enabled"
         static let showInactiveTabNotificationBadges = "notifications.showInactiveTabBadges"
         static let notifyTerminalBell = "notifications.terminalBell"
@@ -378,6 +380,14 @@ final class TerminalPreferences: ObservableObject {
         didSet { defaults.set(performanceReportsEnabled, forKey: Keys.performanceReportsEnabled) }
     }
     @Published var customDangerousCommandRules: String { didSet { defaults.set(customDangerousCommandRules, forKey: Keys.customDangerousCommandRules) } }
+    /// When off (default), MuseTerm never auto-answers Agent approval menus.
+    @Published var agentAutoRespondEnabled: Bool {
+        didSet { defaults.set(agentAutoRespondEnabled, forKey: Keys.agentAutoRespondEnabled) }
+    }
+    /// One denied MCP tool name or prefix per line (for example `secret_` or `museterm/secret_use`).
+    @Published var agentAutoRespondDeniedTools: String {
+        didSet { defaults.set(agentAutoRespondDeniedTools, forKey: Keys.agentAutoRespondDeniedTools) }
+    }
     @Published var notificationsEnabled: Bool { didSet { defaults.set(notificationsEnabled, forKey: Keys.notificationsEnabled) } }
     @Published var agentMonitoringEnabled: Bool { didSet { defaults.set(agentMonitoringEnabled, forKey: "agent.monitoringEnabled") } }
     @Published var notifyAgentAttention: Bool { didSet { defaults.set(notifyAgentAttention, forKey: "notifications.agentAttention") } }
@@ -416,6 +426,10 @@ final class TerminalPreferences: ObservableObject {
             defaults.set(appIcon.rawValue, forKey: Keys.appIcon)
             AppIconManager.apply(appIcon)
         }
+    }
+
+    static func savedAppIcon(from defaults: UserDefaults) -> AppIconChoice {
+        AppIconChoice(rawValue: defaults.string(forKey: Keys.appIcon) ?? "") ?? .defaultTerminal
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -475,6 +489,9 @@ final class TerminalPreferences: ObservableObject {
         sshRemoteCommandTrackingEnabled = defaults.object(forKey: Keys.sshRemoteCommandTrackingEnabled) as? Bool ?? true
         performanceReportsEnabled = defaults.object(forKey: Keys.performanceReportsEnabled) as? Bool ?? true
         customDangerousCommandRules = defaults.string(forKey: Keys.customDangerousCommandRules) ?? ""
+        agentAutoRespondEnabled = defaults.object(forKey: Keys.agentAutoRespondEnabled) as? Bool ?? false
+        agentAutoRespondDeniedTools = defaults.string(forKey: Keys.agentAutoRespondDeniedTools)
+            ?? ["secret_", "museterm/secret_"].joined(separator: "\n")
         notificationsEnabled = defaults.object(forKey: Keys.notificationsEnabled) as? Bool ?? true
         agentMonitoringEnabled = defaults.object(forKey: "agent.monitoringEnabled") as? Bool ?? true
         notifyAgentAttention = defaults.object(forKey: "notifications.agentAttention") as? Bool ?? true
@@ -495,9 +512,8 @@ final class TerminalPreferences: ObservableObject {
         aiModel = defaults.string(forKey: Keys.aiModel) ?? storedAIProvider.defaultModel
         aiBaseURL = defaults.string(forKey: Keys.aiBaseURL) ?? storedAIProvider.defaultBaseURL
         aiCustomProviderName = defaults.string(forKey: Keys.aiCustomProviderName) ?? ""
-        appIcon = AppIconChoice(rawValue: defaults.string(forKey: Keys.appIcon) ?? "") ?? .defaultTerminal
+        appIcon = Self.savedAppIcon(from: defaults)
         normalizeBuiltInAIProviderDefaults()
-        AppIconManager.apply(appIcon)
         synchronizeActiveCustomSkin()
     }
 

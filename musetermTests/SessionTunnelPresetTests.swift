@@ -125,6 +125,8 @@ final class SessionTunnelPresetTests: XCTestCase {
             "project_layout",
             "preview",
             "secret_generate",
+            "secret_use",
+            "secret_capture_kubernetes",
             "report_agent_state",
             "get_agent_state",
             "read_session_events",

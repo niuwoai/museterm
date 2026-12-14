@@ -8,6 +8,7 @@ nonisolated enum TerminalAgentSource: String, Codable { case integration, foregr
 nonisolated enum TerminalAgentConfidence: String, Codable { case high, medium, low }
 nonisolated enum TerminalAgentReason: String, Codable {
     case bound, reported, launched, foregroundDetected, screenApproval, screenQuestion, screenWorking
+    case pluginScreen
     case unrecognizedScreen, expired, processExited, commandEnded, foregroundLost
 }
 
@@ -35,10 +36,20 @@ nonisolated struct TerminalAgentReportedContext: Codable, Equatable {
     var title: String? = nil
 
     var isValid: Bool {
-        [taskID, gateID, title].allSatisfy { value in
+        let identifiersValid = [taskID, gateID].allSatisfy { value in
             value == nil || (!value!.isEmpty && value!.utf8.count <= 256
                 && value!.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || "-_:./ ".unicodeScalars.contains($0) })
         }
+        guard identifiersValid else { return false }
+        if let title {
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, title.utf8.count <= 256 else { return false }
+            let hasControlOrNewline = title.unicodeScalars.contains {
+                CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0)
+            }
+            guard !hasControlOrNewline else { return false }
+        }
+        return true
     }
 }
 
@@ -62,6 +73,7 @@ nonisolated struct TerminalAgentReport: Codable {
 
 nonisolated enum TerminalAgentReportError: String, Error {
     case invalidCapability, staleSequence, invalidState, unavailable
+    case alreadyBound = "agent_already_bound"
 }
 
 /// Pure reducer: callers supply time. Silence never becomes success or idle.
@@ -74,8 +86,11 @@ nonisolated struct TerminalAgentMonitor {
     private var isClosed = false
     private var retiredObservedRunIDs: Set<UUID> = []
 
-    mutating func bind(kind: TerminalAgentKind, commandID: UUID? = nil, now: Date) throws -> TerminalAgentGrant {
+    mutating func bind(kind: TerminalAgentKind, commandID: UUID? = nil, onlyIfUnbound: Bool = false,
+                       now: Date) throws -> TerminalAgentGrant {
         guard !isClosed else { throw TerminalAgentReportError.unavailable }
+        // A mobile bind must preserve observed and historical state as well as active reporters.
+        if onlyIfUnbound, snapshot != nil { throw TerminalAgentReportError.alreadyBound }
         let grant = TerminalAgentGrant(instanceID: UUID(), runID: UUID(),
                                        token: UUID().uuidString + UUID().uuidString)
         capability = grant.token
@@ -100,7 +115,17 @@ nonisolated struct TerminalAgentMonitor {
             throw TerminalAgentReportError.invalidState
         }
         current.activity = report.activity
-        current.context = report.context
+        if var nextContext = report.context {
+            let incomingTitle = nextContext.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if (incomingTitle == nil || incomingTitle!.isEmpty),
+               let existing = current.context,
+               existing.sessionID == nextContext.sessionID {
+                nextContext.title = existing.title
+            }
+            current.context = nextContext
+        } else if report.activity == .exited {
+            current.context = nil
+        }
         current.blockReason = report.blockReason
         if let result = report.result { current.lastResult = result }
         else if report.activity == .working { current.lastResult = nil }
@@ -115,7 +140,8 @@ nonisolated struct TerminalAgentMonitor {
     }
 
     mutating func observe(kind: TerminalAgentKind, runID: UUID, source: TerminalAgentSource,
-                         screen: String?, now: Date) {
+                          screen: String?, now: Date,
+                          classify: (TerminalAgentKind, String) -> TerminalAgentScreenDetection = TerminalAgentScreenRules.detect) {
         guard !isClosed, !retiredObservedRunIDs.contains(runID) else { return }
         if capability != nil {
             // A shell-confirmed replacement must retire the old reporter. Screen guesses cannot.
@@ -134,7 +160,7 @@ nonisolated struct TerminalAgentMonitor {
                 reportSequence: 0, ruleVersion: TerminalAgentScreenRules.version)
         }
         guard var current = snapshot, current.activity != .exited else { return }
-        let detection = screen.map { TerminalAgentScreenRules.detect(kind: kind, screen: $0) }
+        let detection = screen.map { classify(kind, $0) }
         current.activity = detection?.activity ?? .unknown
         current.blockReason = detection?.blockReason
         current.source = source
@@ -148,6 +174,12 @@ nonisolated struct TerminalAgentMonitor {
 
     mutating func foregroundLost(now: Date) {
         guard capability == nil, var current = snapshot, current.activity != .exited else { return }
+        // An observed CLI that is no longer in the foreground must not leave a
+        // stale badge behind. Bound reporters keep their explicit lifecycle.
+        if current.source == .foregroundProcess || current.source == .shellCommand {
+            snapshot = nil
+            return
+        }
         guard current.activity != .unknown || current.reason != .foregroundLost else { return }
         current.activity = .unknown
         current.blockReason = nil
@@ -194,10 +226,25 @@ nonisolated struct TerminalAgentMonitor {
     }
 }
 
-nonisolated struct TerminalAgentScreenDetection {
+nonisolated struct TerminalAgentScreenDetection: Equatable {
     let activity: TerminalAgentActivity
     var blockReason: TerminalAgentBlockReason? = nil
     let reason: TerminalAgentReason
+}
+
+nonisolated enum TerminalAgentApprovalKind: String, Equatable, Sendable {
+    case command
+    case tool
+}
+
+/// A live numbered approval menu captured from the agent screen. The host uses this for
+/// auto-respond policy; plugins never receive the raw keystroke to send.
+nonisolated struct TerminalAgentApprovalPrompt: Equatable, Sendable {
+    let kind: TerminalAgentApprovalKind
+    let subject: String
+    let selectedNumber: Int
+    let selectedLabel: String
+    let selectedIsAffirmative: Bool
 }
 
 nonisolated enum TerminalAgentScreenRules {
@@ -205,9 +252,9 @@ nonisolated enum TerminalAgentScreenRules {
     static let maximumCharacters = 8_192
     static let maximumLines = 16
 
-    /// Reference approval prompts captured from real `agy` (Antigravity CLI) sessions.
-    /// Normalized boilerplate tokens from these samples allow similarity matching when
-    /// prompt phrasing shifts across CLI versions while still requiring a live selection menu.
+    /// Approval prompts captured from real `agy` (Antigravity CLI) sessions. Command approvals and
+    /// MCP tool approvals use different wording; normalized boilerplate tokens from both samples let
+    /// similarity matching survive small phrasing changes while a live selection menu is still required.
     static let agyApprovalReferenceSamples: [String] = [
         """
         Reason: the auto-run safety check did not reach a decision
@@ -219,6 +266,19 @@ nonisolated enum TerminalAgentScreenRules {
           2. Yes, and always allow in this conversation for commands that start with 'git worktree'
           3. Yes, and always allow for commands that start with 'git worktree' (Persist to settings.json)
           4. No, cancel
+        """,
+        """
+        museterm/read_screen
+
+        Allow calling this tool?
+        > 1. Yes, allow tool call
+          2. Yes, and always allow tool 'museterm/read_screen' in this conversation
+          3. Yes, and always allow tool 'museterm/read_screen' (Persist to settings.json)
+          4. No, deny tool call
+          5. No, and always deny tool 'museterm/read_screen' in this conversation
+          6. No, and always deny tool 'museterm/read_screen' (Persist to settings.json)
+
+        ↑/↓ Navigate · tab Amend
         """
     ]
 
@@ -236,10 +296,19 @@ nonisolated enum TerminalAgentScreenRules {
     }
 
     static func kind(executable: String) -> TerminalAgentKind? {
-        let name = URL(fileURLWithPath: executable).lastPathComponent.lowercased()
+        let name = URL(fileURLWithPath: executable).lastPathComponent
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard !name.isEmpty else { return nil }
+        if let exact = TerminalAgentKind(rawValue: name) { return exact }
         switch name {
-        case "antigravity", "antigravity-cli": return .agy
-        default: return TerminalAgentKind(rawValue: name)
+        case "claude-code": return .claude
+        case "codex-cli": return .codex
+        case "agy-cli", "antigravity", "antigravity-cli": return .agy
+        case "willdeep-cli": return .willdeep
+        default:
+            if name.hasPrefix("willdeep-") { return .willdeep }
+            return nil
         }
     }
 
@@ -279,6 +348,71 @@ nonisolated enum TerminalAgentScreenRules {
         agyApprovalSimilarity(lines: normalizedLines(screen))
     }
 
+    /// Parses a live approval menu into a subject and the currently selected numbered choice.
+    /// Returns nil when the screen is not a recognizable approval prompt with exactly one selection.
+    static func parseApprovalPrompt(screen: String) -> TerminalAgentApprovalPrompt? {
+        let lines = normalizedLines(screen)
+        let choices = lines.enumerated().compactMap { parseChoice(line: $0.element, lineIndex: $0.offset) }
+        guard let selected = choices.first(where: \.isSelected),
+              choices.filter(\.isSelected).count == 1,
+              choices.contains(where: { isAffirmativeChoice($0.label) }),
+              choices.contains(where: { isRejectionChoice($0.label) }) else {
+            return nil
+        }
+        let headerLines = Array(lines.prefix(selected.lineIndex))
+        guard let kind = approvalKind(in: headerLines) else { return nil }
+        let subject = approvalSubject(kind: kind, headerLines: headerLines)
+        guard !subject.isEmpty else { return nil }
+        return TerminalAgentApprovalPrompt(
+            kind: kind,
+            subject: subject,
+            selectedNumber: selected.number,
+            selectedLabel: selected.label,
+            selectedIsAffirmative: isAffirmativeChoice(selected.label)
+        )
+    }
+
+    private static func approvalKind(in headerLines: [String]) -> TerminalAgentApprovalKind? {
+        let toolHeaders: Set<String> = ["Allow calling this tool?", "允许调用此工具？"]
+        if headerLines.contains(where: { toolHeaders.contains($0) }) { return .tool }
+        let commandHeaders: Set<String> = [
+            "Run this command?",
+            "Requesting permission for:",
+            "Do you want to proceed?",
+            "Would you like to run the following command?",
+            "是否继续？",
+        ]
+        if headerLines.contains(where: {
+            commandHeaders.contains($0) || $0.lowercased().hasPrefix("requesting permission")
+        }) {
+            return .command
+        }
+        if headerLines.contains(where: isApprovalHeader) { return .command }
+        return nil
+    }
+
+    private static func approvalSubject(kind: TerminalAgentApprovalKind, headerLines: [String]) -> String {
+        switch kind {
+        case .tool:
+            return headerLines.last(where: {
+                !isApprovalHeader($0) && parseChoice(line: $0, lineIndex: 0) == nil
+            }) ?? ""
+        case .command:
+            if let index = headerLines.lastIndex(where: {
+                $0 == "Requesting permission for:" || $0.lowercased().hasPrefix("requesting permission")
+            }) {
+                let payload = headerLines.suffix(from: headerLines.index(after: index))
+                    .prefix { !isApprovalHeader($0) && parseChoice(line: $0, lineIndex: 0) == nil }
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                if !payload.isEmpty { return payload.joined(separator: " ") }
+            }
+            return headerLines.last(where: {
+                !isApprovalHeader($0) && parseChoice(line: $0, lineIndex: 0) == nil
+            }) ?? ""
+        }
+    }
+
     private static func normalizedLines(_ screen: String) -> [String] {
         Array(
             String(screen.suffix(maximumCharacters))
@@ -291,11 +425,17 @@ nonisolated enum TerminalAgentScreenRules {
 
     private static func stripOptionalBoxBorder(_ line: String) -> String {
         var trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        let borders: Set<Character> = ["│", "┃", "║"]
-        if let first = trimmed.first, borders.contains(first) {
+        let boxBorders: Set<Character> = ["│", "┃", "║"]
+        if let first = trimmed.first, boxBorders.contains(first) {
             trimmed.removeFirst()
         }
-        if let last = trimmed.last, borders.contains(last) {
+        if let last = trimmed.last, boxBorders.contains(last) {
+            trimmed.removeLast()
+        }
+        // A pair of ASCII pipes is common in tmux/terminal-frame captures; a single pipe is kept
+        // so shell pipelines in ordinary output are not mistaken for a frame.
+        if trimmed.first == "|", trimmed.last == "|", trimmed.count > 1 {
+            trimmed.removeFirst()
             trimmed.removeLast()
         }
         return trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -304,15 +444,13 @@ nonisolated enum TerminalAgentScreenRules {
     private static func matchesAgyApproval(lines: [String]) -> Bool {
         let choices = lines.enumerated().compactMap { parseChoice(line: $0.element, lineIndex: $0.offset) }
         guard let firstChoiceIndex = choices.first?.lineIndex else { return false }
-        let selectedCount = choices.filter(\.isSelected).count
-        // Exactly one numbered choice must carry a live selection cursor (rejects plain logs and markdown quotes).
-        guard selectedCount == 1 else { return false }
-        let hasAffirmative = choices.contains { $0.number == 1 && isAffirmativeChoice($0.label) }
-        let hasRejection = choices.contains { $0.number >= 2 && isRejectionChoice($0.label) }
-        guard hasAffirmative && hasRejection else { return false }
+        // Exactly one numbered choice must carry a live selection cursor. This rejects plain logs,
+        // markdown quotes and menus whose selected row scrolled out of the live window.
+        guard choices.filter(\.isSelected).count == 1 else { return false }
+        guard choices.contains(where: { isAffirmativeChoice($0.label) }) else { return false }
+        guard choices.contains(where: { isRejectionChoice($0.label) }) else { return false }
         let headerLines = lines.prefix(firstChoiceIndex)
-        let hasApprovalHeader = headerLines.contains { isApprovalHeader($0) }
-        if hasApprovalHeader { return true }
+        if headerLines.contains(where: isApprovalHeader) { return true }
         return agyApprovalSimilarity(lines: lines) >= agyMinimumSimilarity
     }
 
@@ -359,13 +497,15 @@ nonisolated enum TerminalAgentScreenRules {
             "Requesting permission for:",
             "Do you want to proceed?",
             "Would you like to run the following command?",
-            "是否继续？"
+            "Allow calling this tool?",
+            "是否继续？",
+            "允许调用此工具？"
         ]
         if exact.contains(line) { return true }
         let lower = line.lowercased()
         if lower.hasPrefix("requesting permission") { return true }
         guard lower.hasSuffix("?") || line.hasSuffix("？") else { return false }
-        let cues = ["run this", "allow", "approve", "permission", "proceed", "confirm", "execute", "继续", "允许", "执行"]
+        let cues = ["run this", "allow", "approve", "permission", "proceed", "confirm", "execute", "call this tool", "继续", "允许", "执行", "调用"]
         return cues.contains { lower.contains($0) || line.contains($0) }
     }
 

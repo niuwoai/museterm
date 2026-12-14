@@ -6,11 +6,14 @@ nonisolated enum TerminalRuntimeLimits {
     static let defaultRows = 24
     static let restartExitedFeature = "restart_exited_v1"
     static let agentToolsFeature = "agent_tools_v1"
+    static let bindAgentIfUnboundFeature = "bind_agent_if_unbound_v1"
     static let eventWaitFeature = "event_wait_v1"
     static let commandLifecycleFeature = "command_lifecycle_v1"
     static let terminalAttentionFeature = "terminal_attention_v1"
     static let outputGridFeature = "output_grid_v1"
     static let replayRedrawFeature = "replay_redraw_v1"
+    static let executionContextFeature = "execution_context_v1"
+    static let secretOperationFeature = "secret_operation_v1"
     static let maximumFrameBytes = 131_072
     // Requests stay small; 64 session projections include bounded command,
     // Agent and escaped path metadata, independently of PTY output chunks.
@@ -20,6 +23,14 @@ nonisolated enum TerminalRuntimeLimits {
     static let maximumClients = 32
     static let maximumClientQueueBytes = maximumResponseBytes * 2
     static let requestDeadline: TimeInterval = 5
+    /// macOS PTY raw input queue accepts ~1022 bytes per non-blocking write;
+    /// writing AI payloads in 512-byte chunks lets the runtime interleave
+    /// PTY echo reads (POLLIN) and chunked writes (POLLOUT) without tripping
+    /// false backpressure or overflowing canonical line buffers.
+    static let aiInputChunkBytes = 512
+    static let aiInputStallTimeout: TimeInterval = 1.5
+    static let defaultAIInputTotalTimeout: TimeInterval = 4.0
+    static let maximumAIInputTotalTimeout: TimeInterval = 25.0
     static let leaseSeconds: TimeInterval = 120
     static let subscriptionHeartbeat: TimeInterval = 15
     // AppKit tracking and clipboard operations can temporarily pause the view.
@@ -44,8 +55,10 @@ nonisolated enum TerminalRuntimeAction: String, Codable {
     case acquireControl, renewControl, releaseControl
     case listAttention, acknowledgeAttention, readEvents
     case shutdownIfEmpty, diagnostics
-    case bindAgent, reportAgent, getAgentState
+    case bindAgent, bindAgentIfUnbound, reportAgent, getAgentState
     case configureReminders, redrawAfterReplayGap
+    case addExecutionContexts, observeSSHConnection
+    case protectedOperation
 }
 
 nonisolated enum TerminalRuntimeInputSource: String, Codable { case human, ai, protocolReply }
@@ -59,6 +72,7 @@ nonisolated struct TerminalRuntimeLaunch: Codable, Equatable {
     var columns: Int = TerminalRuntimeLimits.defaultColumns
     var rows: Int = TerminalRuntimeLimits.defaultRows
     var reminderPolicy: TerminalReminderPolicy? = nil
+    var sshConnectionEvidence: TerminalSSHConnectionEvidence? = nil
 }
 
 nonisolated struct TerminalRuntimeSessionInfo: Codable {
@@ -81,6 +95,103 @@ nonisolated struct TerminalRuntimeSessionInfo: Codable {
     var commands: [TerminalRuntimeCommandInfo]? = nil
     var reminderPolicy: TerminalReminderPolicy? = nil
     var outputGridSequence: UInt64? = nil
+    var executionSafety: TerminalExecutionSafetyState? = nil
+    var pendingInputBytes: Int? = nil
+    var lastControlReleaseReason: String? = nil
+}
+
+/// Minted only by the authenticated App bridge, never taken from a tool's raw
+/// arguments. The runtime reloads the referenced token policy at every write.
+nonisolated enum TerminalRuntimeExecutionTransport: String, Codable, Sendable { case stdio, http }
+nonisolated enum TerminalRuntimeExecutionPurpose: String, Codable, Sendable {
+    case terminal
+    case secretUse = "secret_use"
+    case secretCapture = "secret_capture"
+}
+
+nonisolated struct TerminalRuntimeExecutionIdentity: Codable, Equatable, Sendable {
+    let tokenID: UUID
+    let policyVersion: Int
+    let connectionID: UUID
+    var transport: TerminalRuntimeExecutionTransport = .stdio
+    var purpose: TerminalRuntimeExecutionPurpose = .terminal
+    var recordingID: UUID? = nil
+    var recordingDigest: String? = nil
+
+    var owner: String { "mcp-\(tokenID.uuidString.lowercased())-\(connectionID.uuidString.lowercased())" }
+
+    private enum CodingKeys: String, CodingKey {
+        case tokenID, policyVersion, connectionID, transport, purpose, recordingID, recordingDigest
+    }
+
+    init(tokenID: UUID, policyVersion: Int, connectionID: UUID,
+         transport: TerminalRuntimeExecutionTransport = .stdio,
+         purpose: TerminalRuntimeExecutionPurpose = .terminal,
+         recordingID: UUID? = nil, recordingDigest: String? = nil) {
+        self.tokenID = tokenID; self.policyVersion = policyVersion; self.connectionID = connectionID
+        self.transport = transport; self.purpose = purpose
+        self.recordingID = recordingID; self.recordingDigest = recordingDigest
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        tokenID = try values.decode(UUID.self, forKey: .tokenID)
+        policyVersion = try values.decode(Int.self, forKey: .policyVersion)
+        connectionID = try values.decode(UUID.self, forKey: .connectionID)
+        transport = try values.decodeIfPresent(TerminalRuntimeExecutionTransport.self, forKey: .transport) ?? .stdio
+        purpose = try values.decodeIfPresent(TerminalRuntimeExecutionPurpose.self, forKey: .purpose) ?? .terminal
+        recordingID = try values.decodeIfPresent(UUID.self, forKey: .recordingID)
+        recordingDigest = try values.decodeIfPresent(String.self, forKey: .recordingDigest)
+    }
+}
+
+/// Secret payload travels only over the authenticated runtime socket and into
+/// the child's stdin. It is never an argument, environment value, or PTY byte.
+nonisolated struct TerminalRuntimeProtectedRequest: Codable, Equatable, Sendable {
+    let operationID: UUID
+    let executable: String
+    let arguments: [String]
+    let directory: String
+    let stdinData: Data
+    let timeoutSeconds: Double
+    /// nil keeps only the fixed status. Listed keys may be projected from a
+    /// JSON object on stdout; raw stdout/stderr are never returned.
+    var projectedFields: [String]? = nil
+}
+
+nonisolated enum TerminalRuntimeProtectedValue: Codable, Equatable, Sendable {
+    case string(String), number(Double), bool(Bool)
+
+    init?(json: Any) {
+        if let value = json as? String, value.utf8.count <= 4_096 { self = .string(value) }
+        else if let value = json as? Bool { self = .bool(value) }
+        else if let value = json as? NSNumber, value.doubleValue.isFinite { self = .number(value.doubleValue) }
+        else { return nil }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let value = try? container.decode(Bool.self) { self = .bool(value) }
+        else if let value = try? container.decode(Double.self), value.isFinite { self = .number(value) }
+        else { self = .string(try container.decode(String.self)) }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .string(let value): try container.encode(value)
+        case .number(let value): try container.encode(value)
+        case .bool(let value): try container.encode(value)
+        }
+    }
+}
+
+nonisolated struct TerminalRuntimeProtectedResult: Codable, Equatable, Sendable {
+    enum Status: String, Codable, Sendable {
+        case succeeded, failed, timedOut = "timed_out", invalid, outputRejected = "output_rejected"
+    }
+    let status: Status
+    var fields: [String: TerminalRuntimeProtectedValue]? = nil
 }
 
 nonisolated struct TerminalRuntimeRequest: Codable {
@@ -102,6 +213,7 @@ nonisolated struct TerminalRuntimeRequest: Codable {
     var inputSequence: UInt64? = nil
     var expectedEchoEnabled: Bool? = nil
     var expectedForegroundPID: Int32? = nil
+    var inputTimeout: TimeInterval? = nil
     var expectedAgentRunID: UUID? = nil
     var attentionID: UUID? = nil
     var attentionVersion: Int? = nil
@@ -111,6 +223,10 @@ nonisolated struct TerminalRuntimeRequest: Codable {
     var agentKind: TerminalAgentKind? = nil
     var agentReport: TerminalAgentReport? = nil
     var commandID: UUID? = nil
+    var executionIdentity: TerminalRuntimeExecutionIdentity? = nil
+    var assignedExecutionContexts: Set<String>? = nil
+    var sshConnectionEvidence: TerminalSSHConnectionEvidence? = nil
+    var protectedRequest: TerminalRuntimeProtectedRequest? = nil
 }
 
 nonisolated struct TerminalRuntimeResponse: Codable {
@@ -138,6 +254,7 @@ nonisolated struct TerminalRuntimeResponse: Codable {
     var features: [String]? = nil
     var agentGrant: TerminalAgentGrant? = nil
     var pendingWaits: Int? = nil
+    var protectedResult: TerminalRuntimeProtectedResult? = nil
 
     func encodedTransportFrame(using encoder: JSONEncoder) throws -> Data {
         var bytes = try encoder.encode(self)

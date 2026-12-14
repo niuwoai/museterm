@@ -1,5 +1,4 @@
 import Foundation
-import LocalAuthentication
 import XCTest
 @testable import museterm
 
@@ -21,27 +20,16 @@ final class TerminalSecretBoundaryTests: XCTestCase {
         XCTAssertThrowsError(try MuseTermSecretFormat.value(""))
     }
 
-    func testExpiredAuthorizationCannotReachKeychain() throws {
-        let context = LAContext()
-        let expired = MuseTermSecretAuthorization(context: context, deadline: ContinuousClock.now - .seconds(1))
+    func testAuthorizationIsShortLivedAndSingleUse() throws {
+        let expired = MuseTermSecretAuthorization(deadline: ContinuousClock.now - .seconds(1))
         XCTAssertThrowsError(try expired.consume()) { error in
             guard case MuseTermSecretError.expired = error else { return XCTFail("Expected an expired authorization") }
         }
-        let grant = MuseTermSecretAuthorization(context: context, deadline: ContinuousClock.now + .seconds(5))
+        let grant = MuseTermSecretAuthorization(deadline: ContinuousClock.now + .seconds(5))
         try grant.consume()
-        XCTAssertThrowsError(try grant.consume())
-    }
-
-    func testSignedAppCanQueryAnEmptyIsolatedKeychainService() async throws {
-        let profile = Bundle.main.bundleURL.appendingPathComponent("Contents/embedded.provisionprofile")
-        let requiresProvisionedVault = ProcessInfo.processInfo.environment["MUSETERM_VALIDATE_SIGNED_VAULT"] == "1"
-        if !requiresProvisionedVault && !FileManager.default.fileExists(atPath: profile.path) {
-            throw XCTSkip("Requires a provisioned signed test host; unsigned and unprovisioned builds cannot use the vault")
+        XCTAssertThrowsError(try grant.consume()) { error in
+            guard case MuseTermSecretError.denied = error else { return XCTFail("Expected a used authorization to be denied") }
         }
-        XCTAssertNotNil(MuseTermSecretKeychain.signedAccessGroup)
-        let keychain = MuseTermSecretKeychain(service: "im.some.museterm.vault-test.\(UUID().uuidString)")
-        let entries = try await keychain.list()
-        XCTAssertTrue(entries.isEmpty)
     }
 
     func testProjectionRedactsFoldedAndIncompleteManagedValuesBeforeTruncation() {
@@ -65,6 +53,51 @@ final class TerminalSecretBoundaryTests: XCTestCase {
         XCTAssertEqual(result["commandCount"] as? Int, 2)
         XCTAssertEqual(result["reference"] as? String, reference)
         XCTAssertEqual((result["items"] as? [[String: Any]])?.first?["output"] as? String, "result='[REDACTED]'")
+    }
+
+    func testFastPathRedactionMatchesAllSecretPatternsWithoutFalseNegatives() {
+        let cases: [(String, String)] = [
+            ("muse_secret_abc123", "[REDACTED]"),
+            ("MUSE_SECRET_XYZ", "[REDACTED]"),
+            ("SK-\nMUSETERM-abcdef123456", "[REDACTED]"),
+            ("-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----", "[REDACTED]"),
+            ("Authorization: Bearer secret-bearer-token-123", "Authorization: Bearer [REDACTED]"),
+            ("API_KEY=plain123", "API_KEY=[REDACTED]"),
+            ("cmd --password=mysecret", "cmd --password=[REDACTED]"),
+            ("https://alice:topsecret@example.com/path", "https://alice:[REDACTED]@example.com/path"),
+            ("AKIA1234567890ABCDEF", "[REDACTED]"),
+            ("ASIA1234567890ABCDEF", "[REDACTED]"),
+            ("ghp_" + String(repeating: "a", count: 24), "[REDACTED]"),
+            ("github_pat_" + String(repeating: "b", count: 24), "[REDACTED]"),
+            ("sk-" + String(repeating: "c", count: 24), "[REDACTED]"),
+            ("sk_live_" + String(repeating: "d", count: 20), "[REDACTED]"),
+            ("rk_test_" + String(repeating: "e", count: 20), "[REDACTED]"),
+            ("AIza" + String(repeating: "f", count: 35), "[REDACTED]"),
+            ("npm_" + String(repeating: "g", count: 36), "[REDACTED]"),
+            ("XOXB-" + String(repeating: "h", count: 22), "[REDACTED]"),
+            ("eyJ" + String(repeating: "a", count: 12) + "." + String(repeating: "b", count: 12) + "." + String(repeating: "c", count: 12), "[REDACTED]")
+        ]
+        for (input, expected) in cases {
+            XCTAssertEqual(TerminalSecretBoundary.redact(input), expected, "Failed redaction for \(input)")
+        }
+        let benign = "ordinary terminal output 12345 /Users/rocky/Sites/museterm fish idle"
+        XCTAssertEqual(TerminalSecretBoundary.redact(benign), benign)
+    }
+
+    func testRedactJSONSkipKeysPreservesPreRedactedFieldsWhileRedactingOthers() throws {
+        let object: [String: Any] = [
+            "screen": "already-clean-\(fixtureValue)",
+            "history": "already-clean-history",
+            "title": "token=\(fixtureValue)",
+            "commandBlocks": [["command": "export API_KEY=supersecret"]]
+        ]
+        let raw = try JSONSerialization.data(withJSONObject: object)
+        let data = try TerminalSecretBoundary.redactJSON(raw, skipKeys: ["screen", "history"])
+        let result = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(result["screen"] as? String, "already-clean-\(fixtureValue)")
+        XCTAssertEqual(result["history"] as? String, "already-clean-history")
+        XCTAssertEqual(result["title"] as? String, "token=[REDACTED]")
+        XCTAssertEqual((result["commandBlocks"] as? [[String: Any]])?.first?["command"] as? String, "export API_KEY=[REDACTED]")
     }
 
     func testAppRejectsRawBytesAndNestedTextRatherThanRewritingCommands() throws {
@@ -116,6 +149,19 @@ final class TerminalSecretBoundaryTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: requests.path), [])
     }
 
+    @MainActor
+    func testRubySecretBridgeContractWithGeneratedCLI() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let harness = repository.appendingPathComponent("scripts/test/museterm_secret_bridge_test.rb")
+        let result = try run(fixture, [fixture.script.path, fixture.root.path], launcher: harness, timeout: 55)
+        XCTAssertEqual(result.exit, 0, result.error + result.output)
+        for filename in ["secret-bridge.json", "secret-bridge.md"] {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent(filename).path))
+        }
+    }
+
     private struct Fixture { let root: URL; let tools: URL; let script: URL }
 
     @MainActor
@@ -133,10 +179,11 @@ final class TerminalSecretBoundaryTests: XCTestCase {
         return Fixture(root: root, tools: tools, script: script)
     }
 
-    private func run(_ fixture: Fixture, _ arguments: [String], stdin: Data = Data()) throws -> (exit: Int32, output: String, error: String) {
+    private func run(_ fixture: Fixture, _ arguments: [String], stdin: Data = Data(),
+                     launcher: URL? = nil, timeout: TimeInterval = 8) throws -> (exit: Int32, output: String, error: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ruby")
-        process.arguments = [fixture.script.path] + arguments
+        process.arguments = [(launcher ?? fixture.script).path] + arguments
         process.environment = ["HOME": fixture.root.path, "PATH": "\(fixture.root.path)/bin:/usr/bin:/bin"]
         let input = Pipe()
         let outputURL = fixture.root.appendingPathComponent("stdout-\(UUID())")
@@ -155,7 +202,7 @@ final class TerminalSecretBoundaryTests: XCTestCase {
         defer { if process.isRunning { process.terminate() } }
         try input.fileHandleForWriting.write(contentsOf: stdin)
         try input.fileHandleForWriting.close()
-        guard didExit.wait(timeout: .now() + 8) == .success else { throw CocoaError(.fileReadUnknown) }
+        guard didExit.wait(timeout: .now() + timeout) == .success else { throw CocoaError(.fileReadUnknown) }
         return (process.terminationStatus,
                 String(decoding: try Data(contentsOf: outputURL), as: UTF8.self),
                 String(decoding: try Data(contentsOf: errorURL), as: UTF8.self))

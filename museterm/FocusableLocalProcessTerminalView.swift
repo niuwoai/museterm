@@ -7,11 +7,11 @@ import SwiftUI
 final class FocusableLocalProcessTerminalView: LocalProcessTerminalView {
     var externalIsRunning: (() -> Bool)?
     var externalSend: (([UInt8], Bool) -> Bool)?
-    var externalPaste: ((_ framedBytes: [UInt8], _ textBytes: [UInt8]) -> Bool)?
+    var externalPaste: ((_ text: String, _ bracketed: Bool) -> Bool)?
     /// Asked before a paste is written. Returning true means the paste was handled, so the text
     /// paste must not also run.
     var onPaste: (() -> Bool)?
-    var externalBackendSend: (([UInt8]) -> Bool)?
+    var externalBackendSend: SessionTunnelBridge.Send?
     private var externalFeedCompletion: (() -> Void)?
     private var pendingOutputDrainActions: [() -> Void] = []
     // ANSI insert mode updates both buffers; alternate scrolling defaults to on.
@@ -123,10 +123,24 @@ final class FocusableLocalProcessTerminalView: LocalProcessTerminalView {
         super.bufferActivated(source: source)
     }
 
-    func sendBackend(_ bytes: ArraySlice<UInt8>) {
-        if let externalBackendSend { _ = externalBackendSend(Array(bytes)) }
-        else if let externalSend { _ = externalSend(Array(bytes), false) }
-        else { (ownedProcess ?? process).send(data: bytes) }
+    func sendBackend(_ bytes: ArraySlice<UInt8>, completion: ((SessionTunnelInputResult) -> Void)? = nil) {
+        if let externalBackendSend {
+            externalBackendSend(Array(bytes), completion)
+        } else if let externalSend {
+            let accepted = externalSend(Array(bytes), false)
+            completion?(accepted ? .accepted : .rejected)
+        } else if let completion {
+            let expected = bytes.count
+            (ownedProcess ?? process).send(data: bytes) { result in
+                switch result {
+                case .success(let written): completion(written == expected ? .accepted : .shortWrite)
+                case .failure(.writeFailed(_, let written)) where written > 0: completion(.shortWrite)
+                case .failure: completion(.rejected)
+                }
+            }
+        } else {
+            (ownedProcess ?? process).send(data: bytes)
+        }
     }
 
     func receiveExternal(_ data: Data, historicalBytes: Int = 0, completion: @escaping () -> Void) {
@@ -743,18 +757,13 @@ final class FocusableLocalProcessTerminalView: LocalProcessTerminalView {
         _ = sendPaste(NSPasteboard.general.string(forType: .string) ?? "")
     }
 
-    /// Preserve one user decision and one write ACK for the complete paste.
-    /// Validation/recording use text only; the PTY receives the complete frame.
+    /// Let the runtime queue validate the whole paste before framing any part of it.
     @discardableResult
     func sendPaste(_ text: String) -> Bool {
         didSendLastInput = false
         guard !isReplayingHistoricalOutput, !text.isEmpty, let externalPaste else { return false }
         unmarkText()
-        let textBytes = Array(text.utf8)
-        let framed = terminalInputStateSnapshot()?.bracketedPasteMode == true
-            ? EscapeSequences.bracketedPasteStart + textBytes + EscapeSequences.bracketedPasteEnd
-            : textBytes
-        guard externalPaste(framed, textBytes) else { return false }
+        guard externalPaste(text, terminalInputStateSnapshot()?.bracketedPasteMode == true) else { return false }
         onProcessInputSent?()
         didSendLastInput = true
         return true

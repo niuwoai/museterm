@@ -141,4 +141,29 @@ final class TerminalProjectLayoutTests: XCTestCase {
         snapshot.projectLayout = layout
         XCTAssertThrowsError(try snapshot.restoredProjectLayout(terminalIDs: [UUID()], defaultName: "P"))
     }
+
+    func testClosingLastTabInProjectAutomaticallyRemovesEmptyProject() throws {
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        let firstTab = try XCTUnwrap(workspace.selectedTab)
+        let firstProjectID = try XCTUnwrap(workspace.projectLayout.selectedProjectID)
+
+        let secondProjectID = try workspace.createProject(name: "second-project")
+        let secondTab = try XCTUnwrap(workspace.selectedTab)
+        XCTAssertEqual(workspace.projectLayout.projects.count, 2)
+        XCTAssertEqual(workspace.projectLayout.selectedProjectID, secondProjectID)
+
+        // Add a second tab to the second project: closing one tab must keep the project.
+        let extraTab = workspace.newTab()
+        XCTAssertEqual(workspace.projectLayout.projects.first(where: { $0.id == secondProjectID })?.tabs.count, 2)
+        XCTAssertTrue(workspace.close(extraTab, skipConfirmation: true))
+        XCTAssertEqual(workspace.projectLayout.projects.count, 2)
+        XCTAssertEqual(workspace.projectLayout.projects.first(where: { $0.id == secondProjectID })?.tabs.count, 1)
+
+        // Closing the last remaining tab in the second project must remove the empty project.
+        XCTAssertTrue(workspace.close(secondTab, skipConfirmation: true))
+        XCTAssertEqual(workspace.projectLayout.projects.map(\.id), [firstProjectID])
+        XCTAssertEqual(workspace.projectLayout.selectedProjectID, firstProjectID)
+        XCTAssertEqual(workspace.selectedID, firstTab.id)
+        try workspace.projectLayout.validate()
+    }
 }

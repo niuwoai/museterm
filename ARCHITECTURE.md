@@ -1,9 +1,45 @@
 # MuseTerm 架构
 
-> 当前版本：v1.266.0-rc1
+> 当前版本：v1.274.1
 
 MuseTerm 是 macOS SwiftUI/AppKit 应用。SwiftTerm 负责终端渲染；独立 Runtime 可以持有 PTY、会话和回放，让关闭界面不必终止终端进程。Runtime 的升级与兼容边界见 [运行时升级](docs/UPGRADING_QTERM_RUNTIME.md) 和 [事件与等待契约](docs/RUNTIME_EVENTS_WAIT.md)。产品功能及 CLI 分发见 [产品概览](PRODUCT_OVERVIEW.md)。
 
+## 移动接入生命周期与标签目录
+
+移动接入由 App 级 `MobileLANGatewayManager` 管理。用户意愿（`mobileLAN.accessRequested`）、连接方式和防闲置睡眠偏好分别持久化；启动时仅在用户意愿仍开启时恢复探测与网关，异常退出按有上限的指数退避重试，关闭开关清除授权代次并停止子进程。启用时关闭终端窗口只隐藏窗口，保留工作区与工具桥。完整决策见 [移动接入续启与标签目录](docs/decisions/2026-12-07-mobile-continuity.md)。
+
+标签目录由已认证的网关连接通过 `push_tabs` 推送最小投影（标签 UUID、标题、运行状态、选择状态、Agent 类型/活动），手机专用 MCP 在 `capabilities.experimental.museterm_terminal_tabs` 中声明 `list_tabs` / `create_mobile_tab` 能力；`create_mobile_tab` 不在模型可发现工具清单中，Mac 再次校验手机身份与设备授权，只能在用户主目录创建系统 Shell，稳定 UUID 避免重复创建。网关运行时 token 走 0600 临时文件与内存授权，不依赖 Login Keychain ACL。发送终端文本、按键、接管及普通 WillDeep 会话历史均未开放。
+
+## 发布质量检查
+
+GitHub Actions 的 Release Checks 仅执行 Ruby 元数据／标签检查与回归测试，以 `contents: read` 运行并上传 JSON／Markdown 报告。PR 校验 head 树；历史标签手动检查由默认分支校验器读取独立标签检出，校验版本全等、干净树和默认分支祖先关系。签名、公证、安装包上传、appcast 和 GitHub Release 继续由 new83d 唯一发布引擎处理，CI 不持有发布凭据或写入 Release。操作说明见 [发布说明](docs/RELEASING.md)。
+
+## 分支策略
+
+MuseTerm 只维护 `main`：功能、修复、文档与发布准备均通过 feature 分支 + PR 合入 `main`；`develop` 停止接收提交，仅在需要时快进到 `main`。详见 [分支策略](docs/BRANCH_POLICY.md)。
+
+## 文件传输
+
+主 App 在当前终端连接上桥接本机和远端的 rz/sz。上传使用 `sz -b -e -vv -w 32768 --`，转义控制字节并限制未被接收端确认的字节窗口。单个后台 stdout 读取器按最多 16 KiB 分块读取；每块等待 `sendBackend` 回调确认后才继续读取，让本机管道产生背压。拒绝或确认超时立即停止本机发送器，不静默跳过分块。该分块上限也给 JSON Base64 编码最坏膨胀保留空间。每次手动传输生成独立 READY/MISSING/MOSH/DONE 标记；独立 `sh -c` 子进程以分段 printf 输出它们并在 EXIT 时输出 DONE，避免当前 shell 语法差异。失败恢复等待取消发送确认后再计时，DONE 后立即释放同批 shell 输出；恢复未获确认时保留原始错误并追加提示。旧传输令牌不能继续写入新传输。原生表示层与控制器分文件存放，以保持单文件不超过 3000 行。
+
+传输统计来自独立 stderr 流，显式启用本机 sz/rz 的 `-vv`。解析器按 CR/LF 完整记录顺序消费并保留 UTF-8 尾部、当前文件总量和平均 BPS，上传另以所选文件元数据补全总量；主界面更新最多 10 Hz，进程退出前须排空统计与协议两个流。界面先收集远端路径，再选择本地文件夹；下载结果以不覆盖已有文件的移动落盘，名称冲突时递增序号，并展示实际保存文件名。
+
+## MCP 身份、传输与终端执行上下文
+
+`refresh_state` 读取标签、终端尺寸、隧道状态与 Agent 签名；只有最近一次成功落盘的签名和快照序号仍匹配、且 `state.json` 仍是权限 `0600` 的普通文件时，才等待串行写入队列排空并仅更新时间戳，避免反复生成、脱敏和写出完整快照。其余情况，包括签名变化、写盘失败或文件缺失／被替换，都会重新生成并原子写出脱敏快照，客户端收到响应后读取状态文件。目录 watcher 不对已经同步发布的刷新或移动标签创建再强制写第二次；其他请求的已有强制刷新行为不变。
+
+CLI/MCP 的工具桥按 principal 鉴权：旧 Keychain 配对保留既有行为；独立 token 记录有效期、传输范围、工具权限、录制 UUID 策略与目标上下文策略，文件仅保存 bearer 摘要。stdio 可通过环境 bearer 使用 token，HTTP 入口为 `MCPHTTPManager` 管理的 loopback Streamable HTTP（`2025-11-25`，JSON 或有限 SSE，逐请求鉴权与会话隔离），默认关闭。
+
+终端安全上下文由录制显式标记与按实际 SSH 配置目标匹配的 hook 规则合并，存于 runtime 独立的权威状态（绑定 tab UUID／generation／revision）。受限 token 在上下文冲突或 unknown 时拒绝；写入前持久化标记，冲突时撤销租约并清空待写队列；重连保留标记并降为 unknown，仅本机显式确认可清除。
+
+## 受控密钥操作
+
+`secret_use` 只接受本机注册的操作模板（绝对程序、固定参数、白名单参数、声明 binding slot、超时与可选输出投影）。App 读取引用对应的明文，经 value-free 审批绑定 tab UUID／generation／control epoch／模板版本／策略版本后，通过 runtime 的受保护 stdin 通道交给模板；明文不进 argv、shell、录制、回放、剪贴板、请求文件、日志或模型结果。runtime 默认只返回固定状态，原始 stdout/stderr 不可见。`secret_capture_kubernetes` 目前 fail-closed：现有 runtime 无法证明与已登录 tab 的集群身份绑定，返回 `protected_channel_unavailable`，不以本机 kubeconfig 或 shell 输出替代。
+
+## AI 控制租约
+
+Runtime 使用单调时钟管理 120 秒租约，AI 输入与显式续租刷新期限；普通输出、事件等待和状态查询不续租。App 按同一 generation 内的 revision 单调投影会话状态，所有回调入口都拒绝更旧的状态，避免乱序 Agent 响应覆盖接管／释放／续租。接管与续租的主线程 ACK 完成前检查当前 generation、controlEpoch、owner 和到期时间，已被较新释放状态取代的成功响应不能继续报告成功。该检查不重新接管、不延长后台租约。
+
 ## 模型工具与密钥管理
 
-CLI/MCP 走现有本机工具桥。App 发布脱敏的工具快照，并接收结构化请求；会话后台和普通 PTY 不承载受管密钥的投递。密钥值留在主 App 的 Data Protection Keychain 服务及逐次 Touch ID 授权的原生管理流程中。模型可以请求生成；请求只含名称等元数据，响应只含状态和不可兑换明文的引用。固定接收端代用和专用输入通道不属于当前共同层。完整数据边界、签名配置和验收见 [密钥读写边界](docs/MUSETERM_SECRET_BOUNDARY.md)。
+CLI/MCP 走现有本机工具桥。App 发布脱敏的工具快照，并接收结构化请求；会话后台和普通 PTY 不承载受管密钥的投递。「密钥」和快捷录制的受保护输入共用 MuseTerm 私有 AES-GCM 库，`vault.json` 在同一原子快照中保存录制引用与密文；完整录制引用在文件锁内校验，仍被引用的密钥不能删除。WillDeep 旧数据只读导入，原文件不修改；首次导入可读取旧录制服务的钥匙串值，缺失值保留未解析别名，回放遇到该步骤即停止，用户可重新绑定或删除步骤。未能持久化的录制独立保留为窗口内草稿，可手动重试，不进入工具快照。Touch ID 验证 App 内的敏感操作，不保护磁盘上的解密密钥；设置页查看／复制的同一条目可使用固定 60 秒应用内授权窗口，缓存仅保存 UUID 与单调截止时间。其他读取和所有写操作保持新建 LAContext、禁用设备解锁复用及一次性操作授权。页面退出、失活、睡眠、库变更、取消和失败撤销该窗口。明文选区由只读 NSTextView 拦截复制与剪贴板导出，统一使用本机、隐匿／临时标记和 15 秒所有权清理；Services 与拖出选区不导出明文；插件沙箱禁止访问该目录。模型可以请求生成；请求只含名称等元数据，响应只含状态和不可兑换明文的引用。固定接收端代用和专用输入通道不属于当前共同层。完整数据边界、升级行为和验收见 [密钥读写边界](docs/MUSETERM_SECRET_BOUNDARY.md)。

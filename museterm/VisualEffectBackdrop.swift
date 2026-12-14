@@ -25,8 +25,8 @@ enum TerminalWindowCloseState {
     static var isAppTerminating = false
 }
 
-/// 弱引用记录「主终端窗口 -> 工作区」映射，供菜单命令在 @FocusedValue 滞后或失效时也能精确区分
-/// 主终端窗口与次级窗口（设置、关于、预览、悬浮窗等）。
+/// 弱引用记录「主终端窗口 -> 工作区」映射，供菜单命令与 Dock 重开精确复用主终端窗口，
+/// 同时把主终端窗口与次级窗口（设置、关于、预览、悬浮窗等）区分开。
 final class TerminalMainWindowRegistry {
     static let shared = TerminalMainWindowRegistry()
 
@@ -44,6 +44,21 @@ final class TerminalMainWindowRegistry {
         guard let window else { return nil }
         return workspacesByWindow.object(forKey: window)
     }
+
+    @MainActor
+    func reopenHiddenWindowIfNeeded() -> Bool {
+        let enumerator = workspacesByWindow.keyEnumerator()
+        while let window = enumerator.nextObject() as? NSWindow {
+            guard let workspace = workspacesByWindow.object(forKey: window) else { continue }
+            if workspace.tabs.isEmpty {
+                workspace.newTab()
+            }
+            window.makeKeyAndOrderFront(nil)
+            TerminalToolBridge.shared.attachIfDifferent(workspace: workspace)
+            return true
+        }
+        return false
+    }
 }
 
 final class TerminalWindowCloseCoordinator: NSObject, NSWindowDelegate {
@@ -53,6 +68,7 @@ final class TerminalWindowCloseCoordinator: NSObject, NSWindowDelegate {
     private var delegateObservation: NSKeyValueObservation?
     private var isWindowClosing = false
     private var isReassigningDelegate = false
+    var isMobileAccessActive: () -> Bool = { MobileLANGatewayManager.shared.accessRequested }
 
     func bind(workspace: TerminalWorkspace) {
         self.workspace = workspace
@@ -64,19 +80,23 @@ final class TerminalWindowCloseCoordinator: NSObject, NSWindowDelegate {
         }
     }
 
-    // 最后一个标签关闭后关掉宿主窗口；App 配置了 last-window-closed 即退出，
-    // 因此关闭最后一个窗口等价于退出 App，多窗口时只影响当前窗口。
+    // 最后一个标签关闭后关掉宿主窗口；移动端接入启用时隐藏窗口并保留 App 与网关在线。
     private func closeWindowAfterLastTabClosed() {
+        let keepAlive = isMobileAccessActive()
         guard let window = configuredWindow else {
-            NSApp.terminate(nil)
+            if !keepAlive { NSApp.terminate(nil) }
             return
         }
         // 关闭请求可能来自 windowShouldClose 委托内部，异步执行避免重入。
         DispatchQueue.main.async { [weak self, weak window] in
             guard let self, let window else { return }
             guard self.workspace?.tabs.isEmpty ?? true else { return }
-            self.isWindowClosing = true
-            window.close()
+            if self.isMobileAccessActive() {
+                window.orderOut(nil)
+            } else {
+                self.isWindowClosing = true
+                window.close()
+            }
         }
     }
 
@@ -149,9 +169,22 @@ final class TerminalWindowCloseCoordinator: NSObject, NSWindowDelegate {
         return super.forwardingTarget(for: aSelector)
     }
 
+    func windowDidBecomeKey(_ notification: Notification) {
+        if let workspace {
+            Task { @MainActor in
+                TerminalToolBridge.shared.attachIfDifferent(workspace: workspace)
+            }
+        }
+        forwardedDelegate?.windowDidBecomeKey?(notification)
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         let shouldClose = handleWindowCloseRequest(eventTimestamp: NSApp.currentEvent?.timestamp)
         guard shouldClose else { return false }
+        if !TerminalWindowCloseState.isAppTerminating && isMobileAccessActive() {
+            sender.orderOut(nil)
+            return false
+        }
         if let forwardedResult = forwardedDelegate?.windowShouldClose?(sender) {
             return forwardedResult
         }

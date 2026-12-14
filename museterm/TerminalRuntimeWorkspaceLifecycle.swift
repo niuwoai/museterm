@@ -7,6 +7,7 @@ final class TerminalRuntimeWorkspaceLifecycle {
     private struct Entry { weak var workspace: TerminalWorkspace? }
     private var entries: [UUID: Entry] = [:]
     private var claimed: Set<UUID> = []
+    private var mergedRecords: [UUID: Set<UUID>] = [:]
     private var pending: [UUID: DispatchWorkItem] = [:]
     private var renderedPending: [UUID: DispatchWorkItem] = [:]
     private static let persistenceDelay: TimeInterval = 0.3
@@ -24,11 +25,16 @@ final class TerminalRuntimeWorkspaceLifecycle {
     func makeWorkspace(automaticallyStartProcesses: Bool = true) -> TerminalWorkspace {
         guard enabled else { return TerminalWorkspace(automaticallyStartProcesses: automaticallyStartProcesses) }
         var recovered: TerminalRuntimeWorkspaceRecord?
+        var extra: [(UUID, TerminalRuntimeWorkspaceRecord)] = []
         var failed = false
         do {
-            for id in try store.recordIDs() where !claimed.contains(id) {
+            for id in recordsByRecency() where !claimed.contains(id) {
                 claimed.insert(id)
-                do { recovered = try store.load(id); break }
+                do {
+                    let record = try store.load(id)
+                    if recovered == nil { recovered = record }
+                    else { extra.append((id, record)) }
+                }
                 catch { failed = true; NSLog("MuseTerm retained an unreadable workspace recovery record") }
             }
         } catch { failed = true; NSLog("MuseTerm could not read workspace recovery directory") }
@@ -37,8 +43,31 @@ final class TerminalRuntimeWorkspaceLifecycle {
         workspace.runtimeRecoveryIssue = failed
         for session in workspace.sessionRegistry.sessions.values { session.runtimeRecoveryRoot = root }
         attach(workspace)
+        // The app runs a single terminal window. Any other saved workspace belongs
+        // to a window that will never be recreated, so fold its terminals in now
+        // rather than reserving them forever.
+        for (id, record) in extra {
+            let terminals = Set(record.snapshot.tabs.compactMap(\.terminalID))
+            if terminals.isSubset(of: Set(workspace.sessionRegistry.sessions.keys))
+                || workspace.mergeRuntimeRecord(record, root: root) {
+                mergedRecords[workspace.runtimeWorkspaceID, default: []].insert(id)
+            }
+        }
         discoverOrphans(in: workspace)
         return workspace
+    }
+
+    /// Newest record first: it is the workspace the user actually used last.
+    private func recordsByRecency() -> [UUID] {
+        let ids = (try? store.recordIDs()) ?? []
+        let directory = store.directory
+        return ids.sorted { lhs, rhs in
+            let left = (try? FileManager.default.attributesOfItem(
+                atPath: directory.appendingPathComponent("\(lhs.uuidString).json").path)[.modificationDate] as? Date) ?? .distantPast
+            let right = (try? FileManager.default.attributesOfItem(
+                atPath: directory.appendingPathComponent("\(rhs.uuidString).json").path)[.modificationDate] as? Date) ?? .distantPast
+            return left > right
+        }
     }
 
     private func discoverOrphans(in workspace: TerminalWorkspace) {
@@ -154,7 +183,16 @@ final class TerminalRuntimeWorkspaceLifecycle {
         pending[workspace.runtimeWorkspaceID] = nil
         renderedPending[workspace.runtimeWorkspaceID]?.cancel()
         renderedPending[workspace.runtimeWorkspaceID] = nil
-        if workspace.sessionRegistry.sessions.isEmpty { try store.remove(workspace.runtimeWorkspaceID) }
-        else { try store.save(workspace.runtimeWorkspaceRecord()) }
+        if workspace.sessionRegistry.sessions.isEmpty {
+            try store.remove(workspace.runtimeWorkspaceID)
+            mergedRecords[workspace.runtimeWorkspaceID] = nil
+        } else {
+            try store.save(workspace.runtimeWorkspaceRecord())
+            // Only retire merged records after the surviving workspace containing
+            // their terminals is durable. A failed save keeps them for next launch.
+            for recordID in mergedRecords.removeValue(forKey: workspace.runtimeWorkspaceID) ?? [] {
+                try? store.remove(recordID)
+            }
+        }
     }
 }

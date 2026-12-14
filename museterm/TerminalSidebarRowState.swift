@@ -13,10 +13,13 @@ final class TerminalSidebarRowState: ObservableObject {
         var labels: Labels
         var shellName: String?
         var agent: TerminalAgentBadge.Presentation?
+        var agentSessionTitle: String? = nil
+        var contextTags: [String] = []
         var isRunning: Bool
         var hasUnreadAttention: Bool
         var hasActiveTunnel: Bool
         var isAIControlled: Bool
+        var canManuallyReconnectSSH: Bool = false
     }
 
     let id: UUID
@@ -32,5 +35,12 @@ final class TerminalSidebarRowState: ObservableObject {
     func update<Field: Equatable>(_ keyPath: WritableKeyPath<Value, Field>, to newValue: Field) {
         guard value[keyPath: keyPath] != newValue else { return }
         value[keyPath: keyPath] = newValue
+    }
+
+    func update(_ mutate: (inout Value) -> Void) {
+        var next = value
+        mutate(&next)
+        guard next != value else { return }
+        value = next
     }
 }

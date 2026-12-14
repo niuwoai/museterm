@@ -163,14 +163,19 @@ final class TerminalRuntimeWorkspaceTests: XCTestCase {
         XCTAssertNotEqual(second.runtimeWorkspaceID, id)
     }
 
-    func testDifferentWindowsClaimDifferentRecordsWithoutDuplicatingTerminals() throws {
+    func testSavedWorkspaceRecordsAreMergedIntoOneWindowWithoutDuplicatingTerminals() throws {
         let store = TerminalRuntimeWorkspaceStore(root: root)
         let a = workspace(), b = workspace()
+        let aTabIDs = Set(a.tabs.map(\.id)), bTabIDs = Set(b.tabs.map(\.id))
         try store.save(a.runtimeWorkspaceRecord()); try store.save(b.runtimeWorkspaceRecord())
         let lifecycle = TerminalRuntimeWorkspaceLifecycle(root: root, enabled: true)
         let recoveredA = lifecycle.makeWorkspace(automaticallyStartProcesses: false)
         let recoveredB = lifecycle.makeWorkspace(automaticallyStartProcesses: false)
-        XCTAssertEqual(Set([recoveredA.runtimeWorkspaceID, recoveredB.runtimeWorkspaceID]), Set([a.runtimeWorkspaceID, b.runtimeWorkspaceID]))
+        // The app runs one terminal window. A second saved workspace is folded into the first
+        // recovered window; the next window starts empty instead of duplicating terminals.
+        XCTAssertEqual(recoveredA.runtimeWorkspaceID, b.runtimeWorkspaceID)
+        XCTAssertEqual(Set(recoveredA.tabs.map(\.id)), aTabIDs.union(bTabIDs))
+        XCTAssertTrue(recoveredB.tabs.isEmpty)
         XCTAssertTrue(Set(recoveredA.tabs.map(\.id)).isDisjoint(with: recoveredB.tabs.map(\.id)))
     }
 

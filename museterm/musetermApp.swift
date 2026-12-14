@@ -10,7 +10,16 @@ import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AppIconManager.apply(TerminalPreferences.savedAppIcon(from: .standard))
+        SomeIMUpdateController.shared.start()
         PerformanceWatchdog.shared.start(isActive: NSApp.isActive)
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            MobileLANGatewayManager.shared.restoreAccessAfterLaunch()
+        }
+        // Opt-in HTTP transport: restore the user's saved choice on launch.
+        Task { @MainActor in
+            if MCPHTTPManager.shared.isEnabled { await MCPHTTPManager.shared.start() }
+        }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -21,9 +30,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PerformanceWatchdog.shared.setActive(false)
     }
 
-    // 用户明确关闭所有窗口后退出 App；Cmd+W 在终端窗口内只关闭当前标签。
+    // 移动端接入启用时，即使没有窗口也留在后台；用户仍可用 Cmd+Q 退出。
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        !MobileLANGatewayManager.shared.accessRequested
+    }
+
+    // 移动端接入隐藏主窗口后，从 Dock 重新打开时优先恢复原窗口，避免额外生成第二个工作区窗口。
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !flag else { return true }
+        return !TerminalMainWindowRegistry.shared.reopenHiddenWindowIfNeeded()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -41,6 +56,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         PerformanceWatchdog.shared.stop()
+        // Closing the mobile-access gateway invalidates every temporary pairing
+        // before the process exits.
+        MobileLANGatewayManager.shared.shutdown()
         // Closing a floating window during teardown must still detach its PTY.
         TerminalWindowCloseState.isAppTerminating = true
     }
@@ -57,7 +75,6 @@ struct musetermApp: App {
         TerminalToolAccessTestFixture.configure(preferences)
         #endif
         _preferences = StateObject(wrappedValue: preferences)
-        SomeIMUpdateController.shared.start()
         PerformanceWatchdog.shared.observe(preferences)
     }
 

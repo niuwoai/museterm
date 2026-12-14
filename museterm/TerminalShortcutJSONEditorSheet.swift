@@ -1,5 +1,16 @@
 import SwiftUI
 
+struct TerminalShortcutJSONStepID: Hashable {
+    let recordingID: UUID
+    let eventID: UUID
+}
+
+enum TerminalShortcutJSONPasswordChange {
+    case set(Data, appendingReturn: Bool)
+    case bind(MuseTermSecretEntry, appendingReturn: Bool)
+    case unlink
+}
+
 struct TerminalShortcutJSONEditorSheet: View {
     @State private var text: String
     @State private var errorMessage = ""
@@ -7,11 +18,15 @@ struct TerminalShortcutJSONEditorSheet: View {
     @State private var passwordText = ""
     @State private var appendReturnToPassword = true
     @State private var passwordMessage = ""
+    @State private var passwordChanges: [TerminalShortcutJSONStepID: TerminalShortcutJSONPasswordChange] = [:]
+    @State private var availableSecrets: [MuseTermSecretEntry] = []
+    @State private var selectedSecretID: UUID?
 
     let onCancel: () -> Void
-    let onSave: (String) throws -> Void
+    let onSave: (String, [TerminalShortcutJSONStepID: TerminalShortcutJSONPasswordChange]) throws -> Void
 
-    init(initialText: String, onCancel: @escaping () -> Void, onSave: @escaping (String) throws -> Void) {
+    init(initialText: String, onCancel: @escaping () -> Void,
+         onSave: @escaping (String, [TerminalShortcutJSONStepID: TerminalShortcutJSONPasswordChange]) throws -> Void) {
         _text = State(initialValue: initialText)
         self.onCancel = onCancel
         self.onSave = onSave
@@ -53,7 +68,7 @@ struct TerminalShortcutJSONEditorSheet: View {
                 Button(L10n.string("action.cancel"), action: onCancel)
                 Button(L10n.string("action.save")) {
                     do {
-                        try onSave(text)
+                        try onSave(text, passwordChanges)
                     } catch {
                         errorMessage = error.localizedDescription
                     }
@@ -62,6 +77,11 @@ struct TerminalShortcutJSONEditorSheet: View {
             }
         }
         .padding(18)
+        .task {
+            do { availableSecrets = try await MuseTermSecretVault.shared.list() }
+            catch { passwordMessage = error.localizedDescription }
+            syncSelectedPassword()
+        }
         .onAppear(perform: syncSelectedPassword)
         .onChange(of: text) { _ in syncSelectedPassword() }
         .onChange(of: selectedPasswordID) { _ in refreshPasswordMessage() }
@@ -113,6 +133,21 @@ struct TerminalShortcutJSONEditorSheet: View {
                 }
                 .labelsHidden()
                 .frame(maxWidth: .infinity)
+
+                if !availableSecrets.isEmpty {
+                    Picker(L10n.string("shortcut.password.bind_existing"), selection: $selectedSecretID) {
+                        Text(L10n.string("shortcut.password.choose_existing")).tag(Optional<UUID>.none)
+                        ForEach(availableSecrets) { entry in
+                            Text(entry.name + (entry.references.isEmpty ? "" : " · " + L10n.format("secrets.references.count", entry.references.count)))
+                                .tag(Optional(entry.id))
+                        }
+                    }
+                    .labelsHidden()
+                    Button(L10n.string("shortcut.password.bind_existing")) {
+                        bindSelectedSecret()
+                    }
+                    .disabled(selectedSecretID == nil)
+                }
 
                 SecureField(L10n.string("shortcut.password.value"), text: $passwordText)
                     .textFieldStyle(.roundedBorder)
@@ -192,9 +227,13 @@ struct TerminalShortcutJSONEditorSheet: View {
             passwordMessage = ""
             return
         }
-        passwordMessage = TerminalShortcutStore.protectedInputHasValue(account: input.account)
-            ? L10n.string("shortcut.password.stored")
-            : L10n.string("shortcut.password.not_stored")
+        if passwordChanges.keys.contains(TerminalShortcutJSONStepID(recordingID: input.shortcutID, eventID: input.eventID)) {
+            passwordMessage = L10n.string("shortcut.password.pending")
+        } else {
+            passwordMessage = TerminalShortcutStore.protectedInputHasValue(account: input.account)
+                ? L10n.string("shortcut.password.stored")
+                : L10n.string("shortcut.password.not_stored")
+        }
     }
 
     private func saveSelectedPassword() {
@@ -203,16 +242,25 @@ struct TerminalShortcutJSONEditorSheet: View {
             passwordMessage = L10n.string("shortcut.password.empty_value")
             return
         }
-        if TerminalShortcutStore.saveProtectedInput(passwordText, account: input.account, appendingReturn: appendReturnToPassword) {
-            passwordText = ""
-            passwordMessage = L10n.format("shortcut.password.saved", passwordLabel(for: input))
-        }
+        passwordChanges[TerminalShortcutJSONStepID(recordingID: input.shortcutID, eventID: input.eventID)] =
+            .set(Data(passwordText.utf8), appendingReturn: appendReturnToPassword)
+        passwordText = ""
+        passwordMessage = L10n.format("shortcut.password.saved", passwordLabel(for: input))
+    }
+
+    private func bindSelectedSecret() {
+        guard let input = selectedProtectedInput, let selectedSecretID,
+              let entry = availableSecrets.first(where: { $0.id == selectedSecretID }) else { return }
+        passwordChanges[TerminalShortcutJSONStepID(recordingID: input.shortcutID, eventID: input.eventID)] =
+            .bind(entry, appendingReturn: appendReturnToPassword)
+        passwordText = ""
+        passwordMessage = L10n.format("shortcut.password.bound", entry.name)
     }
 
     private func clearSelectedPassword() {
         guard let input = selectedProtectedInput else { return }
-        TerminalShortcutStore.deleteProtectedInput(account: input.account)
+        passwordChanges[TerminalShortcutJSONStepID(recordingID: input.shortcutID, eventID: input.eventID)] = .unlink
         passwordText = ""
-        passwordMessage = L10n.format("shortcut.password.cleared", passwordLabel(for: input))
+        passwordMessage = L10n.format("shortcut.password.unlink_staged", passwordLabel(for: input))
     }
 }

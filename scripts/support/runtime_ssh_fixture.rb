@@ -10,7 +10,7 @@ require "shellwords"
 class RuntimeSSHFixture
   attr_reader :root, :port
 
-  def initialize(force_shell: false)
+  def initialize(force_shell: false, interactive_shell: false)
     @root = Dir.mktmpdir(".qssh-fixture-", File.expand_path("../..", __dir__))
     @mutex = Mutex.new
     @connections = []
@@ -30,7 +30,11 @@ class RuntimeSSHFixture
         "KbdInteractiveAuthentication no", "UsePAM no", "PermitRootLogin no", "StrictModes yes", "PermitTTY yes",
         "AllowTcpForwarding no", "X11Forwarding no", "PermitTunnel no", "PermitUserRC no", "LogLevel ERROR",
         "SetEnv HOME=#{root} ZDOTDIR=#{root}"]
-      if force_shell
+      if interactive_shell
+        write("bashrc", "export PATH=/opt/homebrew/bin:/usr/bin:/bin\nPS1='__SSH_INTERACTIVE__ '\nstty sane echo\n")
+        config << "ForceCommand /bin/bash --noprofile --rcfile #{root}/bashrc -i"
+        config << "SetEnv SHELL=/bin/bash"
+      elsif force_shell
         write("profile_shell.sh", 'stty sane echo; printf "__PROFILE_SHELL_%s\n" "$$"; while IFS= read -r line; do eval "$line"; done' + "\n")
         config << "ForceCommand /bin/sh #{root}/profile_shell.sh"
         config << "SetEnv SHELL=/bin/sh"

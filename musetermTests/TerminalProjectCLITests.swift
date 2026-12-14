@@ -59,7 +59,7 @@ final class TerminalProjectCLITests: XCTestCase {
             try await Task.sleep(nanoseconds: 25_000_000)
         }
         bridge.stop()
-        let definitions = try XCTUnwrap(MuseTermCLIInstaller.script.components(separatedBy: "\ncommand = ARGV.shift").first)
+        let definitions = MuseTermCLIInstaller.scriptDefinitions
         let body = """
         def access_token; "timeout-fixture-only"; end
         failed = begin
@@ -123,7 +123,7 @@ final class TerminalProjectCLITests: XCTestCase {
         XCTAssertEqual(disabled["error"] as? String, "project_access_denied")
         XCTAssertEqual(workspace.projectLayout.projects.count, 1)
         preferences.toolBridgeWritesEnabled = true
-        let definitions = try XCTUnwrap(MuseTermCLIInstaller.script.components(separatedBy: "\ncommand = ARGV.shift").first)
+        let definitions = MuseTermCLIInstaller.scriptDefinitions
         let body = """
         def access_token; raise "Read accessed credentials"; end
         baseline = project_tool({"operation" => "list"})

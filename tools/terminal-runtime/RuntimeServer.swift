@@ -12,11 +12,13 @@ private final class RuntimeClient {
     var subscriptionAgent: TerminalAgentSnapshot?
     var subscriptionControlEpoch: UUID?
     var subscriptionControlExpiresAt: Date?
+    var subscriptionPendingInputBytes: Int?
     var subscriptionPublishedAt = ProcessInfo.processInfo.systemUptime
     var subscriptionAttention: [TerminalAttentionItem] = []
     var disconnected = false
     var disconnectReason: String? = nil
     var lastAction: TerminalRuntimeAction? = nil
+    var pendingInputRequestID: UUID? = nil
     init(fd: Int32) { self.fd = fd }
     deinit { Darwin.close(fd) }
 }
@@ -34,6 +36,7 @@ final class RuntimeServer {
     private var disconnects: [TerminalRuntimeDisconnectDiagnostic] = []
     private var replies: [UUID: TerminalRuntimeResponse] = [:]
     private var replyOrder: [UUID] = []
+    private var replyExecutionScopes: [UUID: String] = [:]
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
     private lazy var waits = TerminalWaitCoordinator(events: events, target: { [weak self] id in
@@ -42,6 +45,7 @@ final class RuntimeServer {
                                           commands: session.commandLedger.snapshots)
     }, attention: { [weak self] in self?.attention.activeItems ?? [] }, monitoringEnabled: { true })
     private static let pollMilliseconds: Int32 = 50
+    private static let activeInputPollMilliseconds: Int32 = 10
     private static let maximumRememberedRequests = 1_024
 
     init(root: URL) throws {
@@ -56,13 +60,16 @@ final class RuntimeServer {
     func run() throws {
         while true {
             maintainProcesses()
+            maintainPendingAIInputs()
+            deliverSettledAIInputs()
             nativeBridge.process(sessions: sessions)
             var descriptors = [pollfd(fd: socket.fd, events: Int16(POLLIN), revents: 0)]
             descriptors += clients.values.map { pollfd(fd: $0.fd,
                 events: Int16(POLLIN) | ($0.outgoing.isEmpty ? 0 : Int16(POLLOUT)), revents: 0) }
             descriptors += sessions.values.filter { $0.fd >= 0 }.map { pollfd(fd: $0.fd,
-                events: Int16(POLLIN) | ($0.pendingInput.isEmpty ? 0 : Int16(POLLOUT)), revents: 0) }
-            let ready = Darwin.poll(&descriptors, nfds_t(descriptors.count), Self.pollMilliseconds)
+                events: Int16(POLLIN) | ($0.wantsPollOut ? Int16(POLLOUT) : 0), revents: 0) }
+            let pollTimeout = sessions.values.contains { $0.hasPendingAIInput } ? Self.activeInputPollMilliseconds : Self.pollMilliseconds
+            let ready = Darwin.poll(&descriptors, nfds_t(descriptors.count), pollTimeout)
             if ready < 0 {
                 if errno == EINTR { continue }
                 throw RuntimeFailure.unavailable
@@ -73,15 +80,72 @@ final class RuntimeServer {
                 else if let session = sessions.values.first(where: { $0.fd == descriptor.fd }) {
                     do {
                         if descriptor.revents & Int16(POLLIN | POLLHUP | POLLERR) != 0 { try session.readOutput() }
-                        if descriptor.revents & Int16(POLLOUT) != 0 { try session.flushInput() }
+                        if descriptor.revents & Int16(POLLOUT) != 0 {
+                            let clientFD = session.pendingAIInputClientFD
+                            if try session.flushInput() > 0, let clientFD {
+                                clients[clientFD]?.lastProgress = ProcessInfo.processInfo.systemUptime
+                            }
+                        }
+                    } catch RuntimeFailure.contextDenied {
+                        // Execution policy revoked mid-write; releaseControl already discarded
+                        // pendingInput and settled the pending AI request without closing the tab.
                     } catch { session.close() }
                 }
             }
+            maintainPendingAIInputs()
+            deliverSettledAIInputs()
             for session in sessions.values { session.restoreReplayRedrawIfDue() }
             publishSubscriptions()
             expireClients()
             if shutdownRequested && sessions.isEmpty && retired.isEmpty && waits.pendingCount == 0 && waits.completions.isEmpty
                 && clients.values.allSatisfy({ $0.outgoing.isEmpty }) { return }
+        }
+    }
+
+    private func maintainPendingAIInputs() {
+        for session in sessions.values {
+            guard let clientFD = session.pendingAIInputClientFD else { continue }
+            let clientConnected = clients[clientFD].map { !$0.disconnected } ?? false
+            do {
+                if try session.maintainPendingAIInput(clientConnected: clientConnected) > 0 {
+                    clients[clientFD]?.lastProgress = ProcessInfo.processInfo.systemUptime
+                }
+            } catch RuntimeFailure.contextDenied {
+                // releaseControl already discarded pendingInput and settled the pending AI request.
+            } catch {
+                session.close()
+            }
+        }
+    }
+
+    private func deliverSettledAIInputs() {
+        for session in sessions.values {
+            deliverSettledAIInputs(for: session)
+        }
+    }
+
+    private func deliverSettledAIInputs(for session: RuntimeSession) {
+        for settled in session.takeSettledAIInputs() {
+            guard let client = clients[settled.clientFD], !client.disconnected else { continue }
+            if client.pendingInputRequestID == settled.requestID {
+                client.pendingInputRequestID = nil
+            }
+            var response = makeBaseResponse(id: settled.requestID, action: .input)
+            switch settled.result {
+            case .success(let echoed):
+                response.echoEnabled = echoed
+                response.session = session.info
+                if session.fd >= 0 { response.foregroundPID = tcgetpgrp(session.fd) }
+                response.eventHead = events.cursor
+                remember(response: response, executionScope: settled.executionScope)
+            case .failure(let failure):
+                response.ok = false
+                response.error = failure.rawValue
+                response.session = session.info
+                if session.fd >= 0 { response.foregroundPID = tcgetpgrp(session.fd) }
+                response.eventHead = events.cursor
+            }
+            enqueue(response, on: client)
         }
     }
 
@@ -129,24 +193,28 @@ final class RuntimeServer {
 
     private func processFrames(_ client: RuntimeClient) {
         for _ in 0..<8 {
+            guard client.pendingInputRequestID == nil else { return }
             guard let newline = client.incoming.firstIndex(of: 0x0A) else { return }
             let frame = client.incoming.prefix(upTo: newline)
             guard let request = try? decoder.decode(TerminalRuntimeRequest.self, from: frame) else {
+                NSLog("MuseTerm runtime rejected a frame that did not decode")
                 disconnect(client, reason: "invalid_frame"); return
             }
             client.incoming.removeSubrange(...newline)
             client.lastAction = request.action
-            let response = perform(request)
-            enqueue(response, on: client)
-            if response.ok && request.action == .subscribe {
-                client.subscription = request
-                client.subscriptionCursor = response.cursor
-                client.subscriptionRunning = response.session?.running
-                client.subscriptionAgent = response.session?.agent
-                client.subscriptionControlEpoch = response.session?.controlEpoch
-                client.subscriptionControlExpiresAt = response.session?.controlExpiresAt
-                client.subscriptionPublishedAt = ProcessInfo.processInfo.systemUptime
-                client.subscriptionAttention = response.attention ?? []
+            if let response = perform(request, client: client) {
+                enqueue(response, on: client)
+                if response.ok && request.action == .subscribe {
+                    client.subscription = request
+                    client.subscriptionCursor = response.cursor
+                    client.subscriptionRunning = response.session?.running
+                    client.subscriptionAgent = response.session?.agent
+                    client.subscriptionControlEpoch = response.session?.controlEpoch
+                    client.subscriptionControlExpiresAt = response.session?.controlExpiresAt
+                    client.subscriptionPendingInputBytes = response.session?.pendingInputBytes
+                    client.subscriptionPublishedAt = ProcessInfo.processInfo.systemUptime
+                    client.subscriptionAttention = response.attention ?? []
+                }
             }
             if client.disconnected { return }
         }
@@ -166,20 +234,47 @@ final class RuntimeServer {
         } catch { disconnect(client, reason: "encode_failed") }
     }
 
-    private func perform(_ request: TerminalRuntimeRequest) -> TerminalRuntimeResponse {
-        var response = TerminalRuntimeResponse(serviceEpoch: epoch, id: request.id, action: request.action)
+    private func makeBaseResponse(id: UUID, action: TerminalRuntimeAction) -> TerminalRuntimeResponse {
+        var response = TerminalRuntimeResponse(serviceEpoch: epoch, id: id, action: action)
         response.features = [TerminalRuntimeLimits.restartExitedFeature, TerminalRuntimeLimits.agentToolsFeature,
+            TerminalRuntimeLimits.bindAgentIfUnboundFeature,
                              TerminalRuntimeLimits.eventWaitFeature, TerminalRuntimeLimits.commandLifecycleFeature,
                              TerminalRuntimeLimits.terminalAttentionFeature, TerminalRuntimeLimits.outputGridFeature,
-                             TerminalRuntimeLimits.replayRedrawFeature]
+                             TerminalRuntimeLimits.replayRedrawFeature, TerminalRuntimeLimits.executionContextFeature,
+                             TerminalRuntimeLimits.secretOperationFeature]
+        return response
+    }
+
+    private func remember(response: TerminalRuntimeResponse, executionScope: String) {
+        replies[response.id] = response
+        replyOrder.append(response.id)
+        replyExecutionScopes[response.id] = executionScope
+        if replyOrder.count > Self.maximumRememberedRequests {
+            let removed = replyOrder.removeFirst()
+            replies[removed] = nil
+            replyExecutionScopes[removed] = nil
+        }
+    }
+
+    private func perform(_ request: TerminalRuntimeRequest, client: RuntimeClient) -> TerminalRuntimeResponse? {
+        var response = makeBaseResponse(id: request.id, action: request.action)
         do {
             guard request.protocolVersion == TerminalRuntimeLimits.protocolVersion else {
                 response.ok = false; response.error = "incompatible_protocol"; return response
             }
             if request.action == .hello { return response }
             guard socket.authorizes(request.capability) else { throw RuntimeFailure.invalidCapability }
+            let executionScope = request.executionIdentity.map {
+                "\($0.owner):\($0.policyVersion):\($0.transport.rawValue)"
+            } ?? "native"
             if let previous = replies[request.id] {
-                guard previous.action == request.action else { throw RuntimeFailure.invalidRequest }
+                guard previous.action == request.action, replyExecutionScopes[request.id] == executionScope else {
+                    throw RuntimeFailure.invalidRequest
+                }
+                if request.executionIdentity != nil, ![.releaseControl, .close].contains(request.action) {
+                    guard let id = request.sessionID, let session = sessions[id] else { throw RuntimeFailure.unavailable }
+                    try session.validateExecutionIdentity(request)
+                }
                 return previous
             }
             switch request.action {
@@ -202,6 +297,7 @@ final class RuntimeServer {
             case .readEvents:
                 response.events = try events.read(after: request.eventAfter ?? events.cursor, limit: request.eventLimit ?? 100)
             case .create:
+                guard request.executionIdentity == nil else { throw RuntimeFailure.contextDenied }
                 guard !shutdownRequested else { throw RuntimeFailure.unavailable }
                 guard sessions.count + retired.count < TerminalRuntimeLimits.maximumSessions,
                       let launch = request.launch else { throw RuntimeFailure.resourceLimit }
@@ -214,13 +310,18 @@ final class RuntimeServer {
                 guard let id = request.sessionID, let session = sessions[id] else { throw RuntimeFailure.unavailable }
                 session.refresh()
                 try session.validate(request)
+                if request.executionIdentity != nil,
+                   ![.releaseControl, .close, .observeSSHConnection, .protectedOperation].contains(request.action) {
+                    try session.validateExecutionIdentity(request)
+                }
                 switch request.action {
                 case .configureReminders:
                     guard let policy = request.reminderPolicy else { throw RuntimeFailure.invalidRequest }
                     try session.configureReminders(policy)
-                case .bindAgent:
+                case .bindAgent, .bindAgentIfUnbound:
                     guard session.running, let kind = request.agentKind else { throw TerminalAgentReportError.unavailable }
-                    response.agentGrant = try session.updateAgent { try $0.bind(kind: kind, commandID: request.commandID, now: Date()) }
+                    response.agentGrant = try session.bindAgent(kind: kind, commandID: request.commandID,
+                        onlyIfUnbound: request.action == .bindAgentIfUnbound)
                 case .reportAgent:
                     guard session.running else { throw TerminalAgentReportError.unavailable }
                     guard let report = request.agentReport else { throw TerminalAgentReportError.invalidState }
@@ -234,6 +335,7 @@ final class RuntimeServer {
                     // session and its recovery identity. Never signal a live PTY.
                     let replacement = try RuntimeSession(id: id, launch: launch, nativeRoot: nativeBridge.root, events: events, attention: attention)
                     session.close()
+                    deliverSettledAIInputs(for: session)
                     events.publish(tabID: id, kind: .closed)
                     sessions[id] = replacement
                     events.publish(tabID: id, kind: .registered, location: .mainWindow)
@@ -246,13 +348,30 @@ final class RuntimeServer {
                     response.foregroundPID = foreground
                 case .read, .subscribe:
                     try fillOutput(&response, session: session, after: request.after, includingGrid: request.includeOutputGrid == true)
-                case .input: response.echoEnabled = try session.input(request)
+                case .input:
+                    switch try session.beginInput(request, clientFD: client.fd, executionScope: executionScope) {
+                    case .immediate(let echoed):
+                        response.echoEnabled = echoed
+                    case .deferred:
+                        client.pendingInputRequestID = request.id
+                        return nil
+                    }
                 case .resize: try session.resize(request)
                 case .redrawAfterReplayGap: try session.redrawAfterReplayGap(request)
                 case .acquireControl, .renewControl, .releaseControl: try session.updateControl(request)
+                case .addExecutionContexts, .observeSSHConnection: try session.changeExecutionContext(request)
+                case .protectedOperation:
+                    guard request.executionIdentity?.purpose == .secretUse,
+                          request.controlEpoch == session.controlEpoch,
+                          let protected = request.protectedRequest,
+                          protected.operationID == request.id,
+                          session.running else { throw RuntimeFailure.contextDenied }
+                    try session.authorizeProtectedOperation(request.executionIdentity)
+                    response.protectedResult = RuntimeProtectedOperation.run(protected)
                 case .close:
                     try session.validate(request, control: true)
                     session.close()
+                    deliverSettledAIInputs(for: session)
                     if session.running { retired.append((session.pid, ProcessInfo.processInfo.systemUptime + 3)) }
                     sessions[id] = nil
                     events.publish(tabID: id, kind: .closed)
@@ -262,14 +381,14 @@ final class RuntimeServer {
                     response.session = session.info
                     if session.fd >= 0 { response.foregroundPID = tcgetpgrp(session.fd) }
                 }
-                if [.bindAgent, .reportAgent, .getAgentState].contains(request.action) {
+                if [.bindAgent, .bindAgentIfUnbound, .reportAgent, .getAgentState].contains(request.action) {
                     response.attention = attention.activeItems.filter { $0.tabID == id }
                 }
             }
-            if [.create, .restartExited, .bindAgent, .reportAgent, .input, .resize, .redrawAfterReplayGap, .close,
-                .acquireControl, .renewControl, .releaseControl, .acknowledgeAttention, .configureReminders].contains(request.action) {
-                replies[request.id] = response; replyOrder.append(request.id)
-                if replyOrder.count > Self.maximumRememberedRequests { replies[replyOrder.removeFirst()] = nil }
+            if [.create, .restartExited, .bindAgent, .bindAgentIfUnbound, .reportAgent, .input, .resize, .redrawAfterReplayGap, .close,
+                .acquireControl, .renewControl, .releaseControl, .acknowledgeAttention, .configureReminders,
+                .addExecutionContexts, .observeSSHConnection, .protectedOperation].contains(request.action) {
+                remember(response: response, executionScope: executionScope)
             }
         } catch {
             response.ok = false
@@ -323,6 +442,7 @@ final class RuntimeServer {
                 || !TerminalAgentSnapshot.sameEvidence(session.agentMonitor.snapshot, client.subscriptionAgent)
                 || session.controlEpoch != client.subscriptionControlEpoch
                 || session.leaseExpiresAt != client.subscriptionControlExpiresAt
+                || session.pendingInput.count != client.subscriptionPendingInputBytes
                 || ProcessInfo.processInfo.systemUptime - client.subscriptionPublishedAt >= TerminalRuntimeLimits.subscriptionHeartbeat
                 || currentAttention != client.subscriptionAttention else { continue }
             do {
@@ -334,6 +454,7 @@ final class RuntimeServer {
                 client.subscriptionAgent = session.agentMonitor.snapshot
                 client.subscriptionControlEpoch = session.controlEpoch
                 client.subscriptionControlExpiresAt = session.leaseExpiresAt
+                client.subscriptionPendingInputBytes = session.pendingInput.count
                 client.subscriptionPublishedAt = ProcessInfo.processInfo.systemUptime
                 client.subscriptionAttention = response.attention ?? []
             } catch { disconnect(client, reason: "subscription_failed") }
@@ -347,7 +468,7 @@ final class RuntimeServer {
             let idle = now - client.lastProgress
             let writeDeadline = client.subscription == nil ? TerminalRuntimeLimits.requestDeadline : TerminalRuntimeLimits.subscriptionWriteDeadline
             if client.disconnected || (!client.outgoing.isEmpty && idle > writeDeadline)
-                || (client.subscription == nil && idle > TerminalRuntimeLimits.requestDeadline) {
+                || (client.subscription == nil && client.pendingInputRequestID == nil && idle > TerminalRuntimeLimits.requestDeadline) {
                 let reason = client.disconnectReason ?? (client.outgoing.isEmpty ? "idle_deadline" : "write_deadline")
                 if reason != "peer_closed" && reason != "idle_deadline" {
                     disconnects.append(.init(reason: reason, lastAction: client.lastAction,
