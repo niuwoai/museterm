@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import museterm
 
@@ -113,6 +114,35 @@ final class TerminalSessionEventTests: XCTestCase {
         session.startShellIntegratedCommand(command: "next", historySnapshot: history)
         session.observeProcessOutput(historySnapshot: history + rolled + final)
         XCTAssertEqual(session.commandBlocks.last?.outputSummary?.warningLine, final)
+    }
+
+    func testObserveProcessOutputBoundsLargeActiveRedactionAndSkipsDuplicateSnapshots() throws {
+        let session = TerminalSession(sequence: 1)
+        let history = "prompt\n"
+        session.startShellIntegratedCommand(command: "long-job", historySnapshot: history)
+
+        let prefix = String(repeating: "tokenhub status ok line\n", count: 4_000) // ~96 KB
+        let tailSecret = "API_KEY=super-secret-value\nERROR failed at /srv/app/main.swift:12\n"
+        let fullSnapshot = history + prefix + tailSecret
+
+        session.observeProcessOutput(historySnapshot: fullSnapshot)
+        let block = try XCTUnwrap(session.commandBlocks.last)
+        XCTAssertTrue(block.outputTail.contains("API_KEY=[REDACTED]"))
+        XCTAssertFalse(block.outputTail.contains("super-secret-value"))
+        XCTAssertEqual(block.outputSummary?.errorLine, "ERROR failed at /srv/app/main.swift:12")
+        XCTAssertEqual(block.outputSummary?.filePath, "/srv/app/main.swift:12")
+        XCTAssertEqual(
+            block.outputCharacterCount,
+            prefix.count + "API_KEY=[REDACTED]\nERROR failed at /srv/app/main.swift:12\n".count
+        )
+
+        var publishedCount = 0
+        let cancellable = session.$commandBlocks.dropFirst().sink { _ in publishedCount += 1 }
+        defer { cancellable.cancel() }
+
+        // Identical snapshot should be a no-op and avoid redundant @Published notifications.
+        session.observeProcessOutput(historySnapshot: fullSnapshot)
+        XCTAssertEqual(publishedCount, 0)
     }
 
     func testCommandsAndProcessExitProduceMetadataEvents() throws {

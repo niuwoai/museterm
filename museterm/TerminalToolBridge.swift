@@ -1244,9 +1244,9 @@ final class TerminalToolBridge {
         let data: Data
         do {
             // JSON 编码依赖默认 MainActor 隔离下生成的 Codable conformance；先在主线程完成，
-            // 后台队列只负责文件 IO。
+            // 后台队列负责脱敏与写盘。最终 prettyPrinted / sortedKeys 由 redactJSON 统一生成，
+            // 避免主线程做一次无用的美化排序后立刻被 JSONSerialization 重解析。
             let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
             data = try encoder.encode(state)
         } catch {
@@ -1256,13 +1256,13 @@ final class TerminalToolBridge {
         let destination = location.stateFile
         let persist = { () -> Bool in
             do {
-                // `screen` and `history` are already redacted (and cached per tab) in
-                // TerminalHostController.toolSnapshot; skip re-scanning them here while
-                // keeping full defense-in-depth redaction across all other JSON fields.
+                // `screen`, `history`, and `outputTail` are already redacted (and cached) before
+                // snapshot encoding; skip re-scanning them here while keeping full defense-in-depth
+                // redaction across all other JSON fields.
                 let safe = try TerminalSecretBoundary.redactJSON(
                     data,
                     prettyPrinted: true,
-                    skipKeys: ["screen", "history"]
+                    skipKeys: ["screen", "history", "outputTail"]
                 )
                 try TerminalToolPrivateWriter.write(safe, to: destination)
                 return true

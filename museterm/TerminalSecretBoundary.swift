@@ -25,17 +25,11 @@ nonisolated enum TerminalSecretBoundary {
     static func redact(_ text: String) -> String {
         guard text.utf8.count >= 5 else { return text }
         let managedSafe = redactManaged(text)
-        let assignmentSafe: String
-        if mayContainQuotedAssignment(managedSafe) {
-            assignmentSafe = quotedAssignment.stringByReplacingMatches(
-                in: managedSafe,
-                range: NSRange(managedSafe.startIndex..., in: managedSafe),
-                withTemplate: "$1$2\(marker)$2"
-            )
-        } else {
-            assignmentSafe = managedSafe
-        }
-        return RunbookSensitiveRedactor.redact(assignmentSafe)
+        return RunbookSensitiveRedactor.redact(
+            managedSafe,
+            quotedAssignmentRegex: quotedAssignment,
+            quotedAssignmentTemplate: "$1$2\(marker)$2"
+        )
     }
 
     static func containsCredential(_ text: String) -> Bool { redact(text) != text }
@@ -75,22 +69,28 @@ nonisolated enum TerminalSecretBoundary {
         guard text.utf8.count >= 12 else { return false }
         return RunbookSensitiveRedactor.withUTF8Bytes(text) { bytes in
             let count = bytes.count
+            let foldedPrefix: StaticString = "sk-museterm-"
+            let referencePrefix: StaticString = "muse_secret_"
             var i = 0
             while i < count {
                 let b = bytes[i]
-                if b == 0x73 || b == 0x53 { // 's' / 'S' -> check folded "sk-"
-                    var next = i + 1
-                    if next < count && bytes[next] == 0x0D { next += 1 }
-                    if next < count && bytes[next] == 0x0A { next += 1 }
-                    if next < count && (bytes[next] == 0x6B || bytes[next] == 0x4B) { // 'k' / 'K'
-                        next += 1
-                        if next < count && bytes[next] == 0x0D { next += 1 }
-                        if next < count && bytes[next] == 0x0A { next += 1 }
-                        if next < count && bytes[next] == 0x2D { return true } // '-'
+                if b == 0x73 || b == 0x53 { // 's' / 'S' -> check folded "sk-museterm-"
+                    let matched = foldedPrefix.withUTF8Buffer { target -> Bool in
+                        var pos = i + 1
+                        for offset in 1..<target.count {
+                            if pos < count && bytes[pos] == 0x0D { pos += 1 }
+                            if pos < count && bytes[pos] == 0x0A { pos += 1 }
+                            guard pos < count else { return false }
+                            let c = bytes[pos]
+                            let lowered = (c >= 0x41 && c <= 0x5A) ? (c | 0x20) : c
+                            if lowered != target[offset] { return false }
+                            pos += 1
+                        }
+                        return true
                     }
+                    if matched { return true }
                 } else if (b == 0x6D || b == 0x4D) && i + 12 <= count { // 'm' / 'M' -> "muse_secret_"
-                    let needle: StaticString = "muse_secret_"
-                    let matched = needle.withUTF8Buffer { target -> Bool in
+                    let matched = referencePrefix.withUTF8Buffer { target -> Bool in
                         for offset in 0..<12 {
                             let c = bytes[i + offset]
                             let lowered = (c >= 0x41 && c <= 0x5A) ? (c | 0x20) : c
@@ -104,17 +104,6 @@ nonisolated enum TerminalSecretBoundary {
             }
             return false
         }
-    }
-
-    private static func mayContainQuotedAssignment(_ text: String) -> Bool {
-        guard text.utf8.count >= 5 else { return false }
-        let hasQuote = RunbookSensitiveRedactor.withUTF8Bytes(text) { bytes in
-            for b in bytes {
-                if b == 0x22 || b == 0x27 { return true }
-            }
-            return false
-        }
-        return hasQuote && RunbookSensitiveRedactor.containsSensitiveKeyword(in: text)
     }
 
     static func rejectsRequestJSON(_ data: Data, bytes: [UInt8]?) throws -> Bool {
