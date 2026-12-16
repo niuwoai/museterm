@@ -115,6 +115,7 @@ enum TerminalToolAccess {
         guard isMobile else { return true }
         switch action {
         case "refresh_state",
+             "read_history",
              "get_agent_state",
              "takeover_tab",
              "renew_tab_control",

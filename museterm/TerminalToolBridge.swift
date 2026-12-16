@@ -469,6 +469,7 @@ struct TerminalToolRequest: Codable {
     let id: String
     let action: String
     let tab: String?
+    var chars: Int? = nil
     let text: String?
     let key: String?
     let bytes: [UInt8]?
@@ -789,6 +790,9 @@ final class TerminalToolBridge {
     private static let requestPollingInterval: TimeInterval = 0.35
     private static let minimumStateWriteInterval: TimeInterval = 2
     private static let realtimeStateWriteInterval: TimeInterval = 0.35
+    private static let mobileRealtimeWindowDuration: TimeInterval = 60
+
+    var isMobileAccessRequested: () -> Bool = { MobileLANGatewayManager.shared.accessRequested }
 
     private weak var workspace: TerminalWorkspace?
     private var timer: Timer?
@@ -814,6 +818,9 @@ final class TerminalToolBridge {
     // “快照 + JSON + 写盘”。请求仍可强制立即刷新，文件 IO 继续放在后台队列。
     private var stateWriteThrottle = TerminalToolStateWriteThrottle(
         minimumInterval: minimumStateWriteInterval
+    )
+    private var mobileActivityWindow = TerminalToolRealtimeActivityWindow(
+        activeDuration: mobileRealtimeWindowDuration
     )
     private let stateWriteQueue = DispatchQueue(
         label: "im.some.museterm.toolbridge.state-write",
@@ -1042,6 +1049,7 @@ final class TerminalToolBridge {
             ProcessInfo.processInfo.endActivity(bridgeActivity)
             self.bridgeActivity = nil
         }
+        mobileActivityWindow.reset()
         pendingSecretGeneration?.task.cancel()
     }
 
@@ -1140,14 +1148,37 @@ final class TerminalToolBridge {
         writeState(synchronous: synchronous)
     }
 
-    // 移动端接入开启或任意标签处于 AI 接管时，把正文写盘节流从 2 秒降到 0.35 秒，
-    // 让手机侧控制 agy/claude/codex 时能亚秒级看到终端输出，空载时仍维持 2 秒省电。
-    private func currentMinimumStateWriteInterval(workspace: TerminalWorkspace) -> TimeInterval {
-        if MobileLANGatewayManager.shared.accessRequested
-            || workspace.tabs.contains(where: { $0.aiLease != nil }) {
+    // 仅在存在活跃 AI 接管租约，或移动端开关开启且近期（60s 热窗口）收到过已授权移动端请求时，
+    // 才把正文写盘节流从 2 秒降到 0.35 秒；日常仅开启移动端开关但无手机操作时维持低频省电。
+    func currentMinimumStateWriteInterval(
+        workspace: TerminalWorkspace,
+        now: Date = Date()
+    ) -> TimeInterval {
+        if workspace.tabs.contains(where: { $0.aiLease != nil }) {
+            return Self.realtimeStateWriteInterval
+        }
+        guard isMobileAccessRequested() else {
+            mobileActivityWindow.reset()
+            return Self.minimumStateWriteInterval
+        }
+        if mobileActivityWindow.isActive(at: now) {
             return Self.realtimeStateWriteInterval
         }
         return Self.minimumStateWriteInterval
+    }
+
+    private func isMobileControlClient(_ clientID: String?) -> Bool {
+        clientID?.trimmingCharacters(in: .whitespacesAndNewlines) == TerminalToolAccess.mobileControlClientID
+    }
+
+    private func recordMobileActivityIfApplicable(for request: TerminalToolRequest, at now: Date = Date()) {
+        guard isMobileControlClient(request.clientID) else { return }
+        mobileActivityWindow.recordActivity(at: now)
+    }
+
+    private func boundedHistoryLimit(_ requested: Int?) -> Int {
+        guard let requested, requested > 0 else { return maxHistoryCharacters }
+        return min(requested, maxHistoryCharacters)
     }
 
     // 标签集合、焦点、Agent 状态或接管租约发生结构变化时绕过内容节流立即落盘。
@@ -1231,13 +1262,20 @@ final class TerminalToolBridge {
             updatedAt: Date(),
             selectedTabID: workspace.selectedTab?.id.uuidString,
             sessionTunnelPresets: workspace.sessionTunnelPresets,
-            tabs: workspace.toolSnapshots(maxHistoryCharacters: maxHistoryCharacters)
+            // 常态 state.json 不再内联每个标签 240 KB 历史；历史正文改为通过 read_history 请求按需单标签拉取。
+            tabs: workspace.toolSnapshots(maxHistoryCharacters: 0)
         )
         state.eventCursor = workspace.sessionRegistry.events.cursor
         state.sessions = workspace.sessionRegistry.snapshots
         state.attentionItems = workspace.sessionRegistry.attention.activeItems
         state.projectLayout = workspace.projectLayout
-        state.capabilities = ["agent-state-v1", "session-events-v1", "attention-v1", "wait-v1"]
+        state.capabilities = [
+            "agent-state-v1",
+            "session-events-v1",
+            "attention-v1",
+            "wait-v1",
+            "on-demand-history-v1"
+        ]
         // Building the first snapshot materializes the history cache and advances
         // contentRevision; record what was actually published, not the earlier signature.
         let publishedSignature = stateSignature(workspace: workspace)
@@ -1397,6 +1435,9 @@ final class TerminalToolBridge {
                 } else if request.action != "wait_session" {
                     response = perform(request: request)
                 }
+                if response?.ok == true {
+                    recordMobileActivityIfApplicable(for: request)
+                }
             } catch {
                 response = TerminalToolResponse(
                     id: file.deletingPathExtension().lastPathComponent,
@@ -1409,8 +1450,10 @@ final class TerminalToolBridge {
 
             if let response, !suppressResponse { write(response: response) }
             try? manager.removeItem(at: file)
-            // These actions already publish their own synchronous state before replying.
-            if response?.action != "refresh_state" && response?.action != "create_mobile_tab" {
+            // These actions either publish their own synchronous state or are pure reads.
+            if response?.action != "refresh_state"
+                && response?.action != "create_mobile_tab"
+                && response?.action != "read_history" {
                 handledCount += 1
             }
         }
@@ -1793,6 +1836,7 @@ final class TerminalToolBridge {
         }
         do {
             guard allowed else { throw TerminalToolError.accessDenied }
+            recordMobileActivityIfApplicable(for: request)
             let (scopedOwnerValue, executionIdentity) = scopedOwner(request)
             guard let owner = scopedOwnerValue, !owner.isEmpty, owner.count <= 80 else { throw TerminalAIControlError.retake }
             if action == .releaseControl, tab.aiLease != nil { try tab.authorizeAIInput(owner: owner) }
@@ -1836,6 +1880,7 @@ final class TerminalToolBridge {
             respondWithMeta(result, false)
         }
         guard allowed else { respond(.failure(TerminalToolError.accessDenied)); return true }
+        recordMobileActivityIfApplicable(for: request)
         if request.controlID != nil, tab.aiLease != nil || tab.aiRequiresTakeover {
             let trimmed = request.tab?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard UUID(uuidString: trimmed) != nil else {
@@ -2078,7 +2123,7 @@ final class TerminalToolBridge {
                 action: request.action, message: L10n.format("tools.response.tabs_listed", tabs.count), error: nil)
             response.tabs = tabs
             return response
-        case "read_screen", "read_history", "read_commands":
+        case "read_screen", "read_commands":
             guard request.scopedTokenID != nil,
                   let tab = try? workspace.toolTab(matching: request.tab),
                   scopedTargetAllowed(tab, request) else {
@@ -2097,9 +2142,56 @@ final class TerminalToolBridge {
                         action: request.action, tabID: tab.id.uuidString, message: nil,
                         error: L10n.format("tools.error.screen_unavailable", code))
                 }
-            case "read_commands": text = tab.commandBlocks.map(\.command).joined(separator: "\n")
-            default: text = TerminalSecretBoundary.redact(tab.controller.latestHistoryText())
+            default:
+                text = tab.commandBlocks.map(\.command).joined(separator: "\n")
             }
+            return TerminalToolResponse(id: request.id, ok: true, snapshotSequence: snapshotSequence,
+                action: request.action, tabID: tab.id.uuidString, message: text, error: nil)
+        case "read_history":
+            let limit = boundedHistoryLimit(request.chars)
+            if request.scopedTokenID != nil || isScoped(request) {
+                guard request.scopedTokenID != nil,
+                      let tab = try? workspace.toolTab(matching: request.tab),
+                      scopedTargetAllowed(tab, request) else {
+                    return TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
+                        action: request.action, message: nil,
+                        error: TerminalToolError.accessDenied.localizedDescription)
+                }
+                let text = request.chars != nil
+                    ? tab.controller.redactedHistoryTail(maxCharacters: limit)
+                    : TerminalSecretBoundary.redact(tab.controller.latestHistoryText())
+                return TerminalToolResponse(id: request.id, ok: true, snapshotSequence: snapshotSequence,
+                    action: request.action, tabID: tab.id.uuidString, message: text, error: nil)
+            }
+            if isMobileControlClient(request.clientID) {
+                let allowed = requestAuthorized(request)
+                TerminalToolAccess.recordAuthorization(
+                    clientID: request.clientID,
+                    action: request.action,
+                    allowed: allowed
+                )
+                guard allowed,
+                      let selector = request.tab?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      let tabID = UUID(uuidString: selector),
+                      let tab = try? workspace.toolTab(matching: tabID.uuidString) else {
+                    return TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
+                        action: request.action, tabID: request.tab, message: nil,
+                        error: TerminalToolError.accessDenied.localizedDescription)
+                }
+                recordMobileActivityIfApplicable(for: request)
+                let text = tab.controller.redactedHistoryTail(maxCharacters: limit)
+                return TerminalToolResponse(id: request.id, ok: true, snapshotSequence: snapshotSequence,
+                    action: request.action, tabID: tab.id.uuidString, message: text, error: nil)
+            }
+            let tab: TerminalSession
+            do {
+                tab = try workspace.toolTab(matching: request.tab)
+            } catch {
+                return TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
+                    action: request.action, tabID: request.tab, message: nil,
+                    error: error.localizedDescription)
+            }
+            let text = tab.controller.redactedHistoryTail(maxCharacters: limit)
             return TerminalToolResponse(id: request.id, ok: true, snapshotSequence: snapshotSequence,
                 action: request.action, tabID: tab.id.uuidString, message: text, error: nil)
         case "list_shortcuts":
@@ -2711,6 +2803,29 @@ struct TerminalToolStateWriteThrottle {
         lastWrittenSignature = signature
         lastWriteDate = now
         return true
+    }
+}
+
+struct TerminalToolRealtimeActivityWindow {
+    let activeDuration: TimeInterval
+    private(set) var lastActivityDate: Date?
+
+    init(activeDuration: TimeInterval = 60) {
+        self.activeDuration = activeDuration
+    }
+
+    mutating func recordActivity(at now: Date) {
+        lastActivityDate = now
+    }
+
+    mutating func reset() {
+        lastActivityDate = nil
+    }
+
+    func isActive(at now: Date) -> Bool {
+        guard let lastActivityDate else { return false }
+        let elapsed = now.timeIntervalSince(lastActivityDate)
+        return elapsed >= 0 && elapsed < activeDuration
     }
 }
 

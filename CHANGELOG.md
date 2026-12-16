@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.274.3] - 2026-12-16
+
+### Fixed
+- **移动端按需升频与历史按需读取，进一步降低日常后台 CPU 与磁盘 IO**：
+  - `TerminalToolBridge` 新增 60 秒移动端活跃热窗口（`TerminalToolRealtimeActivityWindow`）：开启移动端开关但无手机实际操作时维持 2 秒低频写盘，收到已授权移动端请求（`refresh_state` / `read_history` / `send_text` / `create_mobile_tab` 等）后自动升至 0.35 秒高频，闲置 60 秒或关闭开关后自动回落。
+  - 常态 `state.json` 不再内联每个标签最多 240 KB 的 `history` 正文，改为声明 `on-demand-history-v1` 能力；手机端 `museterm-control-mcp` 与本地 CLI/MCP 在读取历史时通过 `read_history` 请求按需单标签拉取（并兼容旧版与离线 `state.json`）。
+
+### Changed
+- 正式发布版本 **1.274.3**（Build **450**）。
+
 ## [1.274.2] - 2026-12-16
 
 ### Fixed
