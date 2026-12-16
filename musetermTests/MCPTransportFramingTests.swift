@@ -373,6 +373,80 @@ final class MCPTransportFramingTests: XCTestCase {
                        "Mobile read tools must never invoke /usr/bin/security")
     }
 
+    @MainActor
+    func testMobileAndLocalMCPReadHistoryFetchOnDemandWhenStateAdvertisesCapability() throws {
+        let tabID = UUID().uuidString
+        let fixture = try makeFixture(tabID: tabID, history: "")
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let stateFile = fixture.root.appendingPathComponent("Library/Application Support/MuseTerm/Tools/state.json")
+        var stateObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: stateFile)) as? [String: Any])
+        stateObj["capabilities"] = ["on-demand-history-v1"]
+        try JSONSerialization.data(withJSONObject: stateObj).write(to: stateFile)
+
+        let root = fixture.root.appendingPathComponent("Library/Application Support/MuseTerm")
+        let control = try MuseTermCLIInstaller.prepareMobileControl(at: root)
+        let mobileToken = try TerminalToolAccess.pairMobileControl(at: root)
+        defer { TerminalToolAccess.revoke(clientID: TerminalToolAccess.mobileControlClientID) }
+
+        var mobileInput = newlineFramed(initializeMessage)
+        mobileInput += newlineFramed([
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": ["name": "read_history", "arguments": ["tab": tabID.lowercased(), "chars": 500]]
+        ])
+
+        var sawMobileReadHistory = false
+        let mobileRaw = try runMCPRaw(scriptURL: control.helper, home: fixture.root, input: mobileInput, controlOnly: true) { request in
+            let action = try XCTUnwrap(request["action"] as? String)
+            XCTAssertEqual(request["authToken"] as? String, mobileToken)
+            if action == "refresh_state" {
+                return ["ok": true, "action": action]
+            }
+            if action == "read_history" {
+                sawMobileReadHistory = true
+                XCTAssertEqual(request["tab"] as? String, tabID)
+                XCTAssertEqual(request["chars"] as? Int, 500)
+                return ["ok": true, "action": action, "tabID": tabID, "message": "on-demand mobile scrollback"]
+            }
+            XCTFail("Unexpected mobile action: \(action)")
+            return ["ok": false]
+        }
+        XCTAssertTrue(sawMobileReadHistory)
+        let mobileReplies = try newlineFramedResponses(mobileRaw)
+        guard mobileReplies.count == 2 else { return XCTFail("Expected 2 mobile replies, received \(mobileReplies.count)") }
+        let mobileContent = try XCTUnwrap((mobileReplies[1]["result"] as? [String: Any])?["content"] as? [[String: Any]])
+        XCTAssertEqual(mobileContent.first?["text"] as? String, "on-demand mobile scrollback")
+
+        // Local built-in MCP client fetches on-demand history without sending a Keychain authToken,
+        // and omits `chars` when `metadata: true` so textCharacters/truncated remain exact.
+        var localInput = newlineFramed(initializeMessage)
+        localInput += newlineFramed([
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": ["name": "read_history", "arguments": ["tab": tabID, "chars": 6, "metadata": true]]
+        ])
+        var sawLocalReadHistory = false
+        let localRaw = try runMCPRaw(scriptURL: fixture.scriptURL, home: fixture.root, input: localInput) { request in
+            let action = try XCTUnwrap(request["action"] as? String)
+            if action == "read_history" {
+                sawLocalReadHistory = true
+                XCTAssertNil(request["authToken"])
+                XCTAssertNil(request["chars"])
+                return ["ok": true, "action": action, "tabID": tabID, "message": "0123456789"]
+            }
+            XCTFail("Unexpected local action: \(action)")
+            return ["ok": false]
+        }
+        XCTAssertTrue(sawLocalReadHistory)
+        let localReplies = try newlineFramedResponses(localRaw)
+        guard localReplies.count == 2 else { return XCTFail("Expected 2 local replies, received \(localReplies.count)") }
+        let localContent = try XCTUnwrap((localReplies[1]["result"] as? [String: Any])?["content"] as? [[String: Any]])
+        let payloadText = try XCTUnwrap(localContent.first?["text"] as? String)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(payloadText.utf8)) as? [String: Any])
+        XCTAssertEqual(payload["text"] as? String, "456789")
+        XCTAssertEqual(payload["textCharacters"] as? Int, 10)
+        XCTAssertEqual(payload["returnedCharacters"] as? Int, 6)
+        XCTAssertEqual(payload["truncated"] as? Bool, true)
+    }
+
     func testMobileControlHelperRejectsMissingSymlinkOrInsecureTokenFileWithoutCallingSecurity() throws {
         let fixture = try makeFixture()
         defer {

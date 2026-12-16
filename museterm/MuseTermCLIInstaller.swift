@@ -658,7 +658,7 @@ def access_denied_response?(response)
     err.include?("尚未配对")
 end
 
-def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, submit: nil, idempotency_key: nil, column: nil, row: nil, button: nil, directory: nil, profile: nil, shortcut: nil, steps: nil, replace: nil, requires_user_authentication: nil, allows_automation_playback: nil, tunnel_name: nil, target_host: nil, target_port: nil, local_port: nil, timeout_seconds: 3.0, agent_kind: nil, agent_report: nil, event_cursor: nil, event_limit: nil, wait_spec: nil, attention_id: nil, attention_version: nil, project_request: nil, preview_request: nil, secret_name: nil, profile_id: nil, operation_arguments: nil, secret_bindings: nil, capture_request: nil, plugin: nil, allow_auth_refresh: true)
+def send_request(action:, tab: nil, chars: nil, text: nil, key: nil, bytes: nil, submit: nil, idempotency_key: nil, column: nil, row: nil, button: nil, directory: nil, profile: nil, shortcut: nil, steps: nil, replace: nil, requires_user_authentication: nil, allows_automation_playback: nil, tunnel_name: nil, target_host: nil, target_port: nil, local_port: nil, timeout_seconds: 3.0, agent_kind: nil, agent_report: nil, event_cursor: nil, event_limit: nil, wait_spec: nil, attention_id: nil, attention_version: nil, project_request: nil, preview_request: nil, secret_name: nil, profile_id: nil, operation_arguments: nil, secret_bindings: nil, capture_request: nil, plugin: nil, allow_auth_refresh: true)
   received = false
   timeout_seconds = timeout_seconds.to_f
   raise "timeout must be positive." if timeout_seconds <= 0
@@ -667,6 +667,7 @@ def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, submit: nil
   id = SecureRandom.uuid
   env_token = environment_mcp_token
   no_auth_action = NO_AUTH_TOOL_ACTIONS.include?(action) ||
+    (!MOBILE_CONTROL_ONLY && action == "read_history") ||
     (action == "project_layout" && project_request && project_request["operation"] == "list")
   used_keychain_token = (!MOBILE_CONTROL_ONLY && env_token.nil? && !no_auth_action)
   resolved_auth_token = env_token || (no_auth_action ? nil : access_token)
@@ -674,6 +675,7 @@ def send_request(action:, tab: nil, text: nil, key: nil, bytes: nil, submit: nil
     "id" => id,
     "action" => action,
     "tab" => tab,
+    "chars" => chars,
     "text" => text,
     "key" => key,
     "bytes" => bytes,
@@ -847,14 +849,26 @@ def command_plugin(args)
   print_json(response)
 end
 
+def resolve_tab_history(state, tab, chars = nil)
+  history = tab["history"].to_s
+  if history.empty? && Array(state["capabilities"]).include?("on-demand-history-v1")
+    requested_chars = chars && chars.to_i > 0 ? chars.to_i : nil
+    response = send_request(action: "read_history", tab: tab["id"], chars: requested_chars, timeout_seconds: 3.0)
+    raise(response["error"] || "request failed") unless response["ok"]
+    history = response["message"].to_s
+  end
+  history
+end
+
 def command_history(args)
   tab_selector, chars, json, _rest = parse_common(args)
   state = read_state
   tab = require_tab(state, tab_selector)
   if json
-    print_json(text_payload(state, tab, "history", chars))
+    resolved = tab.merge("history" => resolve_tab_history(state, tab, nil))
+    print_json(text_payload(state, resolved, "history", chars))
   else
-    puts tail_chars(tab["history"], chars)
+    puts tail_chars(resolve_tab_history(state, tab, chars), chars)
   end
 end
 
@@ -1600,9 +1614,10 @@ def call_tool(name, args)
     state = read_state
     tab = require_tab(state, args["tab"])
     if args["metadata"]
-      tool_result_text(JSON.pretty_generate(text_payload(state, tab, "history", args["chars"])))
+      resolved = tab.merge("history" => resolve_tab_history(state, tab, nil))
+      tool_result_text(JSON.pretty_generate(text_payload(state, resolved, "history", args["chars"])))
     else
-      tool_result_text(tail_chars(tab["history"], args["chars"]))
+      tool_result_text(tail_chars(resolve_tab_history(state, tab, args["chars"]), args["chars"]))
     end
   when "read_commands"
     state = read_state

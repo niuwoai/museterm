@@ -160,7 +160,13 @@ def mobile_control_call(name, args)
     chars = mobile_clamped_chars(args["chars"], 8000, 20000)
     state = read_fresh_state(max_age: 0.25)
     tab = require_tab(state, tab_id)
-    tool_result_text(tail_chars(tab["history"], chars))
+    history = tab["history"].to_s
+    if history.empty? && Array(state["capabilities"]).include?("on-demand-history-v1")
+      response = send_request(action: "read_history", tab: tab["id"], chars: chars, timeout_seconds: 3.0)
+      raise(response["error"] || "request failed") unless response["ok"]
+      history = response["message"].to_s
+    end
+    tool_result_text(tail_chars(history, chars))
   when "read_commands"
     raise "Invalid MuseTerm tool arguments." unless (args.keys - %w[tab chars query]).empty?
     tab_id = explicit_mobile_tab_uuid(args.fetch("tab"))

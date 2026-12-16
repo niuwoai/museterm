@@ -139,6 +139,83 @@ final class TerminalToolAccessTests: XCTestCase {
         XCTAssertTrue(throttle.shouldWrite(signature: 3, force: false, now: start.addingTimeInterval(0.36), minimumIntervalOverride: 0.35))
     }
 
+    func testRealtimeActivityWindowExpiresAndResets() {
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        var window = TerminalToolRealtimeActivityWindow(activeDuration: 60)
+        XCTAssertFalse(window.isActive(at: start))
+
+        window.recordActivity(at: start)
+        XCTAssertTrue(window.isActive(at: start))
+        XCTAssertTrue(window.isActive(at: start.addingTimeInterval(59.9)))
+        XCTAssertFalse(window.isActive(at: start.addingTimeInterval(60)))
+
+        window.recordActivity(at: start.addingTimeInterval(70))
+        XCTAssertTrue(window.isActive(at: start.addingTimeInterval(100)))
+        window.reset()
+        XCTAssertFalse(window.isActive(at: start.addingTimeInterval(100)))
+    }
+
+    @MainActor
+    func testMobileAccessOnlyEnablesRealtimeIntervalAfterAuthorizedMobileRequest() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("museterm-mobile-window-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        let bridge = TerminalToolBridge(rootDirectory: root)
+        var mobileEnabled = true
+        bridge.isMobileAccessRequested = { mobileEnabled }
+        bridge.attach(workspace: workspace)
+        defer { bridge.stop() }
+
+        let token = try TerminalToolAccess.pairMobileControl(at: root)
+        defer { TerminalToolAccess.revoke(clientID: TerminalToolAccess.mobileControlClientID) }
+
+        // Mobile toggle is ON, but no phone has sent a request yet -> low-frequency 2s interval.
+        XCTAssertEqual(bridge.currentMinimumStateWriteInterval(workspace: workspace), 2, accuracy: 0.001)
+
+        func sendRefresh(authToken: String) async throws -> [String: Any] {
+            let id = UUID().uuidString
+            let request: [String: Any] = [
+                "id": id,
+                "action": "refresh_state",
+                "clientID": TerminalToolAccess.mobileControlClientID,
+                "authToken": authToken
+            ]
+            try TerminalToolPrivateWriter.write(
+                JSONSerialization.data(withJSONObject: request),
+                to: root.appendingPathComponent("requests/\(id).json")
+            )
+            let responseFile = root.appendingPathComponent("responses/\(id).json")
+            for _ in 0..<100 where !FileManager.default.fileExists(atPath: responseFile.path) {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let data = try Data(contentsOf: responseFile)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+
+        // An unauthorized mobile request must NOT activate the realtime window.
+        let denied = try await sendRefresh(authToken: "wrong-token")
+        XCTAssertEqual(denied["ok"] as? Bool, false)
+        XCTAssertEqual(bridge.currentMinimumStateWriteInterval(workspace: workspace), 2, accuracy: 0.001)
+
+        // An authorized mobile request activates 0.35s realtime mode for 60s.
+        let allowed = try await sendRefresh(authToken: token)
+        XCTAssertEqual(allowed["ok"] as? Bool, true)
+        let now = Date()
+        XCTAssertEqual(bridge.currentMinimumStateWriteInterval(workspace: workspace, now: now), 0.35, accuracy: 0.001)
+        XCTAssertEqual(
+            bridge.currentMinimumStateWriteInterval(workspace: workspace, now: now.addingTimeInterval(61)),
+            2,
+            accuracy: 0.001
+        )
+
+        // Turning off mobile access clears the active window immediately.
+        mobileEnabled = false
+        XCTAssertEqual(bridge.currentMinimumStateWriteInterval(workspace: workspace, now: now), 2, accuracy: 0.001)
+        mobileEnabled = true
+        XCTAssertEqual(bridge.currentMinimumStateWriteInterval(workspace: workspace, now: now), 2, accuracy: 0.001)
+    }
+
     @MainActor
     func testRepeatedRefreshUpdatesFreshnessWithoutRebuildingUnchangedState() async throws {
         let root = FileManager.default.temporaryDirectory
@@ -250,6 +327,108 @@ final class TerminalToolAccessTests: XCTestCase {
                 action: "refresh_state"
             )
         )
+        XCTAssertTrue(
+            TerminalToolAccess.allowsAction(
+                clientID: TerminalToolAccess.mobileControlClientID,
+                action: "read_history"
+            )
+        )
+    }
+
+    @MainActor
+    func testStateSnapshotOmitsHistoryAndReadHistoryFetchesOnDemand() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("museterm-ondemand-history-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        let tab = try XCTUnwrap(workspace.selectedTab)
+        let bridge = TerminalToolBridge(rootDirectory: root)
+        var mobileEnabled = true
+        bridge.isMobileAccessRequested = { mobileEnabled }
+        bridge.attach(workspace: workspace)
+        defer { bridge.stop() }
+
+        let token = try TerminalToolAccess.pairMobileControl(at: root)
+        defer { TerminalToolAccess.revoke(clientID: TerminalToolAccess.mobileControlClientID) }
+
+        let stateFile = root.appendingPathComponent("state.json")
+        func readState() -> [String: Any]? {
+            guard let data = try? Data(contentsOf: stateFile) else { return nil }
+            return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        }
+        for _ in 0..<100 where readState() == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        let state = try XCTUnwrap(readState())
+        let capabilities = try XCTUnwrap(state["capabilities"] as? [String])
+        XCTAssertTrue(capabilities.contains("on-demand-history-v1"))
+        let tabs = try XCTUnwrap(state["tabs"] as? [[String: Any]])
+        XCTAssertEqual(tabs.first?["history"] as? String, "")
+        let initialSequence = try XCTUnwrap(state["snapshotSequence"] as? Int)
+
+        func send(_ payload: [String: Any]) async throws -> [String: Any] {
+            let id = UUID().uuidString
+            var request = payload
+            request["id"] = id
+            try TerminalToolPrivateWriter.write(
+                JSONSerialization.data(withJSONObject: request),
+                to: root.appendingPathComponent("requests/\(id).json")
+            )
+            let responseFile = root.appendingPathComponent("responses/\(id).json")
+            for _ in 0..<100 where !FileManager.default.fileExists(atPath: responseFile.path) {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let data = try Data(contentsOf: responseFile)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+
+        // Unauthorized mobile read_history is denied and does not activate realtime mode.
+        let deniedMobile = try await send([
+            "action": "read_history",
+            "tab": tab.id.uuidString,
+            "chars": 200,
+            "clientID": TerminalToolAccess.mobileControlClientID,
+            "authToken": "wrong-token"
+        ])
+        XCTAssertEqual(deniedMobile["ok"] as? Bool, false)
+        XCTAssertEqual(bridge.currentMinimumStateWriteInterval(workspace: workspace), 2, accuracy: 0.001)
+
+        // Mobile read_history with non-UUID selector is denied.
+        let nonUUIDMobile = try await send([
+            "action": "read_history",
+            "tab": "1",
+            "chars": 200,
+            "clientID": TerminalToolAccess.mobileControlClientID,
+            "authToken": token
+        ])
+        XCTAssertEqual(nonUUIDMobile["ok"] as? Bool, false)
+
+        // Authorized mobile read_history succeeds, activates realtime window, and does not rewrite state.json.
+        let allowedMobile = try await send([
+            "action": "read_history",
+            "tab": tab.id.uuidString,
+            "chars": 200,
+            "clientID": TerminalToolAccess.mobileControlClientID,
+            "authToken": token
+        ])
+        XCTAssertEqual(allowedMobile["ok"] as? Bool, true)
+        XCTAssertEqual(allowedMobile["tabID"] as? String, tab.id.uuidString)
+        XCTAssertNotNil(allowedMobile["message"] as? String)
+        XCTAssertEqual(bridge.currentMinimumStateWriteInterval(workspace: workspace), 0.35, accuracy: 0.001)
+        XCTAssertEqual(readState()?["snapshotSequence"] as? Int, initialSequence)
+
+        // Local built-in CLI/MCP read_history succeeds without authToken.
+        mobileEnabled = false
+        let localRead = try await send([
+            "action": "read_history",
+            "tab": tab.id.uuidString,
+            "chars": 200,
+            "clientID": TerminalToolAccess.builtInClientID
+        ])
+        XCTAssertEqual(localRead["ok"] as? Bool, true)
+        XCTAssertEqual(localRead["tabID"] as? String, tab.id.uuidString)
+        XCTAssertNotNil(localRead["message"] as? String)
     }
 
     func testMobileControlPairingUsesPrivateTokenFileAndNeverStoresInKeychain() throws {
