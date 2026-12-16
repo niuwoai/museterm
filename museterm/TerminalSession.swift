@@ -673,9 +673,11 @@ final class TerminalSession: ObservableObject, Identifiable {
     private var activeCommandBlockID: UUID?
     private var activeCommandOutputStartIndex = 0
     private var lastOutputSummarySource: String?
+    private var lastObservedOutputHistory: (blockID: UUID, startIndex: Int, snapshot: String)?
     private let maxCommandBlocks = 200
     private let maxCommandOutputTailCharacters = 12_000
     private let maxOutputSummaryScanCharacters = 65_536
+    private let commandOutputRedactionOverlap = 4_096
     private let maxHistorySearchCharacters = 240_000
     private var latestReportedContext: TerminalShellReportedContext?
     private var didFinishStartupCommands = false
@@ -879,22 +881,67 @@ final class TerminalSession: ObservableObject, Identifiable {
               let index = commandBlocks.firstIndex(where: { $0.id == activeCommandBlockID }) else {
             return
         }
+        if let last = lastObservedOutputHistory,
+           last.blockID == activeCommandBlockID,
+           last.startIndex == activeCommandOutputStartIndex,
+           last.snapshot.utf8.count == historySnapshot.utf8.count,
+           last.snapshot.utf8.elementsEqual(historySnapshot.utf8) {
+            return
+        }
+        lastObservedOutputHistory = (
+            blockID: activeCommandBlockID,
+            startIndex: activeCommandOutputStartIndex,
+            snapshot: historySnapshot
+        )
 
-        let output = TerminalSecretBoundary.redact(historySuffix(from: activeCommandOutputStartIndex, in: historySnapshot))
-        let characterCount = output.count
+        let rawOutput = historySuffix(from: activeCommandOutputStartIndex, in: historySnapshot)
+        let retainWindow = max(maxCommandOutputTailCharacters, maxOutputSummaryScanCharacters)
+        let candidateLimit = retainWindow + commandOutputRedactionOverlap
+        let redactedWindow: String
+        let characterCount: Int
+        let redactedWindowCharacterCount: Int
+
+        // Bound redaction to the tail window actually needed for `outputTail` and `outputSummary`
+        // (with overlap so secrets straddling the boundary are still caught), instead of
+        // re-scanning unbounded scrollback on every throttled tick.
+        if rawOutput.utf8.count > candidateLimit {
+            let rawCharacterCount = rawOutput.count
+            if rawCharacterCount > candidateLimit {
+                let candidate = String(rawOutput.suffix(candidateLimit))
+                let redacted = TerminalSecretBoundary.redact(candidate)
+                redactedWindow = redacted
+                redactedWindowCharacterCount = redacted.count
+                characterCount = (rawCharacterCount - candidateLimit) + redactedWindowCharacterCount
+            } else {
+                let redacted = TerminalSecretBoundary.redact(String(rawOutput))
+                redactedWindow = redacted
+                redactedWindowCharacterCount = redacted.count
+                characterCount = redactedWindowCharacterCount
+            }
+        } else {
+            let redacted = TerminalSecretBoundary.redact(String(rawOutput))
+            redactedWindow = redacted
+            redactedWindowCharacterCount = redacted.count
+            characterCount = redactedWindowCharacterCount
+        }
+
         var block = commandBlocks[index]
         block.outputCharacterCount = characterCount
-        block.outputTail = String(output.suffix(maxCommandOutputTailCharacters))
+        block.outputTail = redactedWindowCharacterCount > maxCommandOutputTailCharacters
+            ? String(redactedWindow.suffix(maxCommandOutputTailCharacters))
+            : redactedWindow
         // The summary follows the current tail window, including when old lines roll out.
-        let summarySource = characterCount > maxOutputSummaryScanCharacters
-            ? String(output.suffix(maxOutputSummaryScanCharacters))
-            : output
+        let summarySource = redactedWindowCharacterCount > maxOutputSummaryScanCharacters
+            ? String(redactedWindow.suffix(maxOutputSummaryScanCharacters))
+            : redactedWindow
         // Regexes can distinguish canonically equivalent Swift strings. Compare the actual bytes.
         if lastOutputSummarySource?.utf8.elementsEqual(summarySource.utf8) != true {
             block.outputSummary = TerminalOutputInsightAnalyzer.outputSummary(in: summarySource)
             lastOutputSummarySource = summarySource
         }
-        commandBlocks[index] = block
+        if block != commandBlocks[index] {
+            commandBlocks[index] = block
+        }
     }
 
     func updateShellName(_ rawShellName: String?) {
@@ -1134,6 +1181,7 @@ final class TerminalSession: ObservableObject, Identifiable {
                             commandState: finishedBlock.commandLifecycleState)
         self.activeCommandBlockID = nil
         lastOutputSummarySource = nil
+        lastObservedOutputHistory = nil
         activeCommandOutputStartIndex = historySnapshot.count
         attentionReporter?.terminalSession(self, didProduceAttentionEvent: .commandFinished(finishedBlock))
         commandCompletionHandler?(self, finishedBlock)
@@ -1445,6 +1493,7 @@ final class TerminalSession: ObservableObject, Identifiable {
                     eventStore?.publish(tabID: id, kind: .commandStarted, commandID: commandID, commandState: .running)
                 }
                 activeCommandOutputStartIndex = historySnapshot.count
+                lastObservedOutputHistory = nil
                 pendingCommandBytes.removeAll(keepingCapacity: true)
                 observeAgentLaunch(command: cleanCommand, runID: commandBlocks[index].id)
                 return
@@ -1478,6 +1527,8 @@ final class TerminalSession: ObservableObject, Identifiable {
         }
         activeCommandBlockID = block.id
         activeCommandOutputStartIndex = historySnapshot.count
+        lastOutputSummarySource = nil
+        lastObservedOutputHistory = nil
         eventStore?.publish(tabID: id, kind: .commandStarted, commandID: block.id, commandState: .running)
         if startSource == .shellIntegration { observeAgentLaunch(command: cleanCommand, runID: block.id) }
 
@@ -1509,17 +1560,24 @@ final class TerminalSession: ObservableObject, Identifiable {
         return tokens.dropFirst().contains { ["-i", "--login", "-s", "--shell"].contains($0) }
     }
 
-    private func historySuffix(from startIndex: Int, in historySnapshot: String) -> String {
-        guard startIndex > 0, startIndex < historySnapshot.count else {
-            return startIndex <= 0 ? historySnapshot : ""
+    private func historySuffix(from startIndex: Int, in historySnapshot: String) -> Substring {
+        guard startIndex > 0 else { return historySnapshot[...] }
+        // Fast reject: character count can never exceed UTF-8 byte count.
+        guard historySnapshot.utf8.count > startIndex else { return ""[...] }
+        guard let index = historySnapshot.index(
+            historySnapshot.startIndex,
+            offsetBy: startIndex,
+            limitedBy: historySnapshot.endIndex
+        ) else {
+            return ""[...]
         }
-        let index = historySnapshot.index(historySnapshot.startIndex, offsetBy: startIndex)
-        return String(historySnapshot[index...])
+        return historySnapshot[index...]
     }
 
     private func updateHistorySearchSnapshot(_ historySnapshot: String) {
         let nextSnapshot: String
-        if historySnapshot.count > maxHistorySearchCharacters {
+        if historySnapshot.utf8.count > maxHistorySearchCharacters,
+           historySnapshot.count > maxHistorySearchCharacters {
             nextSnapshot = String(historySnapshot.suffix(maxHistorySearchCharacters))
         } else {
             nextSnapshot = historySnapshot

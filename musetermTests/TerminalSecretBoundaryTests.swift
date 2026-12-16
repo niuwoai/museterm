@@ -84,6 +84,60 @@ final class TerminalSecretBoundaryTests: XCTestCase {
         XCTAssertEqual(TerminalSecretBoundary.redact(benign), benign)
     }
 
+    func testLargeTextSpanRedactionMatchesAllPatternsAndBoundaryCases() {
+        let filler = String(
+            repeating: "tokenhub: \"ok\" sortedKeys: 'v' Tests passed: true task-12345 disk-0 https://example.com/a user@host\n",
+            count: 80
+        )
+        XCTAssertGreaterThan(filler.utf8.count, 4_096)
+        XCTAssertEqual(TerminalSecretBoundary.redact(filler), filler)
+
+        let foldedManaged = [
+            fixtureValue.prefix(6),
+            fixtureValue.dropFirst(6).prefix(12),
+            fixtureValue.dropFirst(18)
+        ].joined(separator: "\n")
+
+        let largeWithSecrets = [
+            filler,
+            #"{"access_token":"secret access value"}"#,
+            #"refresh_token: 'secret refresh value'"#,
+            "token:\n  \"multiline quoted value\"",
+            "Authorization:\n  Bearer bearer-secret-123",
+            "cmd --password=\"flag secret value\"",
+            "https://alice:urlpass@example.com/repo",
+            "-----BEGIN PRIVATE KEY-----\nabcdef\n-----END PRIVATE KEY-----",
+            foldedManaged,
+            "AKIA1234567890ABCDEF",
+            "ghp_" + String(repeating: "a", count: 24),
+            "sk-" + String(repeating: "c", count: 24),
+            filler,
+            "token=\"unclosed-mid\nnext benign line",
+            "access_token=\"unclosed mid\nstill benign",
+            filler,
+            "token=\"unclosed-at-eof"
+        ].joined(separator: "\n")
+
+        let redacted = TerminalSecretBoundary.redact(largeWithSecrets)
+        XCTAssertTrue(redacted.contains(#"{"access_token":"[REDACTED]"}"#))
+        XCTAssertTrue(redacted.contains(#"refresh_token: '[REDACTED]'"#))
+        XCTAssertTrue(redacted.contains("token:\n  [REDACTED]"))
+        XCTAssertTrue(redacted.contains("Authorization:\n  Bearer [REDACTED]"))
+        XCTAssertTrue(redacted.contains("cmd --password=[REDACTED]"))
+        XCTAssertTrue(redacted.contains("https://alice:[REDACTED]@example.com/repo"))
+        XCTAssertFalse(redacted.contains("BEGIN PRIVATE KEY"))
+        XCTAssertFalse(redacted.contains(MuseTermSecretFormat.prefix))
+        XCTAssertFalse(redacted.contains("AKIA1234567890ABCDEF"))
+        XCTAssertFalse(redacted.contains("ghp_" + String(repeating: "a", count: 24)))
+        XCTAssertFalse(redacted.contains("sk-" + String(repeating: "c", count: 24)))
+        // Unclosed quote mid-string: quotedAssignment does not match across newline; RunbookSensitiveRedactor
+        // still redacts the token=... single-token value, leaving the next line untouched.
+        XCTAssertTrue(redacted.contains("token=[REDACTED]\nnext benign line"))
+        XCTAssertTrue(redacted.contains("access_token=\"unclosed mid\nstill benign"))
+        // Unclosed quote at EOF is redacted cleanly without corrupting trailing text.
+        XCTAssertTrue(redacted.hasSuffix("token=[REDACTED]"))
+    }
+
     func testRedactJSONSkipKeysPreservesPreRedactedFieldsWhileRedactingOthers() throws {
         let object: [String: Any] = [
             "screen": "already-clean-\(fixtureValue)",

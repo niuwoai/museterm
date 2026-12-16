@@ -92,7 +92,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     // contentRevision 随每次快照刷新递增，供外部做“内容没变就跳过”的脏检查。
     private var cachedHistoryText: String?
     private var cachedRedactedScreen: (raw: String, redacted: String)?
-    private var cachedRedactedHistory: (revision: Int, maxCharacters: Int, text: String)?
+    private var cachedRedactedHistory: (revision: Int, raw: String, maxCharacters: Int, text: String)?
     private(set) var contentRevision = 0
     private var agentForegroundPID: pid_t?
     private var agentForegroundRunID = UUID()
@@ -1644,8 +1644,12 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         guard maxCharacters > 0 else { return "" }
         let raw = latestHistoryText()
         if let cached = cachedRedactedHistory,
-           cached.revision == contentRevision,
-           cached.maxCharacters == maxCharacters {
+           cached.maxCharacters == maxCharacters,
+           (cached.revision == contentRevision
+            || (cached.raw.utf8.count == raw.utf8.count && cached.raw.utf8.elementsEqual(raw.utf8))) {
+            if cached.revision != contentRevision {
+                cachedRedactedHistory = (revision: contentRevision, raw: raw, maxCharacters: maxCharacters, text: cached.text)
+            }
             return cached.text
         }
         // Slice a bounded tail with generous overlap before redaction so secrets
@@ -1660,7 +1664,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         }
         let redacted = TerminalSecretBoundary.redact(candidate)
         let result = redacted.utf8.count > maxCharacters ? String(redacted.suffix(maxCharacters)) : redacted
-        cachedRedactedHistory = (revision: contentRevision, maxCharacters: maxCharacters, text: result)
+        cachedRedactedHistory = (revision: contentRevision, raw: raw, maxCharacters: maxCharacters, text: result)
         return result
     }
 

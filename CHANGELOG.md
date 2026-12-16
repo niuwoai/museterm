@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.274.2] - 2026-12-16
+
+### Fixed
+- **大幅降低长命令输出与移动端实时同步时的 CPU 占用**：
+  - `RunbookSensitiveRedactor` / `TerminalSecretBoundary` 合并为单次 UTF-8 预检与精确词边界/语法匹配（消除 `tokenhub`、`sortedKeys`、`passed`、`task-` 等普通词误触发全量正则），大文本（`> 4 KiB`）仅对命中候选行区间运行正则。
+  - `TerminalOutputInsightAnalyzer.outputSummary` 改为单条上限、按行流式扫描、满额提前退出与纯 ASCII 零分配匹配，保留完整 Unicode 语义兼容。
+  - `TerminalSession.observeProcessOutput` 在脱敏前按尾部窗口（`65,536 + 4,096` overlap）有界截断、短路重复快照并避免无变化的 `@Published` 写回；`TerminalHostController.redactedHistoryTail` 额外按原始内容命中缓存。
+  - `TerminalToolBridge.writeState` 在 `redactJSON` 中跳过已预脱敏的 `outputTail`，并移除主线程中间编码冗余的格式化与排序。
+- **更新弹窗发布说明渲染 Markdown**：包含 `1.274.1-rc2` 的发布说明 Markdown 渲染修复，自动将标题、列表、加粗与行内代码转为富文本展示。
+
+### Changed
+- 正式发布版本 **1.274.2**（Build **449**）。
+
 ## [1.274.1-rc2] - 2026-12-15
 
 ### Fixed
