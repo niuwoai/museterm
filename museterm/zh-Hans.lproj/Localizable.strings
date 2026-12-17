@@ -1522,10 +1522,14 @@
 "session_tunnel.create.terminal_notice" = "启动后，此标签页将进入隧道模式；停止隧道前，终端输入会保持暂停。";
 "session_tunnel.start" = "启动隧道";
 "session_tunnel.stop" = "停止隧道";
+"session_tunnel.restart" = "重新启动";
+"session_tunnel.reconnect" = "重新连接";
+"session_tunnel.auto_reconnect" = "断网恢复后自动重连";
 "session_tunnel.unknown_user" = "用户";
 "session_tunnel.phase.starting" = "正在启动";
 "session_tunnel.phase.running" = "运行中";
 "session_tunnel.phase.stopping" = "正在停止";
+"session_tunnel.phase.stopped" = "已停止";
 "session_tunnel.phase.failed" = "启动失败";
 "session_tunnel.mask.starting" = "正在启动会话隧道";
 "session_tunnel.mask.running" = "会话隧道运行中";
@@ -1561,6 +1565,8 @@
 "session_tunnel.error.remote_helper" = "远端隧道助手意外停止。";
 "session_tunnel.error.local_listener" = "无法监听本机端口：%@";
 "session_tunnel.error.process_terminated" = "终端进程已经结束，会话隧道已停止。";
+"session_tunnel.error.connection_lost" = "隧道心跳超时，连接已断开。";
+"session_tunnel.error.network_lost" = "检测到网络断开，会话隧道已停止。";
 "tools.error.session_tunnel_active" = "所选标签正在运行会话隧道，终端输入已暂停。";
 
 "settings.skin.count" = "%d 款皮肤";
@@ -1637,8 +1643,10 @@
 "ai_control.error.explicit_uuid_required" = "输入未发送：请使用 list_tabs 返回的明确标签 UUID，不要使用会漂移的标签序号或 selected。";
 "ai_control.error.invalid_idempotency_key" = "输入未发送：idempotency_key 必须为 1 到 128 个可见 ASCII 字符。";
 "ai_control.error.idempotency_conflict" = "输入未发送：该 idempotency_key 已在此标签上用于不同的输入内容，已拒绝以避免误发。";
+"ai_control.error.resume_denied" = "无法自动恢复标签接管（%@）。请先检查标签状态并与用户确认，再决定是否调用 takeover_tab。";
 "ai_control.release_reason.lease_expired" = "120 秒无输入或续租自动过期";
 "ai_control.release_reason.human_unlock" = "用户在 MuseTerm 中手动解锁";
+"ai_control.release_reason.human_input" = "租约过期后人工向该标签输入了内容";
 "ai_control.release_reason.process_exited" = "终端进程已退出（或 SSH 连接已断开）";
 "ai_control.release_reason.agent_attached" = "标签已切入 Agent 会话";
 "ai_control.release_reason.ssh_context_changed" = "标签 SSH 远程会话已切换或退回本地 shell";
@@ -1646,6 +1654,14 @@
 "ai_control.release_reason.tab_closed" = "标签已关闭";
 "ai_control.release_reason.released" = "已主动释放";
 "ai_control.release_reason.backend_released" = "后端运行服务已释放";
+"ai_control.resume_denied.owner_mismatch" = "上次过期的租约属于其他 MCP 连接";
+"ai_control.resume_denied.other_owner" = "当前标签已被另一个 MCP 会话接管";
+"ai_control.resume_denied.already_controlled" = "当前连接已持有此标签租约，请改用 renew_tab_control";
+"ai_control.resume_denied.lease_mismatch" = "提供的 lease_id 与上次过期租约不匹配";
+"ai_control.resume_denied.already_consumed" = "该过期租约的恢复机会已被使用或清除";
+"ai_control.resume_denied.resume_expired" = "租约过期后的自动恢复窗口已超时";
+"ai_control.resume_denied.not_expired" = "当前标签不存在自然过期的租约";
+"ai_control.resume_denied.generation_changed" = "终端进程代次已变化";
 "tools.error.request_expired" = "请求在送达 MuseTerm 前已超时过期，为防止延迟重放已丢弃。";
 "tools.error.screen_unavailable" = "screen_unavailable：终端运行时已断开（%@），无法读取屏幕。";
 "runtime.error.pty_backpressure" = "输入未发送：终端 PTY 写入阻塞（底层 SSH 或进程可能已卡死/断连），已中止发送以免积压重放。";
@@ -1730,6 +1746,8 @@
 "project.close_tab.title" = "关闭终端标签";
 "project.close_tab.message" = "这将停止该标签中的全部 %d 个终端分屏。";
 "attention.empty" = "暂无待处理事项";
+"attention.clear_all" = "全部清除";
+"attention.dismiss" = "移除提醒";
 "attention.closed" = "终端已关闭";
 "attention.stale" = "状态已过期，可能仍需回答";
 "attention.read_pending" = "已查看，仍等待你的回答";

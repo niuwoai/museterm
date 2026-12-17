@@ -800,6 +800,112 @@ final class SessionTunnelTests: XCTestCase {
         targetListener.cancel()
     }
 
+    func testBridgeHeartbeatSendsPingAndFailsWithConnectionLostWhenRemoteStopsResponding() throws {
+        let localPort = try Self.unusedLoopbackPort()
+        let configuration = SessionTunnelConfiguration(
+            name: "heartbeat-test",
+            targetHost: "127.0.0.1",
+            targetPort: 9999,
+            localPort: Int(localPort)
+        )
+        let token = "hbtesttoken1234"
+        let sentMessagesLock = NSLock()
+        var sentTypes: [String] = []
+        var answerPings = true
+        let pingReceived = expectation(description: "bridge sent heartbeat ping")
+        var fulfilledPing = false
+        let failedOnTimeout = expectation(description: "bridge failed with connection lost")
+        var terminalError: String?
+
+        var bridgeRef: SessionTunnelBridge?
+        let bridge = SessionTunnelBridge(
+            configuration: configuration,
+            token: token,
+            shouldSendBootstrapCommand: false,
+            heartbeatInterval: 0.05,
+            heartbeatTimeout: 0.18,
+            monitorNetworkPath: false,
+            sendToRemote: { bytes, completion in
+                var decoder = SessionTunnelFrameCodec.Decoder()
+                for message in decoder.append(bytes) {
+                    sentMessagesLock.lock()
+                    sentTypes.append(message.type)
+                    let shouldAnswer = answerPings
+                    let firstPing = message.type == "ping" && !fulfilledPing
+                    if firstPing { fulfilledPing = true }
+                    sentMessagesLock.unlock()
+
+                    if firstPing { pingReceived.fulfill() }
+                    if message.type == "ping", shouldAnswer,
+                       let pong = SessionTunnelFrameCodec.encode(SessionTunnelProtocolMessage(token: token, type: "pong")) {
+                        bridgeRef?.acceptRemoteData(pong)
+                    }
+                }
+                completion?(.accepted)
+            },
+            onStatus: { status in
+                if case .failed = status.phase {
+                    terminalError = status.errorMessage
+                }
+            },
+            onFinished: { error in
+                if let error { terminalError = error }
+                failedOnTimeout.fulfill()
+            }
+        )
+        bridgeRef = bridge
+
+        bridge.start()
+        if let ready = SessionTunnelFrameCodec.encode(SessionTunnelProtocolMessage(token: token, type: "ready")) {
+            bridge.acceptRemoteData(ready)
+        }
+
+        // First ping gets a pong -> bridge stays healthy.
+        wait(for: [pingReceived], timeout: 2.0)
+
+        // Simulate silent network drop: stop replying to pings.
+        sentMessagesLock.lock()
+        answerPings = false
+        sentMessagesLock.unlock()
+
+        wait(for: [failedOnTimeout], timeout: 3.0)
+        XCTAssertEqual(terminalError, L10n.string("session_tunnel.error.connection_lost"))
+        sentMessagesLock.lock()
+        XCTAssertTrue(sentTypes.contains("ping"))
+        sentMessagesLock.unlock()
+    }
+
+    @MainActor
+    func testStoppingSessionTunnelPreservesLastConfigurationForRestart() {
+        let session = TerminalSession(sequence: 1)
+        let config = SessionTunnelConfiguration(
+            name: "db",
+            targetHost: "127.0.0.1",
+            targetPort: 5432,
+            localPort: 15432
+        )
+        session.updateSessionTunnelStatus(
+            SessionTunnelStatus(
+                phase: .running,
+                configuration: config,
+                startedAt: Date(),
+                uploadedBytes: 0,
+                downloadedBytes: 0,
+                clients: [],
+                errorMessage: nil
+            )
+        )
+        XCTAssertEqual(session.lastSessionTunnelConfiguration, config)
+
+        // Stopping clears sessionTunnelStatus (for runtime/tool compatibility) but keeps lastSessionTunnelConfiguration for quick reconnect.
+        session.updateSessionTunnelStatus(nil)
+        XCTAssertNil(session.sessionTunnelStatus)
+        XCTAssertEqual(session.lastSessionTunnelConfiguration, config)
+
+        session.dismissSessionTunnelInspector()
+        XCTAssertNil(session.lastSessionTunnelConfiguration)
+    }
+
     private static func echo(on connection: NWConnection) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) {
             data, _, isComplete, error in

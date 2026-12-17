@@ -288,6 +288,7 @@ struct SessionTunnelInspectorView: View {
     @ObservedObject var tab: TerminalSession
     @ObservedObject var preferences: TerminalPreferences
     let onDismiss: () -> Void
+    @State private var restartErrorMessage: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -297,10 +298,10 @@ struct SessionTunnelInspectorView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         serviceHeader(status)
-                        route(status)
+                        route(status.configuration)
                         metrics(status)
                         connections(status)
-                        if let error = status.errorMessage {
+                        if let error = restartErrorMessage ?? status.errorMessage {
                             Label(error, systemImage: "exclamationmark.triangle.fill")
                                 .font(.caption)
                                 .foregroundStyle(.red)
@@ -311,7 +312,24 @@ struct SessionTunnelInspectorView: View {
                     .padding(14)
                 }
                 Divider()
-                footer(status)
+                footer(status: status, configuration: status.configuration)
+            } else if let configuration = tab.lastSessionTunnelConfiguration {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        stoppedHeader(configuration)
+                        route(configuration)
+                        if let error = restartErrorMessage {
+                            Label(error, systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("sessionTunnelError")
+                        }
+                    }
+                    .padding(14)
+                }
+                Divider()
+                footer(status: nil, configuration: configuration)
             }
         }
         .frame(width: 324)
@@ -322,7 +340,10 @@ struct SessionTunnelInspectorView: View {
                 .frame(width: 1)
         }
         .onChange(of: tab.sessionTunnelStatus) { status in
-            if status == nil {
+            if status != nil {
+                restartErrorMessage = nil
+            }
+            if status == nil && tab.lastSessionTunnelConfiguration == nil {
                 onDismiss()
             }
         }
@@ -364,13 +385,33 @@ struct SessionTunnelInspectorView: View {
         }
     }
 
-    private func route(_ status: SessionTunnelStatus) -> some View {
+    private func stoppedHeader(_ configuration: SessionTunnelConfiguration) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(L10n.string("session_tunnel.phase.stopped"), systemImage: "stop.circle.fill")
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("sessionTunnelPhase.stopped")
+            Label(configuration.displayName, systemImage: "cylinder.split.1x2")
+                .font(.title3.weight(.semibold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(preferences.skin.controlFill)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(preferences.skin.hairline, lineWidth: 1)
+                }
+        }
+    }
+
+    private func route(_ configuration: SessionTunnelConfiguration) -> some View {
         VStack(alignment: .leading, spacing: 11) {
             routeStop(
                 titleKey: "session_tunnel.route.local",
-                value: status.configuration.localEndpoint,
+                value: configuration.localEndpoint,
                 symbol: "desktopcomputer",
-                copyValue: status.configuration.localEndpoint
+                copyValue: configuration.localEndpoint
             )
             Divider().padding(.leading, 13)
             routeStop(
@@ -381,7 +422,7 @@ struct SessionTunnelInspectorView: View {
             Divider().padding(.leading, 13)
             routeStop(
                 titleKey: "session_tunnel.route.remote",
-                value: status.configuration.remoteEndpoint,
+                value: configuration.remoteEndpoint,
                 symbol: "server.rack"
             )
         }
@@ -495,9 +536,20 @@ struct SessionTunnelInspectorView: View {
         }
     }
 
-    private func footer(_ status: SessionTunnelStatus) -> some View {
+    private func footer(
+        status: SessionTunnelStatus?,
+        configuration: SessionTunnelConfiguration
+    ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            if status.occupiesTerminal {
+            Toggle(
+                L10n.string("session_tunnel.auto_reconnect"),
+                isOn: $tab.autoReconnectSessionTunnel
+            )
+            .toggleStyle(.checkbox)
+            .font(.caption)
+            .accessibilityIdentifier("sessionTunnelAutoReconnectToggle")
+
+            if status?.occupiesTerminal == true {
                 Label(
                     L10n.string("session_tunnel.close_tab_warning"),
                     systemImage: "exclamationmark.triangle.fill"
@@ -514,15 +566,39 @@ struct SessionTunnelInspectorView: View {
                 .accessibilityIdentifier("sessionTunnelStopButton")
             } else {
                 Button {
-                    tab.updateSessionTunnelStatus(nil)
+                    restartTunnel(configuration)
+                } label: {
+                    Label(
+                        L10n.string(status?.phase == .failed ? "session_tunnel.reconnect" : "session_tunnel.restart"),
+                        systemImage: "arrow.clockwise"
+                    )
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("sessionTunnelRestartButton")
+
+                Button {
+                    restartErrorMessage = nil
+                    tab.dismissSessionTunnelInspector()
+                    onDismiss()
                 } label: {
                     Text(L10n.string("action.close"))
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
+                .accessibilityIdentifier("sessionTunnelCloseButton")
             }
         }
         .padding(14)
+    }
+
+    private func restartTunnel(_ configuration: SessionTunnelConfiguration) {
+        do {
+            restartErrorMessage = nil
+            try tab.startSessionTunnel(configuration: configuration)
+        } catch {
+            restartErrorMessage = error.localizedDescription
+        }
     }
 
     private var sessionIdentity: String {

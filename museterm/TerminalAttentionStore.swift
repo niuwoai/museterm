@@ -97,6 +97,37 @@ final class TerminalAttentionStore: ObservableObject {
         }
     }
 
+    var unreadItems: [TerminalAttentionItem] {
+        activeItems.filter { $0.readAt == nil }
+    }
+
+    func dismiss(id: UUID, now: Date = Date()) {
+        guard let index = items.firstIndex(where: { $0.id == id && $0.resolvedAt == nil }) else { return }
+        let item = items[index]
+        if item.readAt == nil,
+           (item.isAgent && externalAgentTabs.contains(item.tabID))
+            || (!item.isAgent && externalTerminalTabs.contains(item.tabID)) {
+            _ = externalAcknowledgement[item.tabID]?(item.id, item.version)
+        }
+        resolve(index, now: now)
+    }
+
+    func dismissClosedTabs(liveTabIDs: Set<UUID>, now: Date = Date()) {
+        let staleTabIDs = Set(items.filter { $0.resolvedAt == nil && !liveTabIDs.contains($0.tabID) }.map(\.tabID))
+        guard !staleTabIDs.isEmpty else { return }
+        for tabID in staleTabIDs {
+            externalAgentTabs.remove(tabID)
+            externalTerminalTabs.remove(tabID)
+            externalCursors[tabID] = nil
+            externalAcknowledgement[tabID] = nil
+            previous[tabID] = nil
+            terminalDeduplication.remove(tabID: tabID)
+        }
+        for index in items.indices where items[index].resolvedAt == nil && staleTabIDs.contains(items[index].tabID) {
+            resolve(index, now: now)
+        }
+    }
+
     func markRead(id: UUID, version: Int, now: Date = Date()) throws {
         guard let index = items.firstIndex(where: { $0.id == id && $0.resolvedAt == nil }) else {
             throw TerminalAttentionMutationError.notFound

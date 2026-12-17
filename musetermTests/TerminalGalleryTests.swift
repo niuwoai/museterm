@@ -249,6 +249,57 @@ final class TerminalGalleryTests: XCTestCase {
         XCTAssertFalse(gallery.isVisible)
     }
 
+    func testReadOnlyDeliverySupportsMultipleTabsSameNamesOutOfOrderBlobsAndResetOnHello() {
+        let tabA = TerminalGalleryState()
+        let tabB = TerminalGalleryState()
+
+        // Tab A: mixed draft (mutable: true) and read-only deliveries (mutable: false),
+        // including two versions with the same filename but distinct ids.
+        tabA.receive(Array("v=1;hello;willdeep 1.0".utf8))
+        tabB.receive(Array("v=1;hello;willdeep 1.0".utf8))
+
+        // Out-of-order blob arrives before list on Tab A -> cached and attached when list arrives.
+        tabA.receive(Array("v=1;blob;res-1;0;1;\(Self.onePixelPNG)".utf8))
+        tabA.receive(Array(
+            "v=1;list;[{\"id\":\"draft-1\",\"name\":\"input.png\",\"mutable\":true},{\"id\":\"res-1\",\"name\":\"preview.png\",\"mutable\":false},{\"id\":\"res-2\",\"name\":\"preview.png\",\"mutable\":false}]".utf8
+        ))
+        tabA.receive(Array("v=1;blob;draft-1;0;1;\(Self.onePixelPNG)".utf8))
+        tabA.receive(Array("v=1;blob;res-2;0;1;\(Self.onePixelPNG)".utf8))
+
+        // Tab B has its own isolated item.
+        tabB.receive(Array("v=1;list;[{\"id\":\"b-only\",\"name\":\"tab-b.png\",\"mutable\":false}]".utf8))
+        tabB.receive(Array("v=1;blob;b-only;0;1;\(Self.onePixelPNG)".utf8))
+
+        XCTAssertEqual(tabA.items.map(\.id), ["draft-1", "res-1", "res-2"])
+        XCTAssertTrue(tabA.items.allSatisfy { $0.image != nil })
+        XCTAssertEqual(tabA.items[0].mutable, true)
+        XCTAssertEqual(tabA.items[1].mutable, false)
+        XCTAssertEqual(tabA.items[2].mutable, false)
+        XCTAssertEqual(tabB.items.map(\.id), ["b-only"])
+
+        // Read-only items stay immutable while drafts can be deleted and preserve read-only results.
+        XCTAssertEqual(tabA.item("res-1")?.mutable, false)
+        XCTAssertEqual(tabA.item("draft-1")?.mutable, true)
+        XCTAssertNotNil(TerminalGalleryProtocol.delete(id: "draft-1"))
+        tabA.receive(Array(
+            "v=1;list;[{\"id\":\"res-1\",\"name\":\"preview.png\",\"mutable\":false},{\"id\":\"res-2\",\"name\":\"preview.png\",\"mutable\":false}]".utf8
+        ))
+        XCTAssertEqual(tabA.items.map(\.id), ["res-1", "res-2"])
+        XCTAssertTrue(tabA.items.allSatisfy { $0.image != nil })
+
+        // New hello starts a fresh session and clears stale items without affecting Tab B.
+        tabA.receive(Array("v=1;hello;willdeep 1.1".utf8))
+        XCTAssertTrue(tabA.items.isEmpty)
+        XCTAssertFalse(tabA.isVisible)
+        XCTAssertEqual(tabB.items.map(\.id), ["b-only"])
+        XCTAssertTrue(tabB.isVisible)
+
+        // Reset (e.g. on process exit) clears Tab B cleanly.
+        tabB.reset()
+        XCTAssertFalse(tabB.joined)
+        XCTAssertTrue(tabB.items.isEmpty)
+    }
+
     private func screenText(_ terminal: Terminal) -> String {
         (0..<terminal.rows).map { terminal.getLine(row: $0)?.translateToString(trimRight: true) ?? "" }
             .joined(separator: "\n")

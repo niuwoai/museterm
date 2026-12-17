@@ -17,11 +17,26 @@ enum TerminalAIControlError: LocalizedError, Equatable {
     case explicitUUIDRequired
     case invalidIdempotencyKey
     case idempotencyConflict
+    case resumeDenied(String)
+
+    static let resumeDeniedPrefix = "resume_denied_"
+
+    static func resumeDeniedReason(from error: Error) -> String? {
+        if case let TerminalAIControlError.resumeDenied(reason) = error {
+            return reason
+        }
+        if case let TerminalRuntimeConnectionError.rejected(code) = error,
+           code.hasPrefix(resumeDeniedPrefix) {
+            return String(code.dropFirst(resumeDeniedPrefix.count))
+        }
+        return nil
+    }
 
     static func localizedReleaseReason(_ reason: String) -> String {
         switch reason {
         case "lease_expired": return L10n.string("ai_control.release_reason.lease_expired")
         case "human_unlock": return L10n.string("ai_control.release_reason.human_unlock")
+        case "human_input": return L10n.string("ai_control.release_reason.human_input")
         case "process_exited": return L10n.string("ai_control.release_reason.process_exited")
         case "agent_attached": return L10n.string("ai_control.release_reason.agent_attached")
         case "ssh_context_changed": return L10n.string("ai_control.release_reason.ssh_context_changed")
@@ -29,6 +44,15 @@ enum TerminalAIControlError: LocalizedError, Equatable {
         case "tab_closed": return L10n.string("ai_control.release_reason.tab_closed")
         case "released": return L10n.string("ai_control.release_reason.released")
         case "backend_released": return L10n.string("ai_control.release_reason.backend_released")
+        case "owner_mismatch": return L10n.string("ai_control.resume_denied.owner_mismatch")
+        case "other_owner": return L10n.string("ai_control.resume_denied.other_owner")
+        case "already_controlled": return L10n.string("ai_control.resume_denied.already_controlled")
+        case "lease_mismatch": return L10n.string("ai_control.resume_denied.lease_mismatch")
+        case "already_consumed": return L10n.string("ai_control.resume_denied.already_consumed")
+        case "resume_expired": return L10n.string("ai_control.resume_denied.resume_expired")
+        case "not_expired": return L10n.string("ai_control.resume_denied.not_expired")
+        case "generation_changed": return L10n.string("ai_control.resume_denied.generation_changed")
+        case "busy": return L10n.string("ai_control.error.busy")
         default: return reason
         }
     }
@@ -52,14 +76,31 @@ enum TerminalAIControlError: LocalizedError, Equatable {
         case .explicitUUIDRequired: return L10n.string("ai_control.error.explicit_uuid_required")
         case .invalidIdempotencyKey: return L10n.string("ai_control.error.invalid_idempotency_key")
         case .idempotencyConflict: return L10n.string("ai_control.error.idempotency_conflict")
+        case .resumeDenied(let reason):
+            return L10n.format("ai_control.error.resume_denied", Self.localizedReleaseReason(reason))
         }
     }
 }
 
 struct TerminalAILease: Equatable {
     static let duration: TimeInterval = 120
+    let id: UUID
     let owner: String
     var expiresAt: Date
+
+    init(id: UUID = UUID(), owner: String, expiresAt: Date) {
+        self.id = id
+        self.owner = owner
+        self.expiresAt = expiresAt
+    }
+}
+
+struct TerminalAIControlResumeDiagnostics: Equatable {
+    let releaseReason: String?
+    let previousOwnerMatches: Bool
+    let humanIntervened: Bool
+    let canAutoReacquire: Bool
+    let deniedReason: String?
 }
 
 /// One private, local JSONL file per takeover. Never stores password-mode input.

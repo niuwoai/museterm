@@ -442,5 +442,108 @@ final class TerminalAgentStateTests: XCTestCase {
         XCTAssertNil(WillDeepSessionTitleLookup.title(for: symlinkID, sessionsDirectory: dir))
     }
 
+    @MainActor
+    func testExitingRuntimeWillDeepAllowsForegroundAgyToReplaceIconAndIgnoresStaleExitedHeartbeats() {
+        let session = TerminalSession(sequence: 1)
+        let generation = UUID()
+        let controlEpoch = UUID()
+        let runID = UUID()
+        let activeWillDeep = TerminalAgentSnapshot(
+            instanceID: runID,
+            runID: runID,
+            kind: .willdeep,
+            activity: .working,
+            blockReason: nil,
+            lastResult: nil,
+            source: .integration,
+            confidence: .high,
+            reason: .reported,
+            updatedAt: now,
+            expiresAt: now.addingTimeInterval(120),
+            reportSequence: 1,
+            ruleVersion: 1
+        )
+        let exitedWillDeep = TerminalAgentSnapshot(
+            instanceID: runID,
+            runID: runID,
+            kind: .willdeep,
+            activity: .exited,
+            blockReason: nil,
+            lastResult: .completed,
+            source: .integration,
+            confidence: .high,
+            reason: .processExited,
+            updatedAt: now.addingTimeInterval(10),
+            expiresAt: nil,
+            reportSequence: 2,
+            ruleVersion: 1
+        )
+
+        func makeRuntimeInfo(revision: UInt64, agent: TerminalAgentSnapshot?) -> TerminalRuntimeSessionInfo {
+            TerminalRuntimeSessionInfo(
+                id: session.id,
+                revision: revision,
+                pid: 4242,
+                generation: generation,
+                controlEpoch: controlEpoch,
+                directory: "/tmp",
+                running: true,
+                exitStatus: nil,
+                columns: 80,
+                rows: 24,
+                outputOffset: 0,
+                controlOwner: nil,
+                nextInputSequence: 1,
+                agent: agent
+            )
+        }
+
+        // Runtime reports active WillDeep -> runtime owns active agent and blocks local override.
+        session.applyRuntimeInfo(makeRuntimeInfo(revision: 1, agent: activeWillDeep))
+        XCTAssertTrue(session.runtimeHasActiveAgent)
+        XCTAssertEqual(session.agentStatus?.kind, .willdeep)
+        XCTAssertEqual(session.sidebarRow.value.agent?.status.kind, .willdeep)
+
+        session.observeAgentForeground(kind: .agy, processRunID: generation, screen: "", now: now.addingTimeInterval(2))
+        XCTAssertEqual(session.agentStatus?.kind, .willdeep, "Active runtime WillDeep must not be overridden by foreground polling")
+
+        // WillDeep exits in runtime -> runtimeHasActiveAgent becomes false, foreground agy takes over.
+        session.applyRuntimeInfo(makeRuntimeInfo(revision: 2, agent: exitedWillDeep))
+        XCTAssertFalse(session.runtimeHasActiveAgent)
+        XCTAssertEqual(session.agentStatus?.activity, .exited)
+
+        session.observeAgentForeground(kind: .agy, processRunID: generation, screen: "", now: now.addingTimeInterval(12))
+        XCTAssertEqual(session.agentStatus?.kind, .agy)
+        XCTAssertNotEqual(session.agentStatus?.activity, .exited)
+        XCTAssertEqual(session.sidebarRow.value.agent?.status.kind, .agy)
+
+        // Subsequent runtime heartbeat still carrying the stale exited WillDeep must not revert agy.
+        session.applyRuntimeInfo(makeRuntimeInfo(revision: 3, agent: exitedWillDeep))
+        XCTAssertEqual(session.agentStatus?.kind, .agy)
+        XCTAssertEqual(session.sidebarRow.value.agent?.status.kind, .agy)
+
+        // If a brand-new active WillDeep later binds in the same tab, runtime takes over again.
+        let newRunID = UUID()
+        let restartedWillDeep = TerminalAgentSnapshot(
+            instanceID: newRunID,
+            runID: newRunID,
+            kind: .willdeep,
+            activity: .working,
+            blockReason: nil,
+            lastResult: nil,
+            source: .integration,
+            confidence: .high,
+            reason: .reported,
+            updatedAt: now.addingTimeInterval(20),
+            expiresAt: now.addingTimeInterval(140),
+            reportSequence: 1,
+            ruleVersion: 1
+        )
+        session.applyRuntimeInfo(makeRuntimeInfo(revision: 4, agent: restartedWillDeep))
+        XCTAssertTrue(session.runtimeHasActiveAgent)
+        XCTAssertEqual(session.agentStatus?.kind, .willdeep)
+        XCTAssertEqual(session.sidebarRow.value.agent?.status.kind, .willdeep)
+    }
+
     private var approval: String { "Do you want to proceed?\n❯ 1. Yes\n2. No, and tell Claude what to do differently" }
 }

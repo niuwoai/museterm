@@ -205,10 +205,11 @@ final class TerminalRuntimeSessionHandle {
         return queued ? nil : TerminalAIControlError.inputQueueFull
     }
 
-    func control(_ action: TerminalRuntimeAction, owner: String?, executionIdentity: TerminalRuntimeExecutionIdentity? = nil,
+    func control(_ action: TerminalRuntimeAction, owner: String?, leaseID: UUID? = nil,
+                 executionIdentity: TerminalRuntimeExecutionIdentity? = nil,
                  completion: @escaping (Result<TerminalRuntimeResponse, Error>) -> Void) {
         guard let info else { completion(.failure(TerminalRuntimeConnectionError.unavailable)); return }
-        io.perform(action, expected: info, owner: owner, executionIdentity: executionIdentity) { [weak self] result in
+        io.perform(action, expected: info, owner: owner, leaseID: leaseID, executionIdentity: executionIdentity) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { completion(.failure(TerminalRuntimeConnectionError.unavailable)); return }
                 let resolved = self.applyControlResponse(result, action: action, owner: owner)
@@ -230,7 +231,7 @@ final class TerminalRuntimeSessionHandle {
                 return .failure(TerminalRuntimeConnectionError.invalidResponse)
             }
             accept(acknowledged)
-            if action == .acquireControl || action == .renewControl {
+            if action == .acquireControl || action == .renewControl || action == .resumeControl {
                 guard let current = info, current.running,
                       current.generation == acknowledged.generation,
                       current.controlEpoch == acknowledged.controlEpoch,
@@ -694,6 +695,7 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
     }
 
     func perform(_ action: TerminalRuntimeAction, expected: TerminalRuntimeSessionInfo, owner: String? = nil,
+                 leaseID: UUID? = nil,
                  columns: Int? = nil, rows: Int? = nil,
                  replayedThrough: TerminalRuntimeOutputCursor? = nil, expectedForegroundPID: Int32? = nil, expectedAgentRunID: UUID? = nil,
                  attentionID: UUID? = nil, attentionVersion: Int? = nil,
@@ -717,6 +719,7 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
                 case .redrawAfterReplayGap: feature = TerminalRuntimeLimits.replayRedrawFeature
                 case .addExecutionContexts, .observeSSHConnection: feature = TerminalRuntimeLimits.executionContextFeature
                 case .protectedOperation: feature = TerminalRuntimeLimits.secretOperationFeature
+                case .resumeControl: feature = TerminalRuntimeLimits.resumeControlFeature
                 default: feature = nil
                 }
                 let info = try current(connection, expected: expected, requiring: feature)
@@ -726,7 +729,7 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
                 }
                 var request = TerminalRuntimeRequest(action: action)
                 request.sessionID = id; request.generation = info.generation; request.controlEpoch = info.controlEpoch
-                request.owner = owner; request.columns = columns; request.rows = rows
+                request.owner = owner; request.leaseID = leaseID; request.columns = columns; request.rows = rows
                 request.after = replayedThrough; request.expectedForegroundPID = expectedForegroundPID
                 request.expectedAgentRunID = expectedAgentRunID
                 request.attentionID = attentionID; request.attentionVersion = attentionVersion
@@ -737,7 +740,9 @@ nonisolated private final class TerminalRuntimeSessionIO: @unchecked Sendable {
                 request.executionIdentity = executionIdentity
                 request.protectedRequest = protectedRequest
                 if [.addExecutionContexts, .observeSSHConnection].contains(action) { request.source = .human }
-                let response = try connection.request(request)
+                let response = try connection.request(request) { [self] sessionInfo in
+                    onState?(sessionInfo)
+                }
                 if let info = response.session { onState?(info) }
                 completion?(.success(response))
             } catch {

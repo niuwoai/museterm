@@ -729,4 +729,258 @@ final class TerminalAIControlTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: counterFile, encoding: .utf8), "X")
         XCTAssertEqual(try String(contentsOf: heredocFile, encoding: .utf8), "alpha\nbeta\n")
     }
+
+    func testResumeAIControlSucceedsOnceAfterNaturalExpiryAndRejectsUnsafeTransitions() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let tab = TerminalSession(sequence: 1)
+        let t0 = Date()
+        try tab.takeAIControl(owner: "owner-a", now: t0, archiveDirectory: directory)
+        let originalLeaseID = try XCTUnwrap(tab.aiLease?.id)
+
+        // Natural expiry at t0 + 120s -> owner-a is eligible to resume, owner-b is not.
+        let tExpired = t0.addingTimeInterval(TerminalAILease.duration)
+        tab.expireAIControlIfNeeded(now: tExpired)
+        XCTAssertNil(tab.aiLease)
+        XCTAssertEqual(tab.lastAILeaseReleaseReason, "lease_expired")
+        XCTAssertFalse(tab.lastAILeaseHumanIntervened)
+
+        let diagA = tab.aiControlResumeDiagnostics(forOwner: "owner-a", leaseID: originalLeaseID, now: tExpired.addingTimeInterval(1))
+        XCTAssertEqual(diagA.releaseReason, "lease_expired")
+        XCTAssertTrue(diagA.previousOwnerMatches)
+        XCTAssertFalse(diagA.humanIntervened)
+        XCTAssertTrue(diagA.canAutoReacquire)
+
+        let diagB = tab.aiControlResumeDiagnostics(forOwner: "owner-b", now: tExpired.addingTimeInterval(1))
+        XCTAssertFalse(diagB.previousOwnerMatches)
+        XCTAssertFalse(diagB.canAutoReacquire)
+        XCTAssertEqual(diagB.deniedReason, "owner_mismatch")
+
+        // Wrong owner rejected without consuming eligibility.
+        XCTAssertThrowsError(try tab.resumeAIControl(owner: "owner-b", now: tExpired.addingTimeInterval(1), archiveDirectory: directory)) { error in
+            XCTAssertEqual(error as? TerminalAIControlError, .resumeDenied("owner_mismatch"))
+        }
+        // Wrong lease_id rejected without consuming eligibility.
+        XCTAssertThrowsError(try tab.resumeAIControl(owner: "owner-a", leaseID: UUID(), now: tExpired.addingTimeInterval(2), archiveDirectory: directory)) { error in
+            XCTAssertEqual(error as? TerminalAIControlError, .resumeDenied("lease_mismatch"))
+        }
+
+        // Same owner + matching lease_id succeeds atomically and mints a fresh lease ID.
+        try tab.resumeAIControl(owner: "owner-a", leaseID: originalLeaseID, now: tExpired.addingTimeInterval(3), archiveDirectory: directory)
+        let resumedLease = try XCTUnwrap(tab.aiLease)
+        XCTAssertEqual(resumedLease.owner, "owner-a")
+        XCTAssertNotEqual(resumedLease.id, originalLeaseID)
+        XCTAssertNil(tab.lastAILeaseReleaseReason)
+
+        // Calling resume again while already controlled is rejected.
+        XCTAssertThrowsError(try tab.resumeAIControl(owner: "owner-a", now: tExpired.addingTimeInterval(4), archiveDirectory: directory)) { error in
+            XCTAssertEqual(error as? TerminalAIControlError, .resumeDenied("already_controlled"))
+        }
+
+        // Explicit release_tab is NOT auto-resumable.
+        tab.releaseAIControl(reason: "released")
+        XCTAssertThrowsError(try tab.resumeAIControl(owner: "owner-a", now: tExpired.addingTimeInterval(5), archiveDirectory: directory)) { error in
+            XCTAssertEqual(error as? TerminalAIControlError, .resumeDenied("released"))
+        }
+
+        // Human unlock sets humanIntervened = true and denies resume.
+        let t1 = tExpired.addingTimeInterval(10)
+        try tab.takeAIControl(owner: "owner-a", now: t1, archiveDirectory: directory)
+        tab.releaseAIControl(reason: "human_unlock")
+        XCTAssertTrue(tab.lastAILeaseHumanIntervened)
+        XCTAssertThrowsError(try tab.resumeAIControl(owner: "owner-a", now: t1.addingTimeInterval(1), archiveDirectory: directory)) { error in
+            XCTAssertEqual(error as? TerminalAIControlError, .resumeDenied("human_unlock"))
+        }
+
+        // Human input after natural expiry invalidates eligibility and denies resume with human_input.
+        let t2 = t1.addingTimeInterval(10)
+        try tab.takeAIControl(owner: "owner-a", now: t2, archiveDirectory: directory)
+        tab.expireAIControlIfNeeded(now: t2.addingTimeInterval(TerminalAILease.duration))
+        tab.noteHumanInputAfterLeaseExpiry()
+        XCTAssertTrue(tab.lastAILeaseHumanIntervened)
+        let diagAfterHumanInput = tab.aiControlResumeDiagnostics(forOwner: "owner-a", now: t2.addingTimeInterval(TerminalAILease.duration + 1))
+        XCTAssertTrue(diagAfterHumanInput.humanIntervened)
+        XCTAssertFalse(diagAfterHumanInput.canAutoReacquire)
+        XCTAssertEqual(diagAfterHumanInput.deniedReason, "human_input")
+        XCTAssertThrowsError(try tab.resumeAIControl(owner: "owner-a", now: t2.addingTimeInterval(TerminalAILease.duration + 1), archiveDirectory: directory)) { error in
+            XCTAssertEqual(error as? TerminalAIControlError, .resumeDenied("human_input"))
+        }
+
+        // Auto-resume eligibility expires after resumeEligibilitySeconds.
+        let t3 = t2.addingTimeInterval(TerminalAILease.duration + 10)
+        try tab.takeAIControl(owner: "owner-a", now: t3, archiveDirectory: directory)
+        let t3Expired = t3.addingTimeInterval(TerminalAILease.duration)
+        tab.expireAIControlIfNeeded(now: t3Expired)
+        let afterWindow = t3Expired.addingTimeInterval(TerminalRuntimeLimits.resumeEligibilitySeconds + 1)
+        XCTAssertThrowsError(try tab.resumeAIControl(owner: "owner-a", now: afterWindow, archiveDirectory: directory)) { error in
+            XCTAssertEqual(error as? TerminalAIControlError, .resumeDenied("resume_expired"))
+        }
+
+        // Process exit invalidates eligibility.
+        let t4 = afterWindow.addingTimeInterval(10)
+        try tab.takeAIControl(owner: "owner-a", now: t4, archiveDirectory: directory)
+        tab.expireAIControlIfNeeded(now: t4.addingTimeInterval(TerminalAILease.duration))
+        tab.state = .exited(0)
+        XCTAssertThrowsError(try tab.resumeAIControl(owner: "owner-a", now: t4.addingTimeInterval(TerminalAILease.duration + 1), archiveDirectory: directory)) { error in
+            XCTAssertEqual(error as? TerminalAIControlError, .resumeDenied("process_exited"))
+        }
+    }
+
+    @MainActor
+    func testToolBridgeResumeTabControlPublishesStructuredDiagnosticsAndCapability() throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let defaultsName = "TerminalAIControlTests.resume.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        preferences.toolBridgeWritesEnabled = true
+
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false)
+        workspace.preferences = preferences
+        let tab = workspace.newTab(profile: TerminalProfile(shell: .custom, customShellPath: "/bin/sh"))
+        defer { tab.terminate() }
+        tab.prewarm(preferences: preferences)
+        let startDeadline = Date().addingTimeInterval(10)
+        while !tab.hasRunningProcess && Date() < startDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertTrue(tab.hasRunningProcess)
+
+        MuseTermKeychain._useTestStorage(true)
+        defer { MuseTermKeychain._useTestStorage(false) }
+        try MuseTermKeychain.save("resume-fixture-token", account: "resume-fixture", serviceName: TerminalToolAccess.keychainServiceName)
+
+        let bridge = TerminalToolBridge(rootDirectory: root)
+        bridge.attach(workspace: workspace)
+        defer { bridge.stop() }
+
+        func sendBridgeRequest(_ body: [String: Any]) throws -> [String: Any] {
+            let id = try XCTUnwrap(body["id"] as? String)
+            try TerminalToolPrivateWriter.write(
+                JSONSerialization.data(withJSONObject: body),
+                to: root.appendingPathComponent("requests/\(id).json")
+            )
+            let responseURL = root.appendingPathComponent("responses/\(id).json")
+            let deadline = Date().addingTimeInterval(5)
+            while !FileManager.default.fileExists(atPath: responseURL.path) && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
+            let data = try Data(contentsOf: responseURL)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+
+        // Verify capability advertisement in state.json (published asynchronously by stateWriteQueue).
+        let stateURL = root.appendingPathComponent("state.json")
+        let stateDeadline = Date().addingTimeInterval(5)
+        while !FileManager.default.fileExists(atPath: stateURL.path) && Date() < stateDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        let stateData = try Data(contentsOf: stateURL)
+        let stateJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: stateData) as? [String: Any])
+        let capabilities = try XCTUnwrap(stateJSON["capabilities"] as? [String])
+        XCTAssertTrue(capabilities.contains("lease-resume-v1"))
+
+        let takeover = try sendBridgeRequest([
+            "id": UUID().uuidString,
+            "action": "takeover_tab",
+            "tab": tab.id.uuidString,
+            "controlID": "owner-resume",
+            "clientID": "resume-fixture",
+            "authToken": "resume-fixture-token",
+            "expiresAt": Date().addingTimeInterval(10).timeIntervalSince1970
+        ])
+        XCTAssertEqual(takeover["ok"] as? Bool, true)
+        let initialLeaseID = try XCTUnwrap(takeover["aiLeaseID"] as? String)
+
+        // Simulate natural 120s expiry.
+        tab.expireAIControlIfNeeded(now: Date().addingTimeInterval(TerminalAILease.duration + 5))
+
+        // Failed send_text returns structured lease diagnostics with canAutoReacquire == true.
+        let failedWrite = try sendBridgeRequest([
+            "id": UUID().uuidString,
+            "action": "input",
+            "tab": tab.id.uuidString,
+            "text": "echo should-not-run",
+            "submit": true,
+            "controlID": "owner-resume",
+            "clientID": "resume-fixture",
+            "authToken": "resume-fixture-token",
+            "expiresAt": Date().addingTimeInterval(10).timeIntervalSince1970
+        ])
+        XCTAssertEqual(failedWrite["ok"] as? Bool, false)
+        XCTAssertEqual(failedWrite["releaseReason"] as? String, "lease_expired")
+        XCTAssertEqual(failedWrite["previousOwnerMatches"] as? Bool, true)
+        XCTAssertEqual(failedWrite["humanIntervened"] as? Bool, false)
+        XCTAssertEqual(failedWrite["canAutoReacquire"] as? Bool, true)
+
+        // resume_tab_control with wrong owner fails with resumeDeniedReason == owner_mismatch.
+        let wrongOwnerResume = try sendBridgeRequest([
+            "id": UUID().uuidString,
+            "action": "resume_tab_control",
+            "tab": tab.id.uuidString,
+            "controlID": "other-owner",
+            "clientID": "resume-fixture",
+            "authToken": "resume-fixture-token",
+            "expiresAt": Date().addingTimeInterval(10).timeIntervalSince1970
+        ])
+        XCTAssertEqual(wrongOwnerResume["ok"] as? Bool, false)
+        XCTAssertEqual(wrongOwnerResume["resumeDeniedReason"] as? String, "owner_mismatch")
+        XCTAssertEqual(wrongOwnerResume["canAutoReacquire"] as? Bool, false)
+
+        // resume_tab_control with original owner and matching leaseID succeeds atomically.
+        let resumed = try sendBridgeRequest([
+            "id": UUID().uuidString,
+            "action": "resume_tab_control",
+            "tab": tab.id.uuidString,
+            "leaseID": initialLeaseID,
+            "controlID": "owner-resume",
+            "clientID": "resume-fixture",
+            "authToken": "resume-fixture-token",
+            "expiresAt": Date().addingTimeInterval(10).timeIntervalSince1970
+        ])
+        XCTAssertEqual(resumed["ok"] as? Bool, true)
+        XCTAssertEqual(resumed["aiControlled"] as? Bool, true)
+        XCTAssertNotEqual(resumed["aiLeaseID"] as? String, initialLeaseID)
+
+        // Human unlock blocks subsequent resume_tab_control with human_unlock + humanIntervened == true.
+        tab.releaseAIControl(reason: "human_unlock")
+        let afterUnlock = try sendBridgeRequest([
+            "id": UUID().uuidString,
+            "action": "resume_tab_control",
+            "tab": tab.id.uuidString,
+            "controlID": "owner-resume",
+            "clientID": "resume-fixture",
+            "authToken": "resume-fixture-token",
+            "expiresAt": Date().addingTimeInterval(10).timeIntervalSince1970
+        ])
+        XCTAssertEqual(afterUnlock["ok"] as? Bool, false)
+        XCTAssertEqual(afterUnlock["resumeDeniedReason"] as? String, "human_unlock")
+        XCTAssertEqual(afterUnlock["humanIntervened"] as? Bool, true)
+        XCTAssertEqual(afterUnlock["canAutoReacquire"] as? Bool, false)
+    }
+
+    func testGeneratedCLIScriptPassesRubySyntaxCheckAndAdvertisesResumeTool() throws {
+        let dir = temporaryDirectory()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for (name, content) in [("museterm", MuseTermCLIInstaller.script), ("museterm-mobile", MuseTermCLIInstaller.mobileControlScript)] {
+            let scriptURL = dir.appendingPathComponent(name)
+            try content.write(to: scriptURL, atomically: true, encoding: .utf8)
+            XCTAssertTrue(content.contains("resume_tab_control"))
+            XCTAssertTrue(content.contains("raise_control_response_error!"))
+
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/ruby")
+            process.arguments = ["-c", scriptURL.path]
+            let output = Pipe()
+            process.standardOutput = output
+            process.standardError = output
+            try process.run()
+            process.waitUntilExit()
+            let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            XCTAssertEqual(process.terminationStatus, 0, "Generated \(name) Ruby script has syntax error: \(text)")
+        }
+    }
 }

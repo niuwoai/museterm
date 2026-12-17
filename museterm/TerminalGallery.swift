@@ -38,6 +38,7 @@ final class TerminalGalleryState: ObservableObject {
     @Published private(set) var pasteFailure: TerminalGalleryPasteFailure?
     private(set) var connectionEpoch = UUID()
     private var transfers: [String: TerminalGalleryTransfer] = [:]
+    private var orphanBlobs: [String: NSImage] = [:]
 
     var isVisible: Bool { joined && !items.isEmpty }
 
@@ -46,6 +47,7 @@ final class TerminalGalleryState: ObservableObject {
         joined = false
         items = []
         transfers = [:]
+        orphanBlobs = [:]
         pasteFailure = nil
     }
 
@@ -64,6 +66,9 @@ final class TerminalGalleryState: ObservableObject {
         case .hello:
             connectionEpoch = UUID()
             joined = true
+            items = []
+            transfers = [:]
+            orphanBlobs = [:]
             pasteFailure = nil
         case .bye:
             reset()
@@ -79,6 +84,8 @@ final class TerminalGalleryState: ObservableObject {
         case .remove:
             guard let id = frame.fields.first.map(String.init) else { return }
             items.removeAll { $0.id == id }
+            transfers[id] = nil
+            orphanBlobs[id] = nil
         case .blob:
             receiveBlob(frame)
         case .drop, .delete:
@@ -112,12 +119,15 @@ final class TerminalGalleryState: ObservableObject {
         }
         var merged: [TerminalGalleryItem] = listed.map { entry in
             let existing = items.first { $0.id == entry.id }
+            let image = existing?.image ?? orphanBlobs.removeValue(forKey: entry.id)
             return TerminalGalleryItem(id: entry.id, name: entry.name, mutable: entry.mutable,
-                                        state: .ready, image: existing?.image)
+                                        state: .ready, image: image)
         }
         for item in pending where !merged.contains(where: { $0.id == item.id }) {
             merged.append(item)
         }
+        let liveIDs = Set(merged.map(\.id))
+        transfers = transfers.filter { liveIDs.contains($0.key) }
         items = merged
     }
 
@@ -159,6 +169,8 @@ final class TerminalGalleryState: ObservableObject {
         transfers[id] = nil
         if let target = items.firstIndex(where: { $0.id == id }) {
             items[target].image = image
+        } else if joined, orphanBlobs.count < TerminalGalleryProtocol.maximumImages {
+            orphanBlobs[id] = image
         }
     }
 }

@@ -95,9 +95,11 @@ struct TerminalToolTabSnapshot: Codable, Equatable {
     var agent: TerminalAgentSnapshot? = nil
     var runtime: TerminalToolRuntimeSnapshot? = nil
     var aiControlled: Bool? = nil
+    var aiLeaseID: String? = nil
     var aiLeaseExpiresAt: Date? = nil
     var aiRequiresTakeover: Bool? = nil
     var aiLastLeaseReleaseReason: String? = nil
+    var aiHumanIntervened: Bool? = nil
     let id: String
     let index: Int
     let title: String
@@ -466,6 +468,7 @@ struct TerminalToolRequest: Codable {
     var eventCursor: TerminalEventCursor? = nil
     var eventLimit: Int? = nil
     var controlID: String? = nil
+    var leaseID: String? = nil
     let id: String
     let action: String
     let tab: String?
@@ -529,8 +532,14 @@ struct TerminalToolResponse: Codable {
     var agent: TerminalAgentSnapshot? = nil
     var eventBatch: TerminalEventBatch? = nil
     var aiControlled: Bool? = nil
+    var aiLeaseID: String? = nil
     var aiLeaseExpiresAt: Date? = nil
     var aiLastLeaseReleaseReason: String? = nil
+    var releaseReason: String? = nil
+    var previousOwnerMatches: Bool? = nil
+    var humanIntervened: Bool? = nil
+    var canAutoReacquire: Bool? = nil
+    var resumeDeniedReason: String? = nil
     var deduplicated: Bool? = nil
     var submitted: Bool? = nil
     let schemaVersion: Int
@@ -902,7 +911,7 @@ final class TerminalToolBridge {
         }
         if request.clientID == nil, let identity = principal(for: request),
            ["list_tabs", "read_screen", "read_history", "read_commands", "play_shortcut",
-            "takeover_tab", "renew_tab_control", "release_tab", "send_text", "send_key",
+            "takeover_tab", "renew_tab_control", "resume_tab_control", "release_tab", "send_text", "send_key",
             "input", "get_agent_state", "bind_agent", "report_agent_state",
             "secret_use", "secret_capture_kubernetes"].contains(request.action),
            !identity.denies(action: request.action) {
@@ -1274,7 +1283,8 @@ final class TerminalToolBridge {
             "session-events-v1",
             "attention-v1",
             "wait-v1",
-            "on-demand-history-v1"
+            "on-demand-history-v1",
+            "lease-resume-v1"
         ]
         // Building the first snapshot materializes the history cache and advances
         // contentRevision; record what was actually published, not the earlier signature.
@@ -1806,9 +1816,38 @@ final class TerminalToolBridge {
             && requestAuthorized(request)
     }
 
+    private func populateControlMetadata(
+        on reply: inout TerminalToolResponse,
+        tab: TerminalSession,
+        owner: String?,
+        leaseID: UUID? = nil,
+        failure: Error? = nil
+    ) {
+        reply.aiControlled = tab.aiLease != nil
+        reply.aiLeaseID = tab.aiLease?.id.uuidString
+        reply.aiLeaseExpiresAt = tab.aiLease?.expiresAt
+        reply.aiLastLeaseReleaseReason = tab.lastAILeaseReleaseReason
+        guard failure != nil || tab.aiLease == nil else { return }
+        let diagnostics = tab.aiControlResumeDiagnostics(forOwner: owner, leaseID: leaseID)
+        reply.releaseReason = diagnostics.releaseReason
+        reply.previousOwnerMatches = diagnostics.previousOwnerMatches
+        reply.humanIntervened = diagnostics.humanIntervened
+        reply.canAutoReacquire = diagnostics.canAutoReacquire
+        if let denied = failure.flatMap({ TerminalAIControlError.resumeDeniedReason(from: $0) })
+            ?? (reply.action == "resume_tab_control" && !reply.ok ? diagnostics.deniedReason : nil) {
+            reply.resumeDeniedReason = denied
+            reply.canAutoReacquire = false
+            if denied == "human_unlock" || denied == "human_input" {
+                reply.humanIntervened = true
+            } else if denied == "owner_mismatch" {
+                reply.previousOwnerMatches = false
+            }
+        }
+    }
+
     private func handleRuntimeControlRequest(_ request: TerminalToolRequest) -> Bool {
         let actions: [String: TerminalRuntimeAction] = ["takeover_tab": .acquireControl,
-            "renew_tab_control": .renewControl, "release_tab": .releaseControl]
+            "renew_tab_control": .renewControl, "resume_tab_control": .resumeControl, "release_tab": .releaseControl]
         guard let action = actions[request.action], let workspace,
               let selector = request.tab, let id = UUID(uuidString: selector),
               let tab = try? workspace.toolTab(matching: id.uuidString),
@@ -1821,26 +1860,29 @@ final class TerminalToolBridge {
         }
         let allowed = writeRequestAuthorized(request, workspace: workspace)
         TerminalToolAccess.recordAuthorization(clientID: request.clientID, action: request.action, allowed: allowed)
+        let (scopedOwnerValue, executionIdentity) = scopedOwner(request)
+        let parsedLeaseID: UUID? = request.leaseID.flatMap { UUID(uuidString: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
         let respond: (Result<Void, Error>) -> Void = { [weak self] result in
             guard let self else { return }
-            let error: String?
-            if case .failure(let failure) = result { error = failure.localizedDescription } else { error = nil }
-            var reply = TerminalToolResponse(id: request.id, ok: error == nil,
+            let failure: Error?
+            if case .failure(let err) = result { failure = err } else { failure = nil }
+            var reply = TerminalToolResponse(id: request.id, ok: failure == nil,
                 snapshotSequence: self.snapshotSequence, action: request.action, tabID: tab.id.uuidString,
-                message: error == nil ? L10n.string("ai_control.updated") : nil, error: error)
-            reply.aiControlled = tab.aiLease != nil
-            reply.aiLeaseExpiresAt = tab.aiLease?.expiresAt
-            reply.aiLastLeaseReleaseReason = tab.lastAILeaseReleaseReason
+                message: failure == nil ? L10n.string("ai_control.updated") : nil,
+                error: failure?.localizedDescription)
+            self.populateControlMetadata(on: &reply, tab: tab, owner: scopedOwnerValue, leaseID: parsedLeaseID, failure: failure)
             self.write(response: reply)
             self.writeStateIfNeeded(force: true)
         }
         do {
             guard allowed else { throw TerminalToolError.accessDenied }
             recordMobileActivityIfApplicable(for: request)
-            let (scopedOwnerValue, executionIdentity) = scopedOwner(request)
             guard let owner = scopedOwnerValue, !owner.isEmpty, owner.count <= 80 else { throw TerminalAIControlError.retake }
+            if let rawLeaseID = request.leaseID, !rawLeaseID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, parsedLeaseID == nil {
+                throw TerminalAIControlError.resumeDenied("lease_mismatch")
+            }
             if action == .releaseControl, tab.aiLease != nil { try tab.authorizeAIInput(owner: owner) }
-            tab.changeAIControl(action: action, owner: owner, executionIdentity: executionIdentity, completion: respond)
+            tab.changeAIControl(action: action, owner: owner, leaseID: parsedLeaseID, executionIdentity: executionIdentity, completion: respond)
         } catch { respond(.failure(error)) }
         return true
     }
@@ -1860,18 +1902,17 @@ final class TerminalToolBridge {
         let submittedFlag: Bool? = (request.submit == true && request.key == nil && request.bytes == nil) ? true : nil
         let respondWithMeta: (Result<Void, Error>, Bool) -> Void = { [weak self] result, deduplicated in
             guard let self else { return }
-            let error: String?
-            if case .failure(let failure) = result { error = failure.localizedDescription } else { error = nil }
-            var reply = TerminalToolResponse(id: request.id, ok: error == nil,
+            let failure: Error?
+            if case .failure(let err) = result { failure = err } else { failure = nil }
+            var reply = TerminalToolResponse(id: request.id, ok: failure == nil,
                 snapshotSequence: self.snapshotSequence, action: request.action, tabID: tab.id.uuidString,
-                message: error == nil ? L10n.format("tools.response.input_sent", tab.tabTitle) : nil, error: error)
-            if error == nil {
+                message: failure == nil ? L10n.format("tools.response.input_sent", tab.tabTitle) : nil,
+                error: failure?.localizedDescription)
+            if failure == nil {
                 if deduplicated { reply.deduplicated = true }
                 if let submittedFlag { reply.submitted = submittedFlag }
             } else {
-                reply.aiControlled = tab.aiLease != nil
-                reply.aiLeaseExpiresAt = tab.aiLease?.expiresAt
-                reply.aiLastLeaseReleaseReason = tab.lastAILeaseReleaseReason
+                self.populateControlMetadata(on: &reply, tab: tab, owner: ownerValue, failure: failure)
             }
             self.write(response: reply)
             self.writeStateIfNeeded(force: true)
@@ -2084,16 +2125,22 @@ final class TerminalToolBridge {
         switch request.action {
         case "preview":
             return TerminalPreviewToolService.perform(request, workspace: workspace, snapshotSequence: snapshotSequence)
-        case "takeover_tab", "renew_tab_control", "release_tab":
+        case "takeover_tab", "renew_tab_control", "resume_tab_control", "release_tab":
+            let parsedLeaseID = request.leaseID.flatMap { UUID(uuidString: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            let resolvedTab = request.tab.flatMap { UUID(uuidString: $0) }.flatMap { try? workspace.toolTab(matching: $0.uuidString) }
             do {
                 guard let owner = request.controlID, !owner.isEmpty, owner.count <= 80,
                       let selector = request.tab, let tabID = UUID(uuidString: selector) else {
                     throw TerminalAIControlError.retake
                 }
+                if let rawLeaseID = request.leaseID, !rawLeaseID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, parsedLeaseID == nil {
+                    throw TerminalAIControlError.resumeDenied("lease_mismatch")
+                }
                 let tab = try workspace.toolTab(matching: tabID.uuidString)
                 switch request.action {
                 case "takeover_tab": try tab.takeAIControl(owner: owner)
                 case "renew_tab_control": try tab.renewAIControl(owner: owner)
+                case "resume_tab_control": try tab.resumeAIControl(owner: owner, leaseID: parsedLeaseID)
                 default:
                     tab.expireAIControlIfNeeded()
                     if tab.aiLease != nil {
@@ -2104,13 +2151,16 @@ final class TerminalToolBridge {
                 var reply = TerminalToolResponse(id: request.id, ok: true, snapshotSequence: snapshotSequence,
                     action: request.action, tabID: tab.id.uuidString,
                     message: L10n.string("ai_control.updated"), error: nil)
-                reply.aiControlled = tab.aiLease != nil
-                reply.aiLeaseExpiresAt = tab.aiLease?.expiresAt
-                reply.aiLastLeaseReleaseReason = tab.lastAILeaseReleaseReason
+                populateControlMetadata(on: &reply, tab: tab, owner: owner, leaseID: parsedLeaseID)
                 return reply
             } catch {
-                return TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
-                    action: request.action, message: nil, error: error.localizedDescription)
+                var reply = TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
+                    action: request.action, tabID: resolvedTab?.id.uuidString, message: nil,
+                    error: error.localizedDescription)
+                if let resolvedTab {
+                    populateControlMetadata(on: &reply, tab: resolvedTab, owner: request.controlID, leaseID: parsedLeaseID, failure: error)
+                }
+                return reply
             }
         case "list_tabs":
             guard isScoped(request) else { return nil }
@@ -2492,14 +2542,20 @@ final class TerminalToolBridge {
                     error: nil
                 )
             } catch {
-                return TerminalToolResponse(
+                let resolvedTab = try? workspace.toolTab(matching: request.tab)
+                var reply = TerminalToolResponse(
                     id: request.id,
                     ok: false,
                     snapshotSequence: snapshotSequence,
                     action: request.action,
+                    tabID: resolvedTab?.id.uuidString,
                     message: nil,
                     error: error.localizedDescription
                 )
+                if let resolvedTab {
+                    populateControlMetadata(on: &reply, tab: resolvedTab, owner: request.controlID, failure: error)
+                }
+                return reply
             }
         case "input", "send_text", "send_key":
             let normalizedIdempotencyKey: String?
@@ -2586,14 +2642,20 @@ final class TerminalToolBridge {
                     }
                 }
             } catch {
-                return TerminalToolResponse(
+                let resolvedTab = try? workspace.toolTab(matching: request.tab)
+                var reply = TerminalToolResponse(
                     id: request.id,
                     ok: false,
                     snapshotSequence: snapshotSequence,
                     action: request.action,
+                    tabID: resolvedTab?.id.uuidString,
                     message: nil,
                     error: error.localizedDescription
                 )
+                if let resolvedTab {
+                    populateControlMetadata(on: &reply, tab: resolvedTab, owner: request.controlID, failure: error)
+                }
+                return reply
             }
         default:
             return TerminalToolResponse(
@@ -2761,7 +2823,7 @@ final class TerminalToolBridge {
 
     private static let writeActions: Set<String> = [
         "preview",
-        "takeover_tab", "renew_tab_control", "release_tab",
+        "takeover_tab", "renew_tab_control", "resume_tab_control", "release_tab",
         "create_tab",
         "open_ssh_profile",
         "play_shortcut",

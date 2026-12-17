@@ -184,4 +184,47 @@ final class TerminalAttentionStoreTests: XCTestCase {
         XCTAssertNotNil(registry.attention.activeItems.first?.readAt)
         XCTAssertFalse(TerminalAttentionToolService.perform(request, registry: registry, snapshotSequence: 1, paired: { true }).ok)
     }
+
+    func testUnreadItemsExcludesViewedQuestionAndDismissClosedTabsPurgesOrphans() throws {
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        let first = try XCTUnwrap(workspace.selectedTab)
+        let second = workspace.newTab()
+
+        let grant1 = try first.bindAgent(kind: .codex)
+        try report(first, grant1, 1, .blocked, block: .question)
+        let grant2 = try second.bindAgent(kind: .claude)
+        try report(second, grant2, 1, .blocked, block: .approval)
+
+        let store = workspace.sessionRegistry.attention
+        XCTAssertEqual(store.activeItems.count, 2)
+        XCTAssertEqual(store.unreadItems.count, 2)
+
+        // Viewing a question marks it read so unread badge count drops, even while the question remains active.
+        let questionItem = try XCTUnwrap(store.activeItems.first(where: { $0.tabID == first.id }))
+        store.markViewed(tabID: first.id)
+        XCTAssertEqual(store.activeItems.count, 2)
+        XCTAssertEqual(store.unreadItems.count, 1)
+
+        // Dismissing a single item resolves it immediately.
+        store.dismiss(id: questionItem.id)
+        XCTAssertEqual(store.activeItems.count, 1)
+        XCTAssertEqual(store.unreadItems.count, 1)
+
+        // Orphaned items belonging to closed tabs are purged by dismissClosedTabs.
+        let orphanTabID = UUID()
+        _ = store.recordTerminal(
+            TerminalAttentionTerminalContext(
+                kind: .bell,
+                eventID: UUID(),
+                commandID: nil,
+                exitCode: nil,
+                failed: false
+            ),
+            tabID: orphanTabID
+        )
+        XCTAssertEqual(store.activeItems.count, 2)
+        store.dismissClosedTabs(liveTabIDs: Set(workspace.sessionRegistry.sessions.keys))
+        XCTAssertEqual(store.activeItems.count, 1)
+        XCTAssertFalse(store.activeItems.contains(where: { $0.tabID == orphanTabID }))
+    }
 }
