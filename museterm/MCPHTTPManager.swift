@@ -97,6 +97,7 @@ final class MCPHTTPManager: ObservableObject {
             ("play_shortcut", "Play a permitted recording in a tab."),
             ("takeover_tab", "Take the AI lease of a tab."),
             ("renew_tab_control", "Renew the AI lease."),
+            ("resume_tab_control", "Atomically resume a naturally expired AI lease for the same MCP connection when no human unlocked or typed in the tab."),
             ("release_tab", "Release the AI lease."),
             ("secret_use", "Run a registered operation template with secret references."),
             ("secret_capture_kubernetes", "Request one named Kubernetes Secret field as a local reference.")
@@ -132,6 +133,15 @@ final class MCPHTTPManager: ObservableObject {
                     "idempotency_key": .object(["type": .string("string"), "description": .string("Optional retry key (1-128 printable ASCII chars) to prevent duplicate key presses.")])
                 ])
             ])
+        case "resume_tab_control":
+            return .object([
+                "type": .string("object"),
+                "required": .array([.string("tab")]),
+                "properties": .object([
+                    "tab": .object(["type": .string("string"), "description": .string("Explicit tab UUID from list_tabs.")]),
+                    "lease_id": .object(["type": .string("string"), "description": .string("Optional previous lease UUID to verify exact lease continuity.")])
+                ])
+            ])
         default:
             return .object(["type": .string("object")])
         }
@@ -156,8 +166,9 @@ final class MCPHTTPManager: ObservableObject {
         }
         body["idempotencyKey"] = string("idempotency_key") ?? string("idempotencyKey")
         body["shortcut"] = string("shortcut")
+        body["leaseID"] = string("lease_id") ?? string("leaseID")
         body["controlID"] = string("controlID") ?? record.id.uuidString
-        if ["input", "send_text", "send_key", "send_mouse", "takeover_tab", "renew_tab_control", "release_tab"].contains(name) {
+        if ["input", "send_text", "send_key", "send_mouse", "takeover_tab", "renew_tab_control", "resume_tab_control", "release_tab"].contains(name) {
             body["expiresAt"] = Date().addingTimeInterval(30).timeIntervalSince1970
         }
         let requestFile = bridge.rootDirectory.appendingPathComponent("requests/\(requestID.uuidString).json")
@@ -178,12 +189,28 @@ final class MCPHTTPManager: ObservableObject {
                     if let submitted = response.submitted { payload["submitted"] = .bool(submitted) }
                     if let deduplicated = response.deduplicated { payload["deduplicated"] = .bool(deduplicated) }
                     if let aiControlled = response.aiControlled { payload["aiControlled"] = .bool(aiControlled) }
+                    if let aiLeaseID = response.aiLeaseID { payload["aiLeaseID"] = .string(aiLeaseID) }
                     if let expiresAt = response.aiLeaseExpiresAt {
                         let formatter = ISO8601DateFormatter()
                         payload["aiLeaseExpiresAt"] = .string(formatter.string(from: expiresAt))
                     }
                     if let releaseReason = response.aiLastLeaseReleaseReason {
                         payload["aiLastLeaseReleaseReason"] = .string(releaseReason)
+                    }
+                    if let releaseReason = response.releaseReason ?? response.aiLastLeaseReleaseReason {
+                        payload["release_reason"] = .string(releaseReason)
+                    }
+                    if let matches = response.previousOwnerMatches {
+                        payload["previous_owner_matches"] = .bool(matches)
+                    }
+                    if let intervened = response.humanIntervened {
+                        payload["human_intervened"] = .bool(intervened)
+                    }
+                    if let canAuto = response.canAutoReacquire {
+                        payload["can_auto_reacquire"] = .bool(canAuto)
+                    }
+                    if let denied = response.resumeDeniedReason {
+                        payload["resume_denied_reason"] = .string(denied)
                     }
                     let isoEncoder = JSONEncoder()
                     isoEncoder.dateEncodingStrategy = .iso8601

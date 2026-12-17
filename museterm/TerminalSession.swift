@@ -317,6 +317,12 @@ final class TerminalSession: ObservableObject, Identifiable {
                 value.canManuallyReconnectSSH = canManuallyReconnectSSH
             }
             if case .exited = state {
+                if aiResumeEligibility != nil {
+                    aiResumeEligibility = nil
+                    if lastAILeaseReleaseReason == "lease_expired" {
+                        lastAILeaseReleaseReason = "process_exited"
+                    }
+                }
                 if !runtimeOwnsAgent { updateAgent { $0.exit(now: Date()) } }
                 if case .running = oldValue { eventStore?.publish(tabID: id, kind: .processExited) }
             }
@@ -326,8 +332,15 @@ final class TerminalSession: ObservableObject, Identifiable {
     @Published private(set) var isPlayingShortcut = false
     @Published private(set) var fileTransferStatus: TerminalFileTransferStatus?
     @Published private(set) var sessionTunnelStatus: SessionTunnelStatus? {
-        didSet { sidebarRow.update(\.hasActiveTunnel, to: sessionTunnelStatus?.occupiesTerminal == true) }
+        didSet {
+            if let configuration = sessionTunnelStatus?.configuration {
+                lastSessionTunnelConfiguration = configuration
+            }
+            sidebarRow.update(\.hasActiveTunnel, to: sessionTunnelStatus?.occupiesTerminal == true)
+        }
     }
+    @Published private(set) var lastSessionTunnelConfiguration: SessionTunnelConfiguration?
+    @Published var autoReconnectSessionTunnel = true
     /// The narrow image column for this tab. It stays empty, and takes no width, until a program
     /// inside the tab announces that it speaks the gallery protocol.
     let gallery = TerminalGalleryState()
@@ -354,6 +367,13 @@ final class TerminalSession: ObservableObject, Identifiable {
     /// It is intentionally not persisted so the next launch can retry recovery.
     @Published var runtimeRestoreHidden = false
     private(set) var runtimeOwnsAgent = false
+    private var lastRuntimeAgentSnapshot: TerminalAgentSnapshot?
+    /// True only while the runtime still holds a live (non-exited) bound agent.
+    /// Once a runtime-bound agent like WillDeep exits, local foreground observation
+    /// resumes so switching to another CLI agent (e.g. agy/claude/codex) updates the badge.
+    var runtimeHasActiveAgent: Bool {
+        runtimeOwnsAgent && lastRuntimeAgentSnapshot != nil && lastRuntimeAgentSnapshot?.activity != .exited
+    }
     var runtimeOwnsTerminalAttention = false
     var runtimeGenerationToRestore: UUID?
     var runtimeAttachOnly = false
@@ -385,10 +405,19 @@ final class TerminalSession: ObservableObject, Identifiable {
         if identityChanged { onRuntimeIdentityChanged?() }
         if info.agent != nil || runtimeOwnsAgent {
             runtimeOwnsAgent = true
-            let previous = agentStatus
-            agentStatus = info.agent
-            if !TerminalAgentSnapshot.sameEvidence(previous, info.agent) {
-                eventStore?.publish(tabID: id, kind: .agentChanged, agent: info.agent)
+            let runtimeAgentChanged = info.agent != lastRuntimeAgentSnapshot
+            lastRuntimeAgentSnapshot = info.agent
+            let runtimeIsActive = info.agent != nil && info.agent?.activity != .exited
+            // Never let repeated heartbeats carrying an already-exited runtime agent
+            // clobber a newer foreground-observed agent (e.g. exiting willdeep and launching agy).
+            let shouldAdoptRuntimeAgent = runtimeIsActive
+                || (runtimeAgentChanged && (agentStatus == nil || agentStatus?.source == .integration || agentStatus?.instanceID == info.agent?.instanceID))
+            if shouldAdoptRuntimeAgent {
+                let previous = agentStatus
+                agentStatus = info.agent
+                if !TerminalAgentSnapshot.sameEvidence(previous, info.agent) {
+                    eventStore?.publish(tabID: id, kind: .agentChanged, agent: info.agent)
+                }
             }
         }
         updateSidebarPresentation()
@@ -408,6 +437,7 @@ final class TerminalSession: ObservableObject, Identifiable {
         didSet { sidebarRow.update(\.isAIControlled, to: aiLease != nil) }
     }
     @Published private(set) var lastAILeaseReleaseReason: String?
+    @Published private(set) var lastAILeaseHumanIntervened = false
     @Published private(set) var agentStatus: TerminalAgentSnapshot? {
         didSet {
             if agentStatus != oldValue {
@@ -457,20 +487,51 @@ final class TerminalSession: ObservableObject, Identifiable {
     private var assistantLeaseOwner: String?
     private var leaseRemoteIdentity: String?
     private var pendingLocalReleaseReason: String?
+    private struct AIControlResumeEligibility {
+        let owner: String
+        let leaseID: UUID
+        let processRunID: UUID
+        let remoteIdentity: String?
+        let expiresAt: Date
+    }
+    private var aiResumeEligibility: AIControlResumeEligibility?
+
+    func noteHumanInputAfterLeaseExpiry() {
+        if aiResumeEligibility != nil || lastAILeaseReleaseReason == "lease_expired" {
+            aiResumeEligibility = nil
+            lastAILeaseHumanIntervened = true
+        }
+    }
 
     private func invalidateLeaseIfSSHContextChanged() {
-        guard let aiLease, aiLease.owner != assistantLeaseOwner,
-              let pinnedRemote = leaseRemoteIdentity,
-              remoteIdentity != pinnedRemote else { return }
-        releaseAIControl(reason: "ssh_context_changed")
+        if let aiLease, aiLease.owner != assistantLeaseOwner,
+           let pinnedRemote = leaseRemoteIdentity,
+           remoteIdentity != pinnedRemote {
+            releaseAIControl(reason: "ssh_context_changed")
+            return
+        }
+        if let eligibility = aiResumeEligibility, eligibility.remoteIdentity != remoteIdentity {
+            aiResumeEligibility = nil
+            if lastAILeaseReleaseReason == "lease_expired" {
+                lastAILeaseReleaseReason = "ssh_context_changed"
+            }
+        }
     }
 
     private func invalidateLeaseIfAgentAttached(previous: TerminalAgentSnapshot?, current: TerminalAgentSnapshot?) {
-        guard let aiLease, aiLease.owner != assistantLeaseOwner else { return }
         let wasActive = previous != nil && previous?.activity != .exited
         let isActive = current != nil && current?.activity != .exited
         guard !wasActive && isActive else { return }
-        releaseAIControl(reason: "agent_attached")
+        if let aiLease, aiLease.owner != assistantLeaseOwner {
+            releaseAIControl(reason: "agent_attached")
+            return
+        }
+        if aiResumeEligibility != nil {
+            aiResumeEligibility = nil
+            if lastAILeaseReleaseReason == "lease_expired" {
+                lastAILeaseReleaseReason = "agent_attached"
+            }
+        }
     }
 
     private func retakeError() -> TerminalAIControlError {
@@ -492,11 +553,214 @@ final class TerminalSession: ObservableObject, Identifiable {
         if aiArchive == nil { aiArchive = try TerminalAIArchive(tabID: id, directory: archiveDirectory) }
         aiRequiresTakeover = true
         lastAILeaseReleaseReason = nil
+        lastAILeaseHumanIntervened = false
+        aiResumeEligibility = nil
         pendingLocalReleaseReason = nil
+        let previousLeaseID = aiLease?.owner == owner ? aiLease?.id : nil
         if aiLease?.owner != owner { leaseRemoteIdentity = remoteIdentity }
-        aiLease = TerminalAILease(owner: owner, expiresAt: now.addingTimeInterval(TerminalAILease.duration))
+        aiLease = TerminalAILease(
+            id: previousLeaseID ?? UUID(),
+            owner: owner,
+            expiresAt: now.addingTimeInterval(TerminalAILease.duration)
+        )
         eventStore?.publish(tabID: id, kind: .controlChanged)
         scheduleAIExpiry()
+    }
+
+    func resumeAIControl(
+        owner: String,
+        leaseID: UUID? = nil,
+        now: Date = Date(),
+        archiveDirectory: URL = TerminalAIArchive.directory
+    ) throws {
+        guard runtimeInfo == nil, !didCreateController || controller.runtimeHandle == nil else {
+            throw TerminalAIControlError.busy
+        }
+        expireAIControlIfNeeded(now: now)
+        guard case .running = state else { throw TerminalAIControlError.resumeDenied("process_exited") }
+        guard !isPlayingShortcut, sessionTunnelStatus?.occupiesTerminal != true,
+              fileTransferStatus?.isActive != true else {
+            throw TerminalAIControlError.resumeDenied("busy")
+        }
+        if let aiLease {
+            throw TerminalAIControlError.resumeDenied(aiLease.owner == owner ? "already_controlled" : "other_owner")
+        }
+        if lastAILeaseHumanIntervened {
+            throw TerminalAIControlError.resumeDenied(
+                lastAILeaseReleaseReason == "human_unlock" ? "human_unlock" : "human_input"
+            )
+        }
+        guard lastAILeaseReleaseReason == "lease_expired" else {
+            throw TerminalAIControlError.resumeDenied(lastAILeaseReleaseReason ?? "not_expired")
+        }
+        guard let eligibility = aiResumeEligibility else {
+            throw TerminalAIControlError.resumeDenied("already_consumed")
+        }
+        guard now < eligibility.expiresAt else {
+            aiResumeEligibility = nil
+            throw TerminalAIControlError.resumeDenied("resume_expired")
+        }
+        guard eligibility.processRunID == processRunID else {
+            aiResumeEligibility = nil
+            throw TerminalAIControlError.resumeDenied("generation_changed")
+        }
+        guard eligibility.remoteIdentity == remoteIdentity else {
+            aiResumeEligibility = nil
+            throw TerminalAIControlError.resumeDenied("ssh_context_changed")
+        }
+        guard eligibility.owner == owner else {
+            throw TerminalAIControlError.resumeDenied("owner_mismatch")
+        }
+        if let leaseID, leaseID != eligibility.leaseID {
+            throw TerminalAIControlError.resumeDenied("lease_mismatch")
+        }
+        // Single-use atomic consumption before granting the new lease.
+        aiResumeEligibility = nil
+        if aiArchive == nil {
+            let archive = try TerminalAIArchive(tabID: id, directory: archiveDirectory)
+            try archive.event("resumed")
+            aiArchive = archive
+        }
+        aiRequiresTakeover = true
+        lastAILeaseReleaseReason = nil
+        lastAILeaseHumanIntervened = false
+        pendingLocalReleaseReason = nil
+        leaseRemoteIdentity = remoteIdentity
+        aiLease = TerminalAILease(
+            id: UUID(),
+            owner: owner,
+            expiresAt: now.addingTimeInterval(TerminalAILease.duration)
+        )
+        eventStore?.publish(tabID: id, kind: .controlChanged)
+        scheduleAIExpiry()
+    }
+
+    func aiControlResumeDiagnostics(
+        forOwner owner: String?,
+        leaseID: UUID? = nil,
+        now: Date = Date()
+    ) -> TerminalAIControlResumeDiagnostics {
+        expireAIControlIfNeeded(now: now)
+        let releaseReason = lastAILeaseReleaseReason ?? runtimeInfo?.lastControlReleaseReason
+        let humanIntervened = lastAILeaseHumanIntervened || (runtimeInfo?.lastControlHumanIntervened == true)
+        let eligibility = aiResumeEligibility
+        let ownerMatches = (owner != nil && eligibility?.owner == owner)
+        if let aiLease {
+            let denied = aiLease.owner == owner ? "already_controlled" : "other_owner"
+            return TerminalAIControlResumeDiagnostics(
+                releaseReason: releaseReason,
+                previousOwnerMatches: false,
+                humanIntervened: humanIntervened,
+                canAutoReacquire: false,
+                deniedReason: denied
+            )
+        }
+        if case .exited = state {
+            return TerminalAIControlResumeDiagnostics(
+                releaseReason: releaseReason ?? "process_exited",
+                previousOwnerMatches: ownerMatches,
+                humanIntervened: humanIntervened,
+                canAutoReacquire: false,
+                deniedReason: "process_exited"
+            )
+        }
+        if let runtimeInfo, !runtimeInfo.running {
+            return TerminalAIControlResumeDiagnostics(
+                releaseReason: releaseReason ?? "process_exited",
+                previousOwnerMatches: ownerMatches,
+                humanIntervened: humanIntervened,
+                canAutoReacquire: false,
+                deniedReason: "process_exited"
+            )
+        }
+        if isPlayingShortcut || sessionTunnelStatus?.occupiesTerminal == true || fileTransferStatus?.isActive == true {
+            return TerminalAIControlResumeDiagnostics(
+                releaseReason: releaseReason,
+                previousOwnerMatches: ownerMatches,
+                humanIntervened: humanIntervened,
+                canAutoReacquire: false,
+                deniedReason: "busy"
+            )
+        }
+        if humanIntervened {
+            return TerminalAIControlResumeDiagnostics(
+                releaseReason: releaseReason,
+                previousOwnerMatches: ownerMatches,
+                humanIntervened: true,
+                canAutoReacquire: false,
+                deniedReason: releaseReason == "human_unlock" ? "human_unlock" : "human_input"
+            )
+        }
+        guard releaseReason == "lease_expired" else {
+            return TerminalAIControlResumeDiagnostics(
+                releaseReason: releaseReason,
+                previousOwnerMatches: ownerMatches,
+                humanIntervened: false,
+                canAutoReacquire: false,
+                deniedReason: releaseReason ?? "not_expired"
+            )
+        }
+        guard let eligibility else {
+            return TerminalAIControlResumeDiagnostics(
+                releaseReason: releaseReason,
+                previousOwnerMatches: false,
+                humanIntervened: false,
+                canAutoReacquire: false,
+                deniedReason: "already_consumed"
+            )
+        }
+        if now >= eligibility.expiresAt {
+            return TerminalAIControlResumeDiagnostics(
+                releaseReason: releaseReason,
+                previousOwnerMatches: ownerMatches,
+                humanIntervened: false,
+                canAutoReacquire: false,
+                deniedReason: "resume_expired"
+            )
+        }
+        if eligibility.processRunID != processRunID {
+            return TerminalAIControlResumeDiagnostics(
+                releaseReason: releaseReason,
+                previousOwnerMatches: ownerMatches,
+                humanIntervened: false,
+                canAutoReacquire: false,
+                deniedReason: "generation_changed"
+            )
+        }
+        if eligibility.remoteIdentity != remoteIdentity {
+            return TerminalAIControlResumeDiagnostics(
+                releaseReason: releaseReason,
+                previousOwnerMatches: ownerMatches,
+                humanIntervened: false,
+                canAutoReacquire: false,
+                deniedReason: "ssh_context_changed"
+            )
+        }
+        guard ownerMatches else {
+            return TerminalAIControlResumeDiagnostics(
+                releaseReason: releaseReason,
+                previousOwnerMatches: false,
+                humanIntervened: false,
+                canAutoReacquire: false,
+                deniedReason: "owner_mismatch"
+            )
+        }
+        if let leaseID, leaseID != eligibility.leaseID {
+            return TerminalAIControlResumeDiagnostics(
+                releaseReason: releaseReason,
+                previousOwnerMatches: true,
+                humanIntervened: false,
+                canAutoReacquire: false,
+                deniedReason: "lease_mismatch"
+            )
+        }
+        return TerminalAIControlResumeDiagnostics(
+            releaseReason: releaseReason,
+            previousOwnerMatches: true,
+            humanIntervened: false,
+            canAutoReacquire: true,
+            deniedReason: nil
+        )
     }
 
     func renewAIControl(owner: String, now: Date = Date()) throws {
@@ -577,8 +841,11 @@ final class TerminalSession: ObservableObject, Identifiable {
         finishAIControl(reason: reason)
     }
 
-    private func finishAIControl(reason: String) {
-        let hadLease = aiLease != nil
+    private func finishAIControl(reason: String, now: Date = Date()) {
+        let previousLease = aiLease
+        let previousAssistantOwner = assistantLeaseOwner
+        let previousRemoteIdentity = leaseRemoteIdentity
+        let hadLease = previousLease != nil
         aiExpiryTask?.cancel()
         aiExpiryTask = nil
         do {
@@ -592,6 +859,23 @@ final class TerminalSession: ObservableObject, Identifiable {
         assistantLeaseOwner = nil
         leaseRemoteIdentity = nil
         pendingLocalReleaseReason = nil
+        if reason == "lease_expired", let previousLease, previousLease.owner != previousAssistantOwner {
+            aiResumeEligibility = AIControlResumeEligibility(
+                owner: previousLease.owner,
+                leaseID: previousLease.id,
+                processRunID: processRunID,
+                remoteIdentity: previousRemoteIdentity ?? remoteIdentity,
+                expiresAt: now.addingTimeInterval(TerminalRuntimeLimits.resumeEligibilitySeconds)
+            )
+            lastAILeaseHumanIntervened = false
+        } else {
+            aiResumeEligibility = nil
+            if reason == "human_unlock" {
+                lastAILeaseHumanIntervened = true
+            } else if hadLease {
+                lastAILeaseHumanIntervened = false
+            }
+        }
         if hadLease || lastAILeaseReleaseReason == nil {
             lastAILeaseReleaseReason = reason
         }
@@ -600,7 +884,7 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     func expireAIControlIfNeeded(now: Date = Date()) {
         guard runtimeInfo == nil else { return } // The service owns lease expiry.
-        if let aiLease, now >= aiLease.expiresAt { releaseAIControl(reason: "lease_expired") }
+        if let aiLease, now >= aiLease.expiresAt { finishAIControl(reason: "lease_expired", now: now) }
     }
 
     private func applyRuntimeControl(_ info: TerminalRuntimeSessionInfo) {
@@ -608,9 +892,12 @@ final class TerminalSession: ObservableObject, Identifiable {
         if let owner = info.controlOwner, let expiresAt = info.controlExpiresAt {
             let previousOwner = aiLease?.owner
             lastAILeaseReleaseReason = nil
+            lastAILeaseHumanIntervened = false
+            aiResumeEligibility = nil
             pendingLocalReleaseReason = nil
             if previousOwner != owner { leaseRemoteIdentity = remoteIdentity }
-            aiLease = TerminalAILease(owner: owner, expiresAt: expiresAt)
+            let leaseID = info.controlLeaseID ?? (previousOwner == owner ? (aiLease?.id ?? UUID()) : UUID())
+            aiLease = TerminalAILease(id: leaseID, owner: owner, expiresAt: expiresAt)
             // A lease the fill took for itself is released once the write lands.
             // The subscription reports it before that release is confirmed, and
             // treating it as a takeover would make the next fill demand a retake.
@@ -619,21 +906,40 @@ final class TerminalSession: ObservableObject, Identifiable {
         } else if aiLease != nil {
             let reason = pendingLocalReleaseReason ?? info.lastControlReleaseReason ?? "backend_released"
             finishAIControl(reason: reason)
-        } else if let backendReason = info.lastControlReleaseReason, lastAILeaseReleaseReason == nil {
-            lastAILeaseReleaseReason = backendReason
+            if info.lastControlHumanIntervened == true {
+                aiResumeEligibility = nil
+                lastAILeaseHumanIntervened = true
+            }
+        } else {
+            if info.lastControlHumanIntervened == true {
+                aiResumeEligibility = nil
+                lastAILeaseHumanIntervened = true
+            }
+            if let backendReason = info.lastControlReleaseReason {
+                if backendReason != "lease_expired" {
+                    aiResumeEligibility = nil
+                }
+                if lastAILeaseReleaseReason == nil || lastAILeaseReleaseReason != backendReason {
+                    lastAILeaseReleaseReason = backendReason
+                }
+            }
         }
     }
 
     func changeAIControl(action: TerminalRuntimeAction, owner: String?,
+                         leaseID: UUID? = nil,
                          executionIdentity: TerminalRuntimeExecutionIdentity? = nil,
                          archiveDirectory: URL = TerminalAIArchive.directory,
                          completion: @escaping (Result<Void, Error>) -> Void) {
         do {
-            guard [.acquireControl, .renewControl, .releaseControl].contains(action) else { throw TerminalAIControlError.inputRejected }
+            guard [.acquireControl, .renewControl, .releaseControl, .resumeControl].contains(action) else { throw TerminalAIControlError.inputRejected }
             guard let runtimeInfo else {
                 guard !didCreateController || controller.runtimeHandle == nil else { throw TerminalToolError.processUnavailable }
                 if action == .acquireControl, let owner { try takeAIControl(owner: owner, archiveDirectory: archiveDirectory) }
                 else if action == .renewControl, let owner { try renewAIControl(owner: owner) }
+                else if action == .resumeControl, let owner {
+                    try resumeAIControl(owner: owner, leaseID: leaseID, archiveDirectory: archiveDirectory)
+                }
                 else if action == .releaseControl { releaseAIControl(reason: "released") }
                 else { throw TerminalAIControlError.retake }
                 completion(.success(())); return
@@ -642,15 +948,25 @@ final class TerminalSession: ObservableObject, Identifiable {
                 throw TerminalToolError.processUnavailable
             }
             guard !isPlayingShortcut, sessionTunnelStatus?.occupiesTerminal != true,
-                  fileTransferStatus?.isActive != true else { throw TerminalAIControlError.busy }
-            let archive = action == .acquireControl && aiArchive == nil
+                  fileTransferStatus?.isActive != true else {
+                throw action == .resumeControl ? TerminalAIControlError.resumeDenied("busy") : TerminalAIControlError.busy
+            }
+            let archive = (action == .acquireControl || action == .resumeControl) && aiArchive == nil
                 ? try TerminalAIArchive(tabID: id, directory: archiveDirectory) : nil
-            handle.control(action, owner: owner, executionIdentity: executionIdentity) { [weak self] result in
+            handle.control(action, owner: owner, leaseID: leaseID, executionIdentity: executionIdentity) { [weak self] result in
                 switch result {
                 case .success:
-                    if let archive { self?.aiArchive = archive }
+                    if let archive {
+                        if action == .resumeControl { try? archive.event("resumed") }
+                        self?.aiArchive = archive
+                    }
                     completion(.success(()))
-                case .failure(let error): completion(.failure(error))
+                case .failure(let error):
+                    if let denied = TerminalAIControlError.resumeDeniedReason(from: error) {
+                        completion(.failure(TerminalAIControlError.resumeDenied(denied)))
+                    } else {
+                        completion(.failure(error))
+                    }
                 }
             }
         } catch { completion(.failure(error)) }
@@ -1152,6 +1468,12 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     func stopSessionTunnel() {
         controller.stopSessionTunnel()
+    }
+
+    func dismissSessionTunnelInspector() {
+        controller.cancelPendingSessionTunnelAutoReconnect()
+        lastSessionTunnelConfiguration = nil
+        sessionTunnelStatus = nil
     }
 
     func updateSessionTunnelStatus(_ status: SessionTunnelStatus?) {

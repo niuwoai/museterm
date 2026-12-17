@@ -75,7 +75,7 @@ nonisolated enum MCPToolPermission: String, Codable, CaseIterable, Sendable {
             return [.tabContent]
         case "send_text", "send_key", "send_mouse", "input":
             return [.terminalControl]
-        case "takeover_tab", "renew_tab_control", "release_tab", "create_tab",
+        case "takeover_tab", "renew_tab_control", "resume_tab_control", "release_tab", "create_tab",
              "open_ssh_profile", "start_session_tunnel", "stop_session_tunnel",
              "bind_agent", "report_agent_state", "bind_native_agent",
              TerminalAgentToolService.mobileBindAction, "preview":

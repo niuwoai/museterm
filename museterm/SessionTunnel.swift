@@ -473,11 +473,21 @@ final class SessionTunnelBridge {
     private var uploadBlock: UploadBlock?
     private var helperReady = false
     private var responseTimeout: DispatchWorkItem?
+    private let heartbeatInterval: TimeInterval
+    private let heartbeatTimeout: TimeInterval
+    private let monitorNetworkPath: Bool
+    private var heartbeatTimer: DispatchSourceTimer?
+    private var lastRemoteActivityUptime: TimeInterval = 0
+    private var pathMonitor: NWPathMonitor?
+    private var networkLossWorkItem: DispatchWorkItem?
 
     init(
         configuration: SessionTunnelConfiguration,
         token: String = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
         shouldSendBootstrapCommand: Bool = true,
+        heartbeatInterval: TimeInterval = 5,
+        heartbeatTimeout: TimeInterval = 15,
+        monitorNetworkPath: Bool = true,
         bundledHelperArtifact: @escaping (SessionTunnelHelperPlatform) -> SessionTunnelBundledHelper.Artifact? = {
             SessionTunnelBundledHelper.artifact(for: $0)
         },
@@ -488,6 +498,9 @@ final class SessionTunnelBridge {
         self.configuration = configuration
         self.token = token
         self.shouldSendBootstrapCommand = shouldSendBootstrapCommand
+        self.heartbeatInterval = heartbeatInterval
+        self.heartbeatTimeout = heartbeatTimeout
+        self.monitorNetworkPath = monitorNetworkPath
         self.bundledHelperArtifact = bundledHelperArtifact
         self.sendToRemote = sendToRemote
         self.onStatus = onStatus
@@ -616,6 +629,7 @@ final class SessionTunnelBridge {
                 return
             }
             self.status.phase = .stopping
+            self.stopLivenessMonitoring()
             self.publish(self.status)
             self.listener?.cancel()
             self.listener = nil
@@ -635,6 +649,7 @@ final class SessionTunnelBridge {
     }
 
     private func handle(_ message: SessionTunnelProtocolMessage) {
+        lastRemoteActivityUptime = ProcessInfo.processInfo.systemUptime
         switch message.type {
         case "platform":
             handlePlatformProbe(message)
@@ -749,6 +764,8 @@ final class SessionTunnelBridge {
             responseTimeout?.cancel()
             status.phase = .running
             status.startedAt = Date()
+            lastRemoteActivityUptime = ProcessInfo.processInfo.systemUptime
+            startLivenessMonitoring()
             publish(status)
         case .failed(let error):
             guard status.phase != .stopping, !didFinish else { return }
@@ -903,9 +920,65 @@ final class SessionTunnelBridge {
         }
     }
 
+    private func startLivenessMonitoring() {
+        stopLivenessMonitoring()
+        if heartbeatInterval > 0, heartbeatTimeout > 0 {
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + heartbeatInterval, repeating: heartbeatInterval)
+            timer.setEventHandler { [weak self] in
+                guard let self, !self.didFinish, self.status.phase == .running else { return }
+                let elapsed = ProcessInfo.processInfo.systemUptime - self.lastRemoteActivityUptime
+                if elapsed >= self.heartbeatTimeout {
+                    self.abortOnLinkLoss(error: L10n.string("session_tunnel.error.connection_lost"))
+                    return
+                }
+                self.send(type: "ping")
+            }
+            heartbeatTimer = timer
+            timer.resume()
+        }
+        if monitorNetworkPath {
+            let monitor = NWPathMonitor()
+            monitor.pathUpdateHandler = { [weak self] path in
+                guard let self, !self.didFinish, self.status.phase == .running else { return }
+                if path.status == .satisfied {
+                    self.networkLossWorkItem?.cancel()
+                    self.networkLossWorkItem = nil
+                } else if self.networkLossWorkItem == nil {
+                    let work = DispatchWorkItem { [weak self] in
+                        guard let self, !self.didFinish, self.status.phase == .running else { return }
+                        self.abortOnLinkLoss(error: L10n.string("session_tunnel.error.network_lost"))
+                    }
+                    self.networkLossWorkItem = work
+                    self.queue.asyncAfter(deadline: .now() + 2, execute: work)
+                }
+            }
+            pathMonitor = monitor
+            monitor.start(queue: queue)
+        }
+    }
+
+    private func stopLivenessMonitoring() {
+        heartbeatTimer?.cancel()
+        heartbeatTimer = nil
+        networkLossWorkItem?.cancel()
+        networkLossWorkItem = nil
+        pathMonitor?.cancel()
+        pathMonitor = nil
+    }
+
+    private func abortOnLinkLoss(error: String) {
+        stopLivenessMonitoring()
+        // Best-effort interrupt in case the remote PTY is still reachable; do not block
+        // teardown waiting for a dead network link to answer.
+        sendToRemote([0x03], nil)
+        finish(error: error)
+    }
+
     private func finish(error: String?) {
         guard !didFinish else { return }
         didFinish = true
+        stopLivenessMonitoring()
         responseTimeout?.cancel()
         pendingHelperPayload = nil
         uploadBlock = nil

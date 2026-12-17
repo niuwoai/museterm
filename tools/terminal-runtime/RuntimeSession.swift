@@ -12,6 +12,10 @@ enum RuntimeFailure: String, Error {
     case inputBackpressure = "pty_backpressure"
 }
 
+struct RuntimeResumeDenied: Error {
+    let reason: String
+}
+
 final class RuntimeSession {
     let id: UUID
     let pid: Int32
@@ -20,9 +24,19 @@ final class RuntimeSession {
     var journal: TerminalRuntimeOutputJournal
     var controlEpoch = UUID()
     var owner: String?
+    var leaseID: UUID?
     var leaseDeadline: TimeInterval = 0
     var leaseExpiresAt: Date?
     var lastReleaseReason: String?
+    var lastControlHumanIntervened = false
+    private struct ResumeEligibility {
+        let owner: String
+        let leaseID: UUID
+        let generation: UUID
+        let executionIdentity: TerminalRuntimeExecutionIdentity?
+        let deadlineUptime: TimeInterval
+    }
+    private var resumeEligibility: ResumeEligibility?
     private var leaseExecutionIdentity: TerminalRuntimeExecutionIdentity?
     private var lastExecutionPolicyCheck: TimeInterval = 0
     let executionSecurity: RuntimeExecutionSecurity
@@ -143,11 +157,19 @@ final class RuntimeSession {
             commands: Array(commandLedger.commands.suffix(TerminalRuntimeCommandLedger.maximumProjectedCommands)),
             reminderPolicy: reminderPolicy, outputGridSequence: journal.head(includingGrid: true).gridSequence,
             executionSafety: executionSecurity.state, pendingInputBytes: pendingInput.count,
-            lastControlReleaseReason: lastReleaseReason)
+            controlLeaseID: leaseID,
+            lastControlReleaseReason: lastReleaseReason,
+            lastControlHumanIntervened: lastControlHumanIntervened)
     }
 
     func refresh() {
         updateAgent { $0.expire(now: Date()) }
+        if running, fd >= 0, let fg = willDeepForeground, fg.group > 0, fg.group != pid,
+           agentMonitor.snapshot?.runID == fg.runID, agentMonitor.snapshot?.activity != .exited,
+           Darwin.kill(-fg.group, 0) != 0 && errno == ESRCH {
+            willDeepForeground = nil
+            updateAgent { $0.exit(reason: .processExited, now: Date()) }
+        }
         if owner != nil && ProcessInfo.processInfo.systemUptime >= leaseDeadline { releaseControl(reason: "lease_expired") }
         let uptime = ProcessInfo.processInfo.systemUptime
         if uptime - lastExecutionPolicyCheck >= 0.25 {
@@ -165,6 +187,10 @@ final class RuntimeSession {
                 failPendingAIInput(.unavailable)
                 if fd < 0, let command = commandLedger.finish() { publishCommand(command) }
                 if owner != nil { releaseControl(reason: "process_exited") }
+                else if resumeEligibility != nil {
+                    resumeEligibility = nil
+                    lastReleaseReason = "process_exited"
+                }
                 updateAgent { $0.exit(now: Date()) }
                 events.publish(tabID: id, kind: .processExited)
                 recordProcessExit(result)
@@ -175,6 +201,10 @@ final class RuntimeSession {
                 failPendingAIInput(.unavailable)
                 if fd < 0, let command = commandLedger.finish() { publishCommand(command) }
                 if owner != nil { releaseControl(reason: "process_exited") }
+                else if resumeEligibility != nil {
+                    resumeEligibility = nil
+                    lastReleaseReason = "process_exited"
+                }
                 recordProcessExit(nil)
             }
         }
@@ -200,6 +230,11 @@ final class RuntimeSession {
         if owner != nil {
             releaseControl(reason: "agent_attached")
             events.publish(tabID: id, kind: .controlChanged)
+        } else if resumeEligibility != nil {
+            resumeEligibility = nil
+            lastReleaseReason = "agent_attached"
+            revision += 1
+            events.publish(tabID: id, kind: .controlChanged)
         }
         return grant
     }
@@ -223,16 +258,82 @@ final class RuntimeSession {
         }
         if request.action == .renewControl {
             guard owner == requested else { throw RuntimeFailure.controlChanged }
+            if leaseID == nil { leaseID = UUID() }
         } else {
             guard owner == nil || owner == requested else { throw RuntimeFailure.controlOwned }
+            let previousOwner = owner
             if owner == nil { releaseControl(reason: nil) }
+            if previousOwner != requested || leaseID == nil { leaseID = UUID() }
         }
         owner = requested
         lastReleaseReason = nil
+        lastControlHumanIntervened = false
+        resumeEligibility = nil
         leaseExecutionIdentity = request.executionIdentity
         leaseDeadline = ProcessInfo.processInfo.systemUptime + TerminalRuntimeLimits.leaseSeconds
         leaseExpiresAt = Date().addingTimeInterval(TerminalRuntimeLimits.leaseSeconds)
         revision += 1
+    }
+
+    func resumeControl(_ request: TerminalRuntimeRequest) throws {
+        try validate(request, control: false)
+        guard running else { throw RuntimeResumeDenied(reason: "process_exited") }
+        guard let requested = request.owner, !requested.isEmpty, requested.utf8.count <= 128,
+              requested.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value < 127 }) else {
+            throw RuntimeFailure.invalidRequest
+        }
+        if let currentOwner = owner {
+            throw RuntimeResumeDenied(reason: currentOwner == requested ? "already_controlled" : "other_owner")
+        }
+        if lastControlHumanIntervened {
+            throw RuntimeResumeDenied(reason: lastReleaseReason == "human_unlock" ? "human_unlock" : "human_input")
+        }
+        guard lastReleaseReason == "lease_expired" else {
+            throw RuntimeResumeDenied(reason: lastReleaseReason ?? "not_expired")
+        }
+        guard let eligibility = resumeEligibility else {
+            throw RuntimeResumeDenied(reason: "already_consumed")
+        }
+        guard ProcessInfo.processInfo.systemUptime < eligibility.deadlineUptime else {
+            resumeEligibility = nil
+            throw RuntimeResumeDenied(reason: "resume_expired")
+        }
+        guard eligibility.generation == journal.generation else {
+            resumeEligibility = nil
+            throw RuntimeResumeDenied(reason: "generation_changed")
+        }
+        guard eligibility.owner == requested else {
+            throw RuntimeResumeDenied(reason: "owner_mismatch")
+        }
+        if let requestedLeaseID = request.leaseID, requestedLeaseID != eligibility.leaseID {
+            throw RuntimeResumeDenied(reason: "lease_mismatch")
+        }
+        if let requiredIdentity = eligibility.executionIdentity {
+            guard let identity = request.executionIdentity,
+                  identity.tokenID == requiredIdentity.tokenID,
+                  identity.connectionID == requiredIdentity.connectionID,
+                  identity.transport == requiredIdentity.transport,
+                  identity.owner == requested,
+                  executionSecurity.allows(identity) else {
+                throw RuntimeResumeDenied(reason: "context_revoked")
+            }
+        } else if let identity = request.executionIdentity {
+            guard identity.owner == requested, executionSecurity.allows(identity) else {
+                throw RuntimeResumeDenied(reason: "context_revoked")
+            }
+        }
+        resumeEligibility = nil
+        owner = requested
+        leaseID = UUID()
+        controlEpoch = UUID()
+        lastReleaseReason = nil
+        lastControlHumanIntervened = false
+        leaseExecutionIdentity = request.executionIdentity
+        nextInputSequence = 1
+        leaseDeadline = ProcessInfo.processInfo.systemUptime + TerminalRuntimeLimits.leaseSeconds
+        leaseExpiresAt = Date().addingTimeInterval(TerminalRuntimeLimits.leaseSeconds)
+        revision += 1
+        events.publish(tabID: id, kind: .controlChanged)
     }
 
     func changeExecutionContext(_ request: TerminalRuntimeRequest) throws {
@@ -285,12 +386,39 @@ final class RuntimeSession {
         if let identity = leaseExecutionIdentity, !executionSecurity.allows(identity) {
             releaseControl(reason: "context_revoked")
             events.publish(tabID: id, kind: .controlChanged)
+        } else if let eligibility = resumeEligibility,
+                  let identity = eligibility.executionIdentity,
+                  !executionSecurity.allows(identity) {
+            resumeEligibility = nil
+            lastReleaseReason = "context_revoked"
+            revision += 1
+            events.publish(tabID: id, kind: .controlChanged)
         }
     }
 
     func releaseControl(reason: String? = nil) {
+        let previousOwner = owner
+        let previousLeaseID = leaseID
+        let previousIdentity = leaseExecutionIdentity
         if let reason { lastReleaseReason = reason }
-        owner = nil; leaseDeadline = 0; leaseExpiresAt = nil; controlEpoch = UUID()
+        if reason == "lease_expired", let previousOwner, let previousLeaseID, !previousOwner.hasPrefix("assistant-") {
+            resumeEligibility = ResumeEligibility(
+                owner: previousOwner,
+                leaseID: previousLeaseID,
+                generation: journal.generation,
+                executionIdentity: previousIdentity,
+                deadlineUptime: ProcessInfo.processInfo.systemUptime + TerminalRuntimeLimits.resumeEligibilitySeconds
+            )
+            lastControlHumanIntervened = false
+        } else {
+            resumeEligibility = nil
+            if reason == "human_unlock" {
+                lastControlHumanIntervened = true
+            } else if reason != nil {
+                lastControlHumanIntervened = false
+            }
+        }
+        owner = nil; leaseID = nil; leaseDeadline = 0; leaseExpiresAt = nil; controlEpoch = UUID()
         leaseExecutionIdentity = nil
         nextInputSequence = 1
         revision += 1
@@ -378,6 +506,9 @@ final class RuntimeSession {
         if request.source == .ai {
             leaseDeadline = ProcessInfo.processInfo.systemUptime + TerminalRuntimeLimits.leaseSeconds
             leaseExpiresAt = Date().addingTimeInterval(TerminalRuntimeLimits.leaseSeconds)
+        } else if request.source == .human, resumeEligibility != nil || lastReleaseReason == "lease_expired" {
+            resumeEligibility = nil
+            lastControlHumanIntervened = true
         }
         revision += 1
         let wasEmpty = pendingInput.isEmpty

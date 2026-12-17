@@ -14,6 +14,8 @@ nonisolated enum TerminalRuntimeLimits {
     static let replayRedrawFeature = "replay_redraw_v1"
     static let executionContextFeature = "execution_context_v1"
     static let secretOperationFeature = "secret_operation_v1"
+    static let resumeControlFeature = "resume_control_v1"
+    static let resumeEligibilitySeconds: TimeInterval = 1_800
     static let maximumFrameBytes = 131_072
     // Requests stay small; 64 session projections include bounded command,
     // Agent and escaped path metadata, independently of PTY output chunks.
@@ -52,7 +54,7 @@ nonisolated enum TerminalRuntimeLimits {
 
 nonisolated enum TerminalRuntimeAction: String, Codable {
     case hello, create, list, read, subscribe, inspectInput, input, resize, close, restartExited
-    case acquireControl, renewControl, releaseControl
+    case acquireControl, renewControl, releaseControl, resumeControl
     case listAttention, acknowledgeAttention, readEvents
     case shutdownIfEmpty, diagnostics
     case bindAgent, bindAgentIfUnbound, reportAgent, getAgentState
@@ -97,7 +99,9 @@ nonisolated struct TerminalRuntimeSessionInfo: Codable {
     var outputGridSequence: UInt64? = nil
     var executionSafety: TerminalExecutionSafetyState? = nil
     var pendingInputBytes: Int? = nil
+    var controlLeaseID: UUID? = nil
     var lastControlReleaseReason: String? = nil
+    var lastControlHumanIntervened: Bool? = nil
 }
 
 /// Minted only by the authenticated App bridge, never taken from a tool's raw
@@ -209,6 +213,7 @@ nonisolated struct TerminalRuntimeRequest: Codable {
     var columns: Int? = nil
     var rows: Int? = nil
     var owner: String? = nil
+    var leaseID: UUID? = nil
     var source: TerminalRuntimeInputSource? = nil
     var inputSequence: UInt64? = nil
     var expectedEchoEnabled: Bool? = nil
@@ -255,6 +260,7 @@ nonisolated struct TerminalRuntimeResponse: Codable {
     var agentGrant: TerminalAgentGrant? = nil
     var pendingWaits: Int? = nil
     var protectedResult: TerminalRuntimeProtectedResult? = nil
+    var resumeDeniedReason: String? = nil
 
     func encodedTransportFrame(using encoder: JSONEncoder) throws -> Data {
         var bytes = try encoder.encode(self)

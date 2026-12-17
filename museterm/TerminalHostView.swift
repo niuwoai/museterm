@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import MetalKit
+import Network
 import SwiftTerm
 import SwiftUI
 
@@ -63,6 +64,10 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     private static let zModemRecoveryTimeout: TimeInterval = 5
     private var activeSessionTunnel: SessionTunnelBridge?
     private var activeSessionTunnelID: UUID?
+    private var tunnelReconnectMonitor: NWPathMonitor?
+    private var tunnelReconnectWorkItem: DispatchWorkItem?
+    private var tunnelAutoReconnectAttempts = 0
+    private static let maximumTunnelAutoReconnectAttempts = 2
     private let shellIntegrationParser = TerminalShellIntegrationParser()
     private var galleryObservation: TerminalOscObservation?
     private var pendingShellIntegrationEvents: [(event: TerminalShellIntegrationEvent, commandID: UUID?)] = []
@@ -112,7 +117,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         guard force || uptime - lastAgentSampleUptime >= 1 else { return }
         lastAgentSampleUptime = uptime
         guard didStart, terminalView.backendIsRunning else { return }
-        if session?.runtimeOwnsAgent == true {
+        if session?.runtimeHasActiveAgent == true {
             if let activeAgent = session?.agentStatus, activeAgent.activity != .exited {
                 let screenTitle = TerminalAgentSessionTitleParser.extractFromScreenTop(
                     TerminalAgentScreenReader.liveTop(terminalView),
@@ -465,6 +470,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     func terminate(preservingRuntime: Bool = false) {
         if !preservingRuntime { session?.releaseAIControl(reason: "terminal_closed") }
         isTerminating = true
+        cancelPendingSessionTunnelAutoReconnect()
         activeSessionTunnel?.forceCancel(error: nil)
         activeSessionTunnel = nil
         activeSessionTunnelID = nil
@@ -655,9 +661,11 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                 eventCursor: runtimeHandle?.eventCursor, outputRevision: $0.outputRevision, commands: $0.commands,
                 pendingInputBytes: $0.pendingInputBytes) },
             aiControlled: session?.aiLease != nil,
+            aiLeaseID: session?.aiLease?.id.uuidString,
             aiLeaseExpiresAt: session?.aiLease?.expiresAt,
             aiRequiresTakeover: session?.aiRequiresTakeover,
             aiLastLeaseReleaseReason: session?.lastAILeaseReleaseReason,
+            aiHumanIntervened: session?.lastAILeaseHumanIntervened == true ? true : nil,
             id: session?.id.uuidString ?? UUID().uuidString,
             index: index,
             title: session?.tabTitle ?? "",
@@ -1088,6 +1096,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         guard pendingZModemProbe == nil, activeZModemTransfer == nil else {
             throw SessionTunnelStartError.fileTransferActive
         }
+        cancelPendingSessionTunnelAutoReconnect()
 
         let bridgeID = UUID()
         let usesUITestFixture = ProcessInfo.processInfo.arguments.contains(
@@ -1100,6 +1109,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             configuration: configuration,
             token: bridgeToken,
             shouldSendBootstrapCommand: !usesUITestFixture,
+            monitorNetworkPath: !usesUITestFixture,
             sendToRemote: { [weak self] bytes, completion in
                 guard !usesUITestFixture else { completion?(.accepted); return }
                 DispatchQueue.main.async {
@@ -1114,6 +1124,9 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             },
             onStatus: { [weak self] status in
                 guard let self, self.activeSessionTunnelID == bridgeID else { return }
+                if status.phase == .running {
+                    self.tunnelAutoReconnectAttempts = 0
+                }
                 self.session?.updateSessionTunnelStatus(status)
             },
             onFinished: { [weak self] error in
@@ -1126,7 +1139,14 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                     failed.phase = .failed
                     failed.errorMessage = error
                     self.session?.updateSessionTunnelStatus(failed)
+                    if !usesUITestFixture,
+                       self.session?.autoReconnectSessionTunnel == true,
+                       (error == L10n.string("session_tunnel.error.network_lost")
+                        || error == L10n.string("session_tunnel.error.connection_lost")) {
+                        self.scheduleSessionTunnelAutoReconnect(configuration: configuration, owner: owner)
+                    }
                 } else {
+                    self.tunnelAutoReconnectAttempts = 0
                     self.session?.updateSessionTunnelStatus(nil)
                     if !usesUITestFixture, self.terminalView.backendIsRunning {
                         self.sendSessionTunnelBytes([0x0D], owner: owner, completion: nil)
@@ -1144,6 +1164,57 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
            ) {
             bridge.acceptRemoteData(ready)
         }
+    }
+
+    func cancelPendingSessionTunnelAutoReconnect() {
+        tunnelReconnectWorkItem?.cancel()
+        tunnelReconnectWorkItem = nil
+        tunnelReconnectMonitor?.cancel()
+        tunnelReconnectMonitor = nil
+    }
+
+    private func scheduleSessionTunnelAutoReconnect(
+        configuration: SessionTunnelConfiguration,
+        owner: String?
+    ) {
+        guard !isTerminating,
+              tunnelAutoReconnectAttempts < Self.maximumTunnelAutoReconnectAttempts else {
+            return
+        }
+        cancelPendingSessionTunnelAutoReconnect()
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            DispatchQueue.main.async {
+                guard let self,
+                      self.tunnelReconnectMonitor === monitor,
+                      !self.isTerminating,
+                      self.activeSessionTunnel == nil,
+                      self.session?.autoReconnectSessionTunnel == true,
+                      self.session?.sessionTunnelStatus?.phase == .failed,
+                      self.terminalView.backendIsRunning else {
+                    return
+                }
+                self.tunnelReconnectMonitor?.cancel()
+                self.tunnelReconnectMonitor = nil
+                let attempt = DispatchWorkItem { [weak self] in
+                    guard let self,
+                          !self.isTerminating,
+                          self.activeSessionTunnel == nil,
+                          self.session?.autoReconnectSessionTunnel == true,
+                          self.session?.sessionTunnelStatus?.phase == .failed,
+                          self.terminalView.backendIsRunning else {
+                        return
+                    }
+                    self.tunnelAutoReconnectAttempts += 1
+                    try? self.startSessionTunnel(configuration: configuration, owner: owner)
+                }
+                self.tunnelReconnectWorkItem = attempt
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: attempt)
+            }
+        }
+        tunnelReconnectMonitor = monitor
+        monitor.start(queue: DispatchQueue(label: "im.some.museterm.session-tunnel.reconnect"))
     }
 
     private func sendSessionTunnelBytes(
@@ -1194,6 +1265,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     }
 
     func stopSessionTunnel() {
+        cancelPendingSessionTunnelAutoReconnect()
+        tunnelAutoReconnectAttempts = 0
         activeSessionTunnel?.stop()
     }
 
@@ -1256,6 +1329,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
 
     private func finishProcessTermination(exitCode: Int32?) {
         session?.releaseAIControl(reason: "process_exited")
+        session?.gallery.reset()
         session?.finishActiveCommand(
             exitCode: exitCode,
             completionSource: .processExit,
@@ -1768,6 +1842,9 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         }
         if runtimeHandle != nil {
             return .success(()) // Recording and command inference wait for the real PTY ACK.
+        }
+        if !fromTool {
+            session?.noteHumanInputAfterLeaseExpiry()
         }
         session?.recordInputIfNeeded(data: data, echoEnabled: echoEnabled)
         // historySnapshot 是 @autoclosure：仅在回车/Ctrl-C 需要切分命令时才全量扫历史。

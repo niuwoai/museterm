@@ -12,6 +12,7 @@ private final class RuntimeClient {
     var subscriptionAgent: TerminalAgentSnapshot?
     var subscriptionControlEpoch: UUID?
     var subscriptionControlExpiresAt: Date?
+    var subscriptionHumanIntervened: Bool?
     var subscriptionPendingInputBytes: Int?
     var subscriptionPublishedAt = ProcessInfo.processInfo.systemUptime
     var subscriptionAttention: [TerminalAttentionItem] = []
@@ -211,6 +212,7 @@ final class RuntimeServer {
                     client.subscriptionAgent = response.session?.agent
                     client.subscriptionControlEpoch = response.session?.controlEpoch
                     client.subscriptionControlExpiresAt = response.session?.controlExpiresAt
+                    client.subscriptionHumanIntervened = response.session?.lastControlHumanIntervened
                     client.subscriptionPendingInputBytes = response.session?.pendingInputBytes
                     client.subscriptionPublishedAt = ProcessInfo.processInfo.systemUptime
                     client.subscriptionAttention = response.attention ?? []
@@ -241,7 +243,7 @@ final class RuntimeServer {
                              TerminalRuntimeLimits.eventWaitFeature, TerminalRuntimeLimits.commandLifecycleFeature,
                              TerminalRuntimeLimits.terminalAttentionFeature, TerminalRuntimeLimits.outputGridFeature,
                              TerminalRuntimeLimits.replayRedrawFeature, TerminalRuntimeLimits.executionContextFeature,
-                             TerminalRuntimeLimits.secretOperationFeature]
+                             TerminalRuntimeLimits.secretOperationFeature, TerminalRuntimeLimits.resumeControlFeature]
         return response
     }
 
@@ -311,7 +313,7 @@ final class RuntimeServer {
                 session.refresh()
                 try session.validate(request)
                 if request.executionIdentity != nil,
-                   ![.releaseControl, .close, .observeSSHConnection, .protectedOperation].contains(request.action) {
+                   ![.releaseControl, .close, .observeSSHConnection, .protectedOperation, .resumeControl].contains(request.action) {
                     try session.validateExecutionIdentity(request)
                 }
                 switch request.action {
@@ -359,6 +361,7 @@ final class RuntimeServer {
                 case .resize: try session.resize(request)
                 case .redrawAfterReplayGap: try session.redrawAfterReplayGap(request)
                 case .acquireControl, .renewControl, .releaseControl: try session.updateControl(request)
+                case .resumeControl: try session.resumeControl(request)
                 case .addExecutionContexts, .observeSSHConnection: try session.changeExecutionContext(request)
                 case .protectedOperation:
                     guard request.executionIdentity?.purpose == .secretUse,
@@ -386,7 +389,7 @@ final class RuntimeServer {
                 }
             }
             if [.create, .restartExited, .bindAgent, .bindAgentIfUnbound, .reportAgent, .input, .resize, .redrawAfterReplayGap, .close,
-                .acquireControl, .renewControl, .releaseControl, .acknowledgeAttention, .configureReminders,
+                .acquireControl, .renewControl, .releaseControl, .resumeControl, .acknowledgeAttention, .configureReminders,
                 .addExecutionContexts, .observeSSHConnection, .protectedOperation].contains(request.action) {
                 remember(response: response, executionScope: executionScope)
             }
@@ -409,6 +412,13 @@ final class RuntimeServer {
             }
             if let error = error as? TerminalAttentionMutationError { response.error = error.rawValue }
             if let error = error as? TerminalAgentReportError { response.error = error.rawValue }
+            if let error = error as? RuntimeResumeDenied {
+                response.error = "resume_denied_\(error.reason)"
+                response.resumeDeniedReason = error.reason
+                if let id = request.sessionID, let session = sessions[id] {
+                    response.session = session.info
+                }
+            }
         }
         response.eventHead = events.cursor
         return response
@@ -442,6 +452,7 @@ final class RuntimeServer {
                 || !TerminalAgentSnapshot.sameEvidence(session.agentMonitor.snapshot, client.subscriptionAgent)
                 || session.controlEpoch != client.subscriptionControlEpoch
                 || session.leaseExpiresAt != client.subscriptionControlExpiresAt
+                || session.lastControlHumanIntervened != client.subscriptionHumanIntervened
                 || session.pendingInput.count != client.subscriptionPendingInputBytes
                 || ProcessInfo.processInfo.systemUptime - client.subscriptionPublishedAt >= TerminalRuntimeLimits.subscriptionHeartbeat
                 || currentAttention != client.subscriptionAttention else { continue }
@@ -454,6 +465,7 @@ final class RuntimeServer {
                 client.subscriptionAgent = session.agentMonitor.snapshot
                 client.subscriptionControlEpoch = session.controlEpoch
                 client.subscriptionControlExpiresAt = session.leaseExpiresAt
+                client.subscriptionHumanIntervened = session.lastControlHumanIntervened
                 client.subscriptionPendingInputBytes = session.pendingInput.count
                 client.subscriptionPublishedAt = ProcessInfo.processInfo.systemUptime
                 client.subscriptionAttention = response.attention ?? []

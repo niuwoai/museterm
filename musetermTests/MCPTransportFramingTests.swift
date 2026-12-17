@@ -266,7 +266,7 @@ final class MCPTransportFramingTests: XCTestCase {
             [
                 "list_tabs", "read_screen", "read_history", "read_commands", "wait_tab",
                 "get_agent_state", "bind_agent",
-                "takeover_tab", "renew_tab_control", "release_tab", "send_text", "send_key"
+                "takeover_tab", "renew_tab_control", "resume_tab_control", "release_tab", "send_text", "send_key"
             ]
         )
 

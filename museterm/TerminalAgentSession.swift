@@ -38,12 +38,12 @@ extension TerminalSession {
     }
 
     func expireAgentStatus(now: Date) {
-        guard !runtimeOwnsAgent else { return }
+        guard !runtimeHasActiveAgent else { return }
         updateAgent { $0.expire(now: now) }
     }
 
     func observeAgentLaunch(command: String, runID: UUID) {
-        guard !runtimeOwnsAgent else { return }
+        guard !runtimeHasActiveAgent else { return }
         // SSH command text is not proof of the identity of a remote foreground process.
         guard case .localShell = launchConfiguration,
               let kind = TerminalAgentScreenRules.launchedKind(command: command) else { return }
@@ -55,8 +55,15 @@ extension TerminalSession {
                                 screenTitle: String? = nil,
                                 detection: TerminalAgentScreenDetection? = nil,
                                 now: Date) {
-        guard !runtimeOwnsAgent else { return }
+        guard !runtimeHasActiveAgent else { return }
         guard case .localShell = launchConfiguration else { return }
+        // If the previous agent was a runtime-bound integration that has already exited
+        // and no new foreground agent is running, preserve the exited runtime snapshot
+        // instead of overwriting it with nil from the empty local monitor.
+        if kind == nil, agentStatus?.source == .integration, agentStatus?.activity == .exited {
+            setObservedAgentScreenTitle(nil)
+            return
+        }
         setObservedAgentScreenTitle(kind == nil ? nil : screenTitle)
         let classify: (TerminalAgentKind, String) -> TerminalAgentScreenDetection
         if let detection {

@@ -472,6 +472,31 @@ class ToolError < StandardError
   end
 end
 
+def raise_control_response_error!(response)
+  message = response["error"] || "request failed"
+  release_reason = response["releaseReason"] || response["aiLastLeaseReleaseReason"]
+  denied_reason = response["resumeDeniedReason"]
+  has_control_meta = !release_reason.nil? || !denied_reason.nil? ||
+    !response["previousOwnerMatches"].nil? || !response["humanIntervened"].nil? ||
+    !response["canAutoReacquire"].nil?
+  raise(message) unless has_control_meta
+
+  code = denied_reason ? "lease_resume_denied" : "lease_control_lost"
+  detail = {
+    "tabID" => response["tabID"],
+    "aiControlled" => response["aiControlled"],
+    "aiLeaseID" => response["aiLeaseID"],
+    "aiLeaseExpiresAt" => response["aiLeaseExpiresAt"],
+    "aiLastLeaseReleaseReason" => response["aiLastLeaseReleaseReason"],
+    "release_reason" => release_reason,
+    "previous_owner_matches" => response["previousOwnerMatches"],
+    "human_intervened" => response["humanIntervened"],
+    "can_auto_reacquire" => response["canAutoReacquire"],
+    "resume_denied_reason" => denied_reason
+  }.compact
+  raise ToolError.new(code, message, detail)
+end
+
 def state_age_seconds
   return nil unless File.file?(STATE)
   Time.now.to_f - File.mtime(STATE).to_f
@@ -603,7 +628,7 @@ def text_payload(state, tab, field, chars)
 end
 
 def tab_summary_keys
-  ["id", "index", "title", "subtitle", "currentDirectory", "shellName", "sessionTunnelStatus", "aiControlled", "aiLeaseExpiresAt", "aiRequiresTakeover", "aiLastLeaseReleaseReason", "agent", "runtime", "isSelected", "state", "columns", "rows", "updatedAt"]
+  ["id", "index", "title", "subtitle", "currentDirectory", "shellName", "sessionTunnelStatus", "aiControlled", "aiLeaseID", "aiLeaseExpiresAt", "aiRequiresTakeover", "aiLastLeaseReleaseReason", "aiHumanIntervened", "agent", "runtime", "isSelected", "state", "columns", "rows", "updatedAt"]
 end
 
 def tab_summaries(state)
@@ -646,7 +671,7 @@ def session_tunnels_payload(state)
   }
 end
 
-EXPIRING_TOOL_ACTIONS = %w[input send_text send_key send_mouse takeover_tab renew_tab_control release_tab].freeze
+EXPIRING_TOOL_ACTIONS = %w[input send_text send_key send_mouse takeover_tab renew_tab_control resume_tab_control release_tab].freeze
 NO_AUTH_TOOL_ACTIONS = %w[report_agent_state wait_session list_attention get_agent_state read_session_events].freeze
 
 def access_denied_response?(response)
@@ -658,7 +683,7 @@ def access_denied_response?(response)
     err.include?("尚未配对")
 end
 
-def send_request(action:, tab: nil, chars: nil, text: nil, key: nil, bytes: nil, submit: nil, idempotency_key: nil, column: nil, row: nil, button: nil, directory: nil, profile: nil, shortcut: nil, steps: nil, replace: nil, requires_user_authentication: nil, allows_automation_playback: nil, tunnel_name: nil, target_host: nil, target_port: nil, local_port: nil, timeout_seconds: 3.0, agent_kind: nil, agent_report: nil, event_cursor: nil, event_limit: nil, wait_spec: nil, attention_id: nil, attention_version: nil, project_request: nil, preview_request: nil, secret_name: nil, profile_id: nil, operation_arguments: nil, secret_bindings: nil, capture_request: nil, plugin: nil, allow_auth_refresh: true)
+def send_request(action:, tab: nil, chars: nil, text: nil, key: nil, bytes: nil, submit: nil, idempotency_key: nil, lease_id: nil, column: nil, row: nil, button: nil, directory: nil, profile: nil, shortcut: nil, steps: nil, replace: nil, requires_user_authentication: nil, allows_automation_playback: nil, tunnel_name: nil, target_host: nil, target_port: nil, local_port: nil, timeout_seconds: 3.0, agent_kind: nil, agent_report: nil, event_cursor: nil, event_limit: nil, wait_spec: nil, attention_id: nil, attention_version: nil, project_request: nil, preview_request: nil, secret_name: nil, profile_id: nil, operation_arguments: nil, secret_bindings: nil, capture_request: nil, plugin: nil, allow_auth_refresh: true)
   received = false
   timeout_seconds = timeout_seconds.to_f
   raise "timeout must be positive." if timeout_seconds <= 0
@@ -681,6 +706,7 @@ def send_request(action:, tab: nil, chars: nil, text: nil, key: nil, bytes: nil,
     "bytes" => bytes,
     "submit" => submit,
     "idempotencyKey" => idempotency_key,
+    "leaseID" => lease_id,
     "column" => column,
     "row" => row,
     "button" => button,
@@ -1328,6 +1354,18 @@ def mcp_tools
       }
     },
     {
+      "name" => "resume_tab_control",
+      "description" => "Atomically resume a naturally expired (lease_expired) 120-second lease for the exact same MCP connection without sending any terminal bytes. Rejected if a human unlocked or typed in the tab, if another owner took control, if the lease was explicitly released, or if the process/context changed.",
+      "inputSchema" => {
+        "type" => "object", "required" => ["tab"],
+        "properties" => {
+          "tab" => { "type" => "string", "description" => "Explicit tab UUID from list_tabs." },
+          "lease_id" => { "type" => "string", "description" => "Optional previous lease UUID returned by takeover_tab to pin continuity." },
+          "timeout" => { "type" => "number" }
+        }
+      }
+    },
+    {
       "name" => "list_tabs",
       "description" => "List MuseTerm tabs and their ids, titles, selection state, size, working directory, and detected shell name.",
       "inputSchema" => {
@@ -1567,18 +1605,19 @@ def call_tool(name, args)
         "Call send_text, send_key or send_mouse with the same tab UUID. For running shell commands (especially on SSH tabs), prefer send_text(tab: UUID, text: cmd, submit: true, idempotency_key: key): it writes text + one Enter (CR) atomically in a single PTY write, avoids text/Enter split and duplicate retries, and fails fast if the SSH/PTY is stalled or disconnected. Use send_text(submit: false) only for typing without executing, and send_key for control/navigation keys (ctrl-c, tab, escape, arrows). send_mouse clicks a 1-based terminal cell only while the terminal program has mouse tracking enabled and MuseTerm's mouse-reporting preference is on; it does not move the macOS pointer. Input does not select the tab or bring MuseTerm forward.",
         "The lease expires after 120 seconds without successful input or renew_tab_control. For long commands, renew every 60 seconds while monitoring output. Reads do not renew. Never resend commands just to renew.",
         "Call release_tab in your cleanup/finally path. Normal MCP EOF also attempts release. Terminal exit, tab close and lease expiry release automatically.",
-        "Human unlock immediately releases the lease. Delayed input is rejected until explicit new takeover. Stop and coordinate with the human before retaking after unexpected loss of control.",
-        "Read aiControlled, aiLeaseExpiresAt and aiRequiresTakeover from list_tabs. After release or expiry, takeover is required for further tool writes to this tab.",
+        "Human unlock immediately releases the lease (release_reason: human_unlock, human_intervened: true). Natural 120s timeout releases with release_reason: lease_expired and human_intervened: false. When a write or renew fails with release_reason == lease_expired, previous_owner_matches == true, human_intervened == false and can_auto_reacquire == true, you may call resume_tab_control(tab: UUID, lease_id: optional) to atomically re-acquire without sending PTY bytes. If human_intervened is true or resume_tab_control is denied, stop and coordinate with the human before calling takeover_tab.",
+        "Read aiControlled, aiLeaseID, aiLeaseExpiresAt, aiRequiresTakeover, aiLastLeaseReleaseReason and aiHumanIntervened from list_tabs. After release or expiry, either resume_tab_control (only for uncontested natural expiry by the same connection) or explicit takeover_tab is required for further tool writes.",
         "Input archives are local JSONL, accessible from Settings > Tools > Open AI archives. Password-mode input is omitted and recognized secrets redacted. Avoid secrets in visible commands. Partial input is buffered until Enter, interrupt or release.",
         "Use a separate tab for tool-driven shortcut playback, file transfer or session tunnels. Controlled tabs support send_text, send_key and send_mouse. Tool writes require paired write access, a lease owned by this MCP connection, and the MuseTerm UI online. Unlock does not interrupt a running shell command."
       ],
       "tools" => mcp_tools
     }))
-  when "takeover_tab", "renew_tab_control", "release_tab"
+  when "takeover_tab", "renew_tab_control", "resume_tab_control", "release_tab"
     tab = args.fetch("tab")
     raise "Use an explicit tab UUID from list_tabs." unless tab.match?(/\A[0-9a-fA-F-]{36}\z/)
-    response = send_request(action: name, tab: tab, timeout_seconds: args["timeout"] || 6.0)
-    raise(response["error"] || "request failed") unless response["ok"]
+    lease_id = args["lease_id"] || args["leaseID"]
+    response = send_request(action: name, tab: tab, lease_id: lease_id, timeout_seconds: args["timeout"] || 6.0)
+    raise_control_response_error!(response) unless response["ok"]
     if name == "release_tab"
       CONTROLLED_TABS.delete_if { |id, _| id.downcase == tab.downcase }
     else
@@ -1729,7 +1768,7 @@ def call_tool(name, args)
       idempotency_key: idempotency_key,
       timeout_seconds: args["timeout"] || 6.0
     )
-    raise(response["error"] || "request failed") unless response["ok"]
+    raise_control_response_error!(response) unless response["ok"]
     tool_result_text(args["metadata"] ? JSON.pretty_generate(response) : (response["message"] || "ok"))
   when "send_key"
     tab = args["tab"].to_s.strip
@@ -1747,7 +1786,7 @@ def call_tool(name, args)
       idempotency_key: idempotency_key,
       timeout_seconds: args["timeout"] || 6.0
     )
-    raise(response["error"] || "request failed") unless response["ok"]
+    raise_control_response_error!(response) unless response["ok"]
     tool_result_text(args["metadata"] ? JSON.pretty_generate(response) : (response["message"] || "ok"))
   when "send_mouse"
     tab = args.fetch("tab")
@@ -1761,7 +1800,7 @@ def call_tool(name, args)
       button: args["button"] || "left",
       timeout_seconds: args["timeout"] || 6.0
     )
-    raise(response["error"] || "request failed") unless response["ok"]
+    raise_control_response_error!(response) unless response["ok"]
     tool_result_text(args["metadata"] ? JSON.pretty_generate(response) : (response["message"] || "ok"))
   else
     raise "Unknown tool: #{name}"

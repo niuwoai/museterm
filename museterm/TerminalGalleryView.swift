@@ -52,7 +52,7 @@ struct TerminalGalleryColumn: View {
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .help(L10n.string("gallery.open"))
+                .help(item.name.isEmpty ? L10n.string("gallery.open") : item.name)
                 .accessibilityLabel(item.name.isEmpty ? L10n.string("gallery.open") : item.name)
                 if item.canDelete {
                     Button {
@@ -67,6 +67,15 @@ struct TerminalGalleryColumn: View {
                     .help(L10n.string("gallery.delete"))
                     .accessibilityLabel(L10n.string("gallery.delete"))
                 }
+            }
+            if !item.name.isEmpty {
+                Text(item.name)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: Self.thumbnail)
             }
             if let reason = item.rejectionReason {
                 Text(TerminalGalleryRejectionText.message(for: reason))

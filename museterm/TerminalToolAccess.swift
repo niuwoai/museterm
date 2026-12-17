@@ -119,6 +119,7 @@ enum TerminalToolAccess {
              "get_agent_state",
              "takeover_tab",
              "renew_tab_control",
+             "resume_tab_control",
              "release_tab",
              "input",
              "send_text",

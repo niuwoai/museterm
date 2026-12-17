@@ -12,6 +12,7 @@ MOBILE_CONTROL_TOOLS = %w[
   bind_agent
   takeover_tab
   renew_tab_control
+  resume_tab_control
   release_tab
   send_text
   send_key
@@ -27,7 +28,7 @@ end
 def mobile_tab_summary(tab)
   fields = tab.slice(
     "id", "index", "title", "subtitle", "currentDirectory", "shellName",
-    "state", "isSelected", "aiControlled", "aiLeaseExpiresAt", "aiLastLeaseReleaseReason"
+    "state", "isSelected", "aiControlled", "aiLeaseID", "aiLeaseExpiresAt", "aiLastLeaseReleaseReason", "aiHumanIntervened"
   ).compact
   agent = tab["agent"]
   if agent.is_a?(Hash)
@@ -181,18 +182,20 @@ def mobile_control_call(name, args)
     tool_result_text(JSON.generate(payload))
   when "wait_tab"
     mobile_wait_tab(args)
-  when "takeover_tab", "renew_tab_control", "release_tab"
-    raise "Invalid MuseTerm tool arguments." unless (args.keys - %w[tab timeout]).empty?
+  when "takeover_tab", "renew_tab_control", "resume_tab_control", "release_tab"
+    allowed = name == "resume_tab_control" ? %w[tab lease_id leaseID timeout] : %w[tab timeout]
+    raise "Invalid MuseTerm tool arguments." unless (args.keys - allowed).empty?
     tab = explicit_mobile_tab_uuid(args.fetch("tab"))
+    lease_id = args["lease_id"] || args["leaseID"]
     timeout = args["timeout"].is_a?(Numeric) ? [[args["timeout"].to_f, 1.0].max, 10.0].min : 6.0
-    response = send_request(action: name, tab: tab, timeout_seconds: timeout)
-    raise(response["error"] || "request failed") unless response["ok"]
+    response = send_request(action: name, tab: tab, lease_id: lease_id, timeout_seconds: timeout)
+    raise_control_response_error!(response) unless response["ok"]
     if name == "release_tab"
       CONTROLLED_TABS.delete_if { |id, _| id.downcase == tab.downcase }
     else
       CONTROLLED_TABS[tab.upcase] = true
     end
-    tool_result_text(JSON.generate(response.slice("ok", "action", "tabID", "message", "aiControlled", "aiLeaseExpiresAt", "aiLastLeaseReleaseReason").compact))
+    tool_result_text(JSON.generate(response.slice("ok", "action", "tabID", "message", "aiControlled", "aiLeaseID", "aiLeaseExpiresAt", "aiLastLeaseReleaseReason").compact))
   when "send_text"
     raise "Invalid MuseTerm tool arguments." unless (args.keys - %w[tab text submit idempotency_key idempotencyKey timeout]).empty?
     tab = explicit_mobile_tab_uuid(args.fetch("tab"))
@@ -211,7 +214,7 @@ def mobile_control_call(name, args)
       idempotency_key: idempotency_key,
       timeout_seconds: timeout
     )
-    raise(response["error"] || "request failed") unless response["ok"]
+    raise_control_response_error!(response) unless response["ok"]
     tool_result_text(JSON.generate(response.slice("ok", "action", "tabID", "message", "submitted", "deduplicated").compact))
   when "send_key"
     raise "Invalid MuseTerm tool arguments." unless (args.keys - %w[tab key idempotency_key idempotencyKey timeout]).empty?
@@ -228,7 +231,7 @@ def mobile_control_call(name, args)
       idempotency_key: idempotency_key,
       timeout_seconds: timeout
     )
-    raise(response["error"] || "request failed") unless response["ok"]
+    raise_control_response_error!(response) unless response["ok"]
     tool_result_text(JSON.generate(response.slice("ok", "action", "tabID", "message", "deduplicated").compact))
   when "get_agent_state", "bind_agent"
     bind = name == "bind_agent"

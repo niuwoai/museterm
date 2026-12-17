@@ -1522,10 +1522,14 @@
 "session_tunnel.create.terminal_notice" = "After startup, this tab enters tunnel mode and terminal input is paused until the tunnel stops.";
 "session_tunnel.start" = "Start Tunnel";
 "session_tunnel.stop" = "Stop Tunnel";
+"session_tunnel.restart" = "Start Again";
+"session_tunnel.reconnect" = "Reconnect Tunnel";
+"session_tunnel.auto_reconnect" = "Auto-reconnect after network drops";
 "session_tunnel.unknown_user" = "user";
 "session_tunnel.phase.starting" = "Starting";
 "session_tunnel.phase.running" = "Running";
 "session_tunnel.phase.stopping" = "Stopping";
+"session_tunnel.phase.stopped" = "Stopped";
 "session_tunnel.phase.failed" = "Failed";
 "session_tunnel.mask.starting" = "Starting session tunnel";
 "session_tunnel.mask.running" = "Session tunnel is running";
@@ -1561,6 +1565,8 @@
 "session_tunnel.error.remote_helper" = "The remote tunnel helper stopped unexpectedly.";
 "session_tunnel.error.local_listener" = "Could not listen on the local port: %@";
 "session_tunnel.error.process_terminated" = "The terminal process ended, so the session tunnel was stopped.";
+"session_tunnel.error.connection_lost" = "Tunnel connection lost (heartbeat timed out).";
+"session_tunnel.error.network_lost" = "Network connection was lost and the tunnel stopped.";
 "tools.error.session_tunnel_active" = "Terminal input is paused while the selected tab is running a session tunnel.";
 
 "settings.skin.count" = "%d skins";
@@ -1637,8 +1643,10 @@
 "ai_control.error.explicit_uuid_required" = "Input was not sent: use an explicit tab UUID from list_tabs instead of a positional tab index or 'selected'.";
 "ai_control.error.invalid_idempotency_key" = "Input was not sent: idempotency_key must be 1 to 128 printable ASCII characters.";
 "ai_control.error.idempotency_conflict" = "Input was not sent: idempotency_key was already used with a different input payload on this tab.";
+"ai_control.error.resume_denied" = "Could not automatically resume tab control (%@). Inspect the tab and coordinate with the user before calling takeover_tab.";
 "ai_control.release_reason.lease_expired" = "lease expired after 120s without input or renewal";
 "ai_control.release_reason.human_unlock" = "unlocked by human in MuseTerm";
+"ai_control.release_reason.human_input" = "human typed into the tab after lease expiry";
 "ai_control.release_reason.process_exited" = "terminal process exited (or SSH disconnected)";
 "ai_control.release_reason.agent_attached" = "tab switched into an Agent session";
 "ai_control.release_reason.ssh_context_changed" = "SSH remote context changed or dropped back to local shell";
@@ -1646,6 +1654,14 @@
 "ai_control.release_reason.tab_closed" = "tab was closed";
 "ai_control.release_reason.released" = "explicitly released";
 "ai_control.release_reason.backend_released" = "released by runtime service";
+"ai_control.resume_denied.owner_mismatch" = "previous expired lease belonged to a different MCP connection";
+"ai_control.resume_denied.other_owner" = "tab is currently controlled by another MCP session";
+"ai_control.resume_denied.already_controlled" = "tab is already controlled by this MCP connection; use renew_tab_control instead";
+"ai_control.resume_denied.lease_mismatch" = "lease_id does not match the last expired lease";
+"ai_control.resume_denied.already_consumed" = "expired lease resume token was already used or cleared";
+"ai_control.resume_denied.resume_expired" = "auto-resume window after lease expiry has elapsed";
+"ai_control.resume_denied.not_expired" = "tab does not have a naturally expired lease";
+"ai_control.resume_denied.generation_changed" = "terminal process generation changed";
 "tools.error.request_expired" = "Tool request expired before MuseTerm processed it and was discarded to prevent delayed replay.";
 "tools.error.screen_unavailable" = "screen_unavailable: terminal runtime is disconnected (%@).";
 "runtime.error.pty_backpressure" = "Input was not sent: the terminal PTY is backpressured (the underlying SSH session or process may be stalled). Aborted to prevent buffered replay.";
@@ -1730,6 +1746,8 @@
 "project.close_tab.title" = "Close terminal tab";
 "project.close_tab.message" = "This will stop all %d terminal panes in this tab.";
 "attention.empty" = "Nothing needs attention";
+"attention.clear_all" = "Clear All";
+"attention.dismiss" = "Dismiss";
 "attention.closed" = "Closed terminal";
 "attention.stale" = "State expired; answer may still be needed";
 "attention.read_pending" = "Viewed; still awaiting your answer";
