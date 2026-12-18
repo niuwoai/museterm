@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.274.5] - 2026-12-18
+
+### Added
+- **内置插件「AGY 优化器」（`@niuwoai/museterm-agy-optimizer`）与 `Alt+V → Ctrl+V` 贴图优化（#116）**：
+  - 插件体系新增闭集权限 `agent.key_remap` 与声明式 `keyRemaps` 清单能力（限定本地 Shell 前台 Agent、仅允许 `control`/`option` 小写字母组合键、禁止劫持 `Command` 与注入回车/文本，由 Swift 宿主原生合成 `keyDown`/`keyUp` 转发，兼容传统模式与 Kitty 键盘协议，零按键 Node 开销）。
+  - 将 `@niuwoai/museterm-agy-auto-respond` 升级为内置插件 `@niuwoai/museterm-agy-optimizer`（默认关闭，随 `.app` 打包至 `BundledPlugins/`），同时提供 **AGY 审批自动应答** 与 **剪贴板含图片时 `Option+V → Ctrl+V` 贴图转发**，并在设置页提供独立开关与额外拒绝工具偏好（补齐宿主偏好默认值读取）。
+- **App 原地升级容错配对与 App/Runtime 版本不一致提醒（#116）**：
+  - `museterm-cli` 写入配对改为优先使用 `0700 Tools/` 下的原子 `0600` 私有文件 `cli-access-token` 与内存缓存，自动兼容迁移旧 Keychain 配对并做 best-effort 同步，避免原地覆盖升级 `.app` 导致 `-67049` 或 Keychain ACL 阻断配对与写入。
+  - 新增 `AppUpgradeStatusMonitor` 与画布/设置页温和提示：明确区分「磁盘 App 本体已更新（一键重启界面不中断后台托管终端）」与「后台 `museterm-runtime` 版本落后于 App（不中断现有终端、配对不受影响）」，并补充 `-67049` 专属提示。
+
+### Changed
+- 正式发布版本 **1.274.5**（Build **452**）。
+
 ## [1.274.4] - 2026-12-18
 
 ### Added

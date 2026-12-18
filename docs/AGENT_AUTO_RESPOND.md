@@ -63,7 +63,7 @@ flowchart TD
 - 包名：`@niuwoai/museterm-agy-optimizer`
 - 显示名：`AGY 优化器` / `AGY Optimizer`
 - 权限：`palette` + `agent.auto_respond` + `agent.key_remap`
-- `engines.museterm`: `>=1.274.4`
+- `engines.museterm`: `>=1.274.5`
 - `proposeAutoRespond`：可通过插件偏好 `enable-auto-respond` 独立开关；非 agy / dangerous command / 命中 `denied-tools` → `skip`；其余 `approve`
 - `keyRemaps`：声明 `agy-image-paste`（`option+char:v` → `control+char:v`，`when: "clipboard_image"`，绑定偏好 `enable-image-paste`），在本地 `agy` 会话中且剪贴板包含图片时，由 Swift 宿主将 `Option+V` 原生转为 `Ctrl+V`（兼容传统模式与 Kitty 键盘协议）
 - 不声明 `agent.screen.read`：读屏与菜单解析由宿主完成

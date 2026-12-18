@@ -6,7 +6,7 @@ import { proposeAutoRespond, status } from "../dist/index.js"
 
 test("package.json passes SDK manifest validation", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
-  assert.deepEqual(checkPluginPackage(pkg, { appVersion: "1.274.4" }), [])
+  assert.deepEqual(checkPluginPackage(pkg, { appVersion: "1.274.5" }), [])
 })
 
 test("approve harmless agy command", () => {

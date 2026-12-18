@@ -18,7 +18,7 @@ final class TerminalAgentKeyRemapTests: XCTestCase {
         ) -> [TerminalPluginIssue] {
             var museterm: [String: Any] = [
                 "schemaVersion": 1,
-                "engines": ["museterm": ">=1.274.4"],
+                "engines": ["museterm": ">=1.274.5"],
                 "entry": "dist/index.js",
                 "displayName": ["en": "AGY Optimizer", "zh-Hans": "AGY 优化器"],
                 "permissions": permissions,
@@ -37,7 +37,7 @@ final class TerminalAgentKeyRemapTests: XCTestCase {
                 "version": "0.2.0",
                 "museterm": museterm,
             ]
-            switch TerminalPluginManifest.read(package: package, appVersion: "1.274.4") {
+            switch TerminalPluginManifest.read(package: package, appVersion: "1.274.5") {
             case .success: return []
             case .failure(let failure): return failure.issues
             }
