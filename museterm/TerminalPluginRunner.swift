@@ -346,9 +346,14 @@ nonisolated enum TerminalPluginRunner {
         for preference in plugin.preferences {
             switch preference.kind {
             case .boolean:
-                values[preference.name] = stored[preference.name] as? Bool ?? false
-            case .text, .dropdown:
-                values[preference.name] = stored[preference.name] as? String ?? ""
+                values[preference.name] = stored[preference.name] as? Bool ?? preference.defaultBool ?? false
+            case .text:
+                values[preference.name] = stored[preference.name] as? String ?? preference.defaultString ?? ""
+            case .dropdown:
+                values[preference.name] = stored[preference.name] as? String
+                    ?? preference.defaultString
+                    ?? preference.choices.first?.value
+                    ?? ""
             }
         }
         return values

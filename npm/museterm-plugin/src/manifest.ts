@@ -10,6 +10,7 @@ export const pluginPermissions = [
   "recording.observe",
   "agent.screen.read",
   "agent.auto_respond",
+  "agent.key_remap",
 ] as const
 
 export type PluginPermission = (typeof pluginPermissions)[number]
@@ -31,6 +32,21 @@ export interface PluginAutoRespondProvider {
   id: string
   kinds: readonly AgentScreenKind[]
   export: string
+  priority?: number
+}
+
+export type PluginKeyRemapCondition = "always" | "clipboard_image"
+
+export interface PluginKeyRemap {
+  id: string
+  kinds: readonly AgentScreenKind[]
+  /** Canonical trigger chord, e.g. `option+char:v`. Must include control or option, never command. */
+  from: string
+  /** Canonical target chord, e.g. `control+char:v`. Must include control or option, never command. */
+  to: string
+  when?: PluginKeyRemapCondition
+  /** Optional boolean preference name in this manifest that toggles the remap. */
+  preference?: string
   priority?: number
 }
 
@@ -99,6 +115,7 @@ export interface PluginManifest {
   }
   screenProviders?: readonly PluginScreenProvider[]
   autoRespondProviders?: readonly PluginAutoRespondProvider[]
+  keyRemaps?: readonly PluginKeyRemap[]
 }
 
 export interface PluginPackage {
@@ -190,6 +207,7 @@ export function checkPluginPackage(
   issues.push(...duplicateIssues(manifest))
   issues.push(...dropdownDefaultIssues(manifest))
   issues.push(...screenProviderIssues(manifest))
+  issues.push(...keyRemapIssues(manifest))
   issues.push(...engineIssues(manifest, options.appVersion))
   return issues
 }
@@ -256,6 +274,12 @@ function permissionIssues(manifest: PluginManifest): ManifestIssue[] {
       message: "声明了自动应答就必须有 agent.auto_respond 权限",
     })
   }
+  if (manifest.keyRemaps !== undefined && !granted.has("agent.key_remap")) {
+    issues.push({
+      path: "/museterm/permissions",
+      message: "声明了按键映射就必须有 agent.key_remap 权限",
+    })
+  }
   return issues
 }
 
@@ -291,6 +315,13 @@ function duplicateIssues(manifest: PluginManifest): ManifestIssue[] {
       "自动应答器 id 重复",
     ),
   )
+  issues.push(
+    ...duplicates(
+      manifest.keyRemaps?.map((remap) => remap.id) ?? [],
+      "/museterm/keyRemaps",
+      "按键映射 id 重复",
+    ),
+  )
   manifest.preferences?.forEach((preference, index) => {
     if (preference.type !== "dropdown") return
     issues.push(
@@ -321,6 +352,49 @@ function screenProviderIssues(manifest: PluginManifest): ManifestIssue[] {
         })
       }
     })
+  })
+  return issues
+}
+
+const allowedKeyRemapChordPattern = /^(?:control\+)?(?:option\+)?(?:shift\+)?char:[a-z]$/
+
+function isAllowedKeyRemapChord(value: string): boolean {
+  if (!allowedKeyRemapChordPattern.test(value)) return false
+  return value.includes("control+") || value.includes("option+")
+}
+
+function keyRemapIssues(manifest: PluginManifest): ManifestIssue[] {
+  const issues: ManifestIssue[] = []
+  const booleanPreferences = new Set(
+    (manifest.preferences ?? [])
+      .filter((preference) => preference.type === "boolean")
+      .map((preference) => preference.name),
+  )
+  manifest.keyRemaps?.forEach((remap, index) => {
+    if (!isAllowedKeyRemapChord(remap.from)) {
+      issues.push({
+        path: `/museterm/keyRemaps/${index}/from`,
+        message: "按键必须包含 control 或 option 且只能是小写字母",
+      })
+    }
+    if (!isAllowedKeyRemapChord(remap.to)) {
+      issues.push({
+        path: `/museterm/keyRemaps/${index}/to`,
+        message: "目标按键必须包含 control 或 option 且只能是小写字母",
+      })
+    }
+    if (remap.from === remap.to) {
+      issues.push({
+        path: `/museterm/keyRemaps/${index}/to`,
+        message: "目标按键不能与源按键相同",
+      })
+    }
+    if (remap.preference !== undefined && !booleanPreferences.has(remap.preference)) {
+      issues.push({
+        path: `/museterm/keyRemaps/${index}/preference`,
+        message: "preference 必须引用已声明的 boolean 偏好",
+      })
+    }
   })
   return issues
 }

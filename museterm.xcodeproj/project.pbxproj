@@ -135,6 +135,7 @@
 				5CB51E6D2FF2EAAD0010675C /* Frameworks */,
 				5CB51E6E2FF2EAAD0010675C /* Resources */,
 				A01C6E170000000000000001 /* Build terminal runtime */,
+				A01C6E170000000000000002 /* Bundle built-in plugins */,
 			);
 			buildRules = (
 			);
@@ -313,6 +314,25 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "/usr/bin/ruby \"${SRCROOT}/scripts/build_terminal_runtime.rb\" \"${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Helpers/museterm-runtime\" ${ARCHS}\n";
+		};
+		A01C6E170000000000000002 /* Bundle built-in plugins */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = (
+				"$(SRCROOT)/scripts/bundle_builtin_plugins.rb",
+				"$(SRCROOT)/examples/museterm-agy-optimizer/package.json",
+				"$(SRCROOT)/examples/museterm-agy-optimizer/dist/index.js",
+			);
+			name = "Bundle built-in plugins";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-agy-optimizer/package.json",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-agy-optimizer/dist/index.js",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/usr/bin/ruby \"${SRCROOT}/scripts/bundle_builtin_plugins.rb\" \"${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Resources/BundledPlugins\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

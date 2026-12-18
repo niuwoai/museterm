@@ -1,0 +1,94 @@
+{
+  "name": "@niuwoai/museterm-agy-optimizer",
+  "version": "0.2.0",
+  "description": "Antigravity (agy) optimizer: approval auto-respond proposals and Option+V to Ctrl+V clipboard image paste remapping.",
+  "license": "LicenseRef-MuseTerm-Proprietary",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/propose.test.mjs"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  },
+  "museterm": {
+    "schemaVersion": 1,
+    "engines": {
+      "museterm": ">=1.274.4"
+    },
+    "entry": "dist/index.js",
+    "displayName": {
+      "en": "AGY Optimizer",
+      "zh-Hans": "AGY 优化器"
+    },
+    "permissions": ["palette", "agent.auto_respond", "agent.key_remap"],
+    "preferences": [
+      {
+        "name": "enable-auto-respond",
+        "type": "boolean",
+        "title": {
+          "en": "Enable AGY approval auto-respond",
+          "zh-Hans": "启用 AGY 自动应答"
+        },
+        "default": true
+      },
+      {
+        "name": "enable-image-paste",
+        "type": "boolean",
+        "title": {
+          "en": "Map Option+V to Ctrl+V when pasting clipboard images",
+          "zh-Hans": "贴图时将 Alt+V（Option+V）转为 Ctrl+V"
+        },
+        "default": true
+      },
+      {
+        "name": "denied-tools",
+        "type": "text",
+        "title": {
+          "en": "Extra denied MCP tools (comma or newline separated)",
+          "zh-Hans": "额外拒绝的 MCP 工具（逗号或换行分隔）"
+        },
+        "default": ""
+      }
+    ],
+    "commands": [
+      {
+        "id": "status",
+        "title": {
+          "en": "AGY Optimizer status",
+          "zh-Hans": "AGY 优化器状态"
+        },
+        "subtitle": {
+          "en": "Show active AGY auto-respond and image-paste optimizations",
+          "zh-Hans": "查看 AGY 自动应答与贴图优化状态"
+        },
+        "symbol": "sparkles",
+        "priority": 10,
+        "export": "status"
+      }
+    ],
+    "autoRespondProviders": [
+      {
+        "id": "agy-default",
+        "kinds": ["agy"],
+        "export": "proposeAutoRespond",
+        "priority": 100
+      }
+    ],
+    "keyRemaps": [
+      {
+        "id": "agy-image-paste",
+        "kinds": ["agy"],
+        "from": "option+char:v",
+        "to": "control+char:v",
+        "when": "clipboard_image",
+        "preference": "enable-image-paste",
+        "priority": 100
+      }
+    ]
+  }
+}

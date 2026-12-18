@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Security
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -39,6 +40,7 @@ struct SettingsView: View {
     @State private var cliConfirmation: CLIConfirmation?
     @State private var toolBridgeAccessMessage = ""
     @ObservedObject private var pluginStore = TerminalPluginStore.shared
+    @ObservedObject private var upgradeMonitor = AppUpgradeStatusMonitor.shared
     @StateObject private var mcpHTTP = MCPHTTPManager.shared
     @State private var pluginPackageName = ""
     @State private var pluginStatusMessage = ""
@@ -900,6 +902,32 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                if let diskUpdate = upgradeMonitor.diskAppUpdate {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                            .foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(L10n.format("upgrade.disk_app.detail", diskUpdate.diskVersion, diskUpdate.runningVersion))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button(L10n.string("upgrade.relaunch_keep_terminals")) {
+                                upgradeMonitor.relaunchAppPreservingRuntime()
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                } else if let mismatch = upgradeMonitor.runtimeVersionMismatch {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "info.circle.fill")
+                            .foregroundStyle(.secondary)
+                        Text(L10n.format("upgrade.runtime_mismatch.detail", mismatch.runtimeVersion, mismatch.appVersion))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
                 SettingsCodeRow(
                     title: L10n.string("settings.tools.audit_path"),
                     value: TerminalToolAccess.auditFile.path
@@ -1284,11 +1312,16 @@ struct SettingsView: View {
             isBuiltInToolClientPaired = true
             toolBridgeAccessMessage = L10n.string("settings.tools.client_pair_success")
         } catch let error as MuseTermKeychainError {
-            toolBridgeAccessMessage = L10n.format(
-                "settings.tools.client_pair_failed_status",
-                error.status,
-                error.localizedDescription
-            )
+            upgradeMonitor.refreshDiskAppState()
+            if error.status == errSecCSBadObjectFormat {
+                toolBridgeAccessMessage = L10n.string("settings.tools.client_pair_failed_replaced_binary")
+            } else {
+                toolBridgeAccessMessage = L10n.format(
+                    "settings.tools.client_pair_failed_status",
+                    error.status,
+                    error.localizedDescription
+                )
+            }
         } catch {
             toolBridgeAccessMessage = L10n.format(
                 "settings.tools.client_pair_failed_reason",
@@ -1446,10 +1479,12 @@ struct SettingsView: View {
                     }
                 ))
                 .toggleStyle(.switch)
-                Button(role: .destructive) {
-                    pluginStore.remove(id: plugin.id)
-                } label: {
-                    Text(L10n.string("plugin.remove"))
+                if !plugin.isBundled {
+                    Button(role: .destructive) {
+                        pluginStore.remove(id: plugin.id)
+                    } label: {
+                        Text(L10n.string("plugin.remove"))
+                    }
                 }
             }
             Text(plugin.permissions.map(permissionDescription).joined(separator: "\n"))
@@ -1483,7 +1518,10 @@ struct SettingsView: View {
     }
 
     private func pluginSourceTitle(_ plugin: TerminalPlugin) -> String {
-        plugin.source == "local"
+        if plugin.isBundled {
+            return L10n.string("plugin.source.bundled")
+        }
+        return plugin.source == "local"
             ? L10n.string("plugin.source.local")
             : L10n.string("plugin.source.catalog")
     }
@@ -1496,6 +1534,7 @@ struct SettingsView: View {
         case "recording.observe": return L10n.string("plugin.permission.recording_observe")
         case "agent.screen.read": return L10n.string("plugin.permission.agent_screen_read")
         case "agent.auto_respond": return L10n.string("plugin.permission.agent_auto_respond")
+        case "agent.key_remap": return L10n.string("plugin.permission.agent_key_remap")
         default: return L10n.string("plugin.permission.unknown")
         }
     }

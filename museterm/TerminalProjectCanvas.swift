@@ -3,16 +3,24 @@ import SwiftUI
 struct TerminalProjectCanvas: View {
     @ObservedObject var workspace: TerminalWorkspace
     @ObservedObject var preferences: TerminalPreferences
+    @ObservedObject private var upgradeMonitor = AppUpgradeStatusMonitor.shared
 
     var body: some View {
         ZStack {
-            if workspace.runtimeRecoveryIssue {
-                VStack {
-                    RuntimeRecoveryIssueBanner {
-                        workspace.runtimeRecoveryIssue = false
+            if workspace.runtimeRecoveryIssue
+                || upgradeMonitor.visibleDiskAppUpdate != nil
+                || upgradeMonitor.visibleRuntimeVersionMismatch != nil {
+                VStack(spacing: 8) {
+                    if workspace.runtimeRecoveryIssue {
+                        RuntimeRecoveryIssueBanner {
+                            workspace.runtimeRecoveryIssue = false
+                        }
                     }
+                    AppUpgradeStatusBanner(monitor: upgradeMonitor)
                     Spacer()
-                }.zIndex(2)
+                }
+                .padding(.top, 10)
+                .zIndex(2)
             }
             ForEach(workspace.projectLayout.projects.flatMap(\.tabs)) { tab in
                 let hidden = tab.layout.terminalIDs.contains {

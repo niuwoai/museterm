@@ -40,7 +40,7 @@
     "permissions": {
       "type": "array",
       "uniqueItems": true,
-      "maxItems": 6,
+      "maxItems": 7,
       "items": {
         "enum": [
           "palette",
@@ -48,7 +48,8 @@
           "ai.suggest",
           "recording.observe",
           "agent.screen.read",
-          "agent.auto_respond"
+          "agent.auto_respond",
+          "agent.key_remap"
         ]
       }
     },
@@ -101,6 +102,14 @@
       "maxItems": 8,
       "items": {
         "$ref": "#/$defs/autoRespondProvider"
+      }
+    },
+    "keyRemaps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+        "$ref": "#/$defs/keyRemap"
       }
     }
   },
@@ -188,6 +197,46 @@
         },
         "export": {
           "$ref": "#/$defs/exportName"
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 380
+        }
+      }
+    },
+    "keyRemap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kinds", "from", "to"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]{0,30}(?:-[a-z0-9]{1,31}){0,3}$"
+        },
+        "kinds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "enum": ["claude", "codex", "agy", "willdeep"]
+          }
+        },
+        "from": {
+          "type": "string",
+          "pattern": "^(?:control\\+)?(?:option\\+)?(?:shift\\+)?char:[a-z]$"
+        },
+        "to": {
+          "type": "string",
+          "pattern": "^(?:control\\+)?(?:option\\+)?(?:shift\\+)?char:[a-z]$"
+        },
+        "when": {
+          "enum": ["always", "clipboard_image"]
+        },
+        "preference": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]{0,30}(?:-[a-z0-9]{1,31}){0,3}$"
         },
         "priority": {
           "type": "integer",

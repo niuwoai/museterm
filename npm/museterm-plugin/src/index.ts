@@ -16,6 +16,8 @@ export type {
   ManifestIssue,
   PluginAutoRespondProvider,
   PluginCommand,
+  PluginKeyRemap,
+  PluginKeyRemapCondition,
   PluginManifest,
   PluginPackage,
   PluginPermission,

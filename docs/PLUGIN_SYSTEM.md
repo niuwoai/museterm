@@ -126,6 +126,8 @@ Seatbelt 配置在第一个插件进程之前就要有，不是后续阶段。v1
 
 `autoRespondProviders` 是可选的审批自动应答提议器，必须与 `agent.auto_respond` 权限同时出现。插件只能返回 `approve` 或 `skip`；宿主在总开关开启且通过黑名单后，才对本地标签发送当前选中的肯定编号。详见 [AGENT_AUTO_RESPOND.md](AGENT_AUTO_RESPOND.md)。
 
+`keyRemaps` 是可选的声明式 Agent 按键重映射，必须与 `agent.key_remap` 权限同时出现。只允许将包含 `control` 或 `option` 的小写字母组合键映射为同类组合键（禁止 `command` 与回车），支持按 `when: "clipboard_image"`（仅剪贴板含图片时触发）与插件 `boolean` 偏好开关过滤，由 Swift 宿主原生执行、零按键进程开销。
+
 用户能看见的字符串必须同时有 `en` 和 `zh-Hans`。缺当前语言时用 `en`，缺 `en` 则这一条贡献在安装时被拒绝。宿主按应用当前语言取值，不把插件文案写进应用自己的 `Localizable.strings`。
 
 命令完整 id 是 `plugin:<包名>:<command.id>`。包名里的 `/` 换成 `__`，使它能做一个路径分量。与 `app:`、`learned:`、`shortcut:`、`path:`、`ssh:`、`tab:` 撞车的注册直接拒绝。同一个完整 id 安装两次，后一次失败并说明是哪一个包占着，不静默覆盖。
@@ -144,6 +146,7 @@ Seatbelt 配置在第一个插件进程之前就要有，不是后续阶段。v1
 | `recording.observe` | 录制保存之后收到元数据 | 字节、密码长度、钥匙串账户名、回放、改录制 |
 | `agent.screen.read` | 声明 `screenProviders` 后，宿主在内置规则返回 unknown 时异步读取声明 kind 的存活屏幕尾部，并把插件结果作为低置信度观察 | 滚动历史、完整 PTY、按键、鼠标、写终端 |
 | `agent.auto_respond` | 声明 `autoRespondProviders` 后，对宿主已识别的审批菜单返回 `approve`/`skip` 提议 | 指定按键内容、Always allow、SSH 自动应答、任意 PTY 写入 |
+| `agent.key_remap` | 声明 `keyRemaps` 后，在本地标签的匹配前台 Agent 下由宿主原生重映射允许的控制/Option 字母组合键 | 劫持 `Command` 系统快捷键、注入回车或任意文本、读取按键内容 |
 
 没有 `pty.read`，没有网络权限。`agent.screen.read` 只覆盖存活视口尾部（最多 16 个非空行、8192 字符），不含回滚历史；屏幕里可能有回显开着时输入的秘密，所以同意文案明确说明插件自己的代码和日志可能保留它。宿主在接入分类器之前不会读取或发送屏幕。完整设计见 [AGENT_SCREEN_PLUGINS.md](AGENT_SCREEN_PLUGINS.md)。`agent.auto_respond` 的按键始终由宿主发送，完整边界见 [AGENT_AUTO_RESPOND.md](AGENT_AUTO_RESPOND.md)。
 
@@ -249,7 +252,7 @@ P0 的校验已经能拒绝：缺字段、缺 `en` 或 `zh-Hans`、四项之外�
 | `@example/museterm-troubleshoot` | `palette`、`ai.suggest` | 按请求文本匹配本地排查短语，不读目录，不联网；命令面板只报短语数量 |
 | `@example/museterm-recording-ledger` | `palette`、`recording.observe` | 录制保存后把白名单字段写进自己的临时目录，命令面板显示最近一条 |
 | `@example/museterm-agy-screen` | `palette`、`agent.screen.read` | 识别 Antigravity 的 MCP 工具审批菜单，结果作为低置信度观察 |
-| `@niuwoai/museterm-agy-auto-respond`（仓库 examples） | `palette`、`agent.auto_respond` | 提议批准本地 agy 命令/MCP 工具菜单；按键由宿主发送 |
+| `@niuwoai/museterm-agy-optimizer`（随应用内置，源码在仓库 `examples/museterm-agy-optimizer`） | `palette`、`agent.auto_respond`、`agent.key_remap` | AGY 优化器：提供本地 agy 审批自动应答提议，以及剪贴板有图片时将 `Option+V` 转为 `Ctrl+V` 贴图；默认关闭 |
 
 `ai.suggest` 不能单独出现：清单有命令就必须有 `palette`。排查插件的命令只返回 `message`，候选仍然只来自 `ai.suggest`。
 

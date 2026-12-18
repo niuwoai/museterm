@@ -10,6 +10,10 @@ interface AutoRespondResult {
     decision: "approve" | "skip";
     reason?: string;
 }
+interface CommandInput {
+    commandID?: string;
+    preferences?: Record<string, string | number | boolean>;
+}
 interface MessageResult {
     type: "message";
     title: string;
@@ -20,5 +24,5 @@ interface MessageResult {
  * still re-checks the live menu and types the selected Yes number itself.
  */
 export declare function proposeAutoRespond(input: AutoRespondInput): AutoRespondResult;
-export declare function status(): MessageResult;
+export declare function status(input?: CommandInput): MessageResult;
 export {};

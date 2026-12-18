@@ -331,6 +331,7 @@ def ensure_dirs
 end
 
 MOBILE_CONTROL_TOKEN_FILE = File.expand_path("\#(TerminalToolAccess.mobileControlTokenFileName)", File.dirname(__FILE__))
+CLI_ACCESS_TOKEN_FILE = File.join(ROOT, "\#(TerminalToolAccess.builtInClientTokenFileName)")
 ACCESS_TOKEN_MUTEX = Mutex.new
 ACCESS_TOKEN_CACHE = { value: nil, denied_until: 0.0 }
 ACCESS_TOKEN_DENIED_COOLDOWN_SECONDS = (ENV["MUSETERM_KEYCHAIN_COOLDOWN_SECONDS"] || "30").to_f
@@ -345,11 +346,11 @@ def clear_access_token_cache(reset_cooldown: false)
   end
 end
 
-def read_mobile_control_token
-  dir = File.dirname(MOBILE_CONTROL_TOKEN_FILE)
+def read_private_token_file(path)
+  dir = File.dirname(path)
   dir_info = File.lstat(dir)
   return nil unless dir_info.directory? && !dir_info.symlink? && dir_info.uid == Process.uid && (dir_info.mode & 0o077).zero?
-  File.open(MOBILE_CONTROL_TOKEN_FILE, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+  File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
     info = file.stat
     return nil unless info.file? && info.uid == Process.uid && (info.mode & 0o077).zero? && info.size > 0 && info.size <= 512
     token = file.read(513).to_s.strip
@@ -358,6 +359,10 @@ def read_mobile_control_token
   end
 rescue Errno::ENOENT, SystemCallError
   nil
+end
+
+def read_mobile_control_token
+  read_private_token_file(MOBILE_CONTROL_TOKEN_FILE)
 end
 
 def with_keychain_lookup_lock
@@ -400,6 +405,15 @@ def access_token(force_refresh: false)
   ACCESS_TOKEN_MUTEX.synchronize do
     now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     return ACCESS_TOKEN_CACHE[:value] if !force_refresh && ACCESS_TOKEN_CACHE[:value]
+
+    # Prefer the hardened 0600 private token file inside the 0700 Tools directory
+    # so App upgrades never trigger Keychain ACL prompts or -67049 failures.
+    if (file_token = read_private_token_file(CLI_ACCESS_TOKEN_FILE))
+      ACCESS_TOKEN_CACHE[:value] = file_token
+      ACCESS_TOKEN_CACHE[:denied_until] = 0.0
+      return file_token
+    end
+
     return nil if !force_refresh && now < ACCESS_TOKEN_CACHE[:denied_until]
 
     result = with_keychain_lookup_lock do

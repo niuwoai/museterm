@@ -930,6 +930,7 @@
 "settings.tools.client_pair_success" = "已通过 Keychain 配对 museterm CLI。";
 "settings.tools.client_pair_failed" = "无法创建 Keychain 配对。";
 "settings.tools.client_pair_failed_status" = "无法创建 Keychain 配对。macOS 错误 %d：%@。请再试一次；如果系统弹出钥匙串提示，请允许。";
+"settings.tools.client_pair_failed_replaced_binary" = "无法创建 Keychain 配对（macOS 错误 -67049）：磁盘上的 MuseTerm 已原地升级，但当前窗口仍在运行旧进程。请彻底退出并重新打开 MuseTerm（不会中断后台托管的终端）后再试。";
 "settings.tools.client_pair_failed_reason" = "无法创建 Keychain 配对：%@。";
 "settings.tools.client_revoked" = "已撤销 museterm CLI 写入权限。";
 "settings.tools.audit_path" = "访问审计日志";
@@ -1859,6 +1860,7 @@
 "plugin.permission.recording_observe" = "录制保存后收到标题、事件数和开关，看不到按键内容。";
 "plugin.permission.agent_screen_read" = "读取声明过的 Agent 位于前台时标签的存活屏幕尾部：最多 16 个非空行、8192 字符，不含滚动历史。内容可能包含屏幕上显示的任何文字，包括输入时回显的密码。MuseTerm 只会把它交给该插件的沙箱进程，但插件自己的代码和日志可能保留。";
 "plugin.permission.agent_auto_respond" = "可提议自动应答已识别的 Agent 审批菜单。是否真正按下当前选中的「是」仍由 MuseTerm 决定，并会套用拒绝列表；插件不能指定任意按键。";
+"plugin.permission.agent_key_remap" = "当声明的 Agent 位于本地标签前台时，由 MuseTerm 按清单声明重映射指定快捷键（例如剪贴板有图片时将 Option+V 转为 Ctrl+V）。插件看不到你的按键，也不能注入回车或任意文本。";
 "plugin.permission.unknown" = "未识别的权限。";
 "plugin.permission.review_required" = "插件权限已变化，需要重新确认后才能启用。";
 "plugin.screen.debug.action" = "用当前屏幕测试";
@@ -1882,6 +1884,13 @@
 "plugin.install.done" = "已安装，仍然关闭。";
 "plugin.node.path" = "Node 22 或更高版本的绝对路径";
 "plugin.source.catalog" = "索引仓库";
+"plugin.source.bundled" = "内置";
+"upgrade.disk_app.title" = "MuseTerm 已在磁盘更新，建议重启应用";
+"upgrade.disk_app.detail" = "磁盘上的 MuseTerm 已升级到 %@（当前窗口仍运行 %@）。重启只会重启界面本体，不会中断后台托管的终端进程；若不重启，macOS 钥匙串与系统权限校验可能报错。";
+"upgrade.relaunch_keep_terminals" = "重启应用（不中断终端）";
+"upgrade.later" = "稍后";
+"upgrade.runtime_mismatch.title" = "后台终端服务（runtime）尚未升级";
+"upgrade.runtime_mismatch.detail" = "后台终端服务仍在运行 %@，当前应用本体为 %@。为避免中断正在运行的终端进程，升级不会自动重启 runtime，CLI 写入配对不受影响。如需应用新版 runtime 修复，请在任务结束后关闭全部持久化标签以拉起新版。";
 "plugin.enable.confirm.title" = "启用 %@？";
 "plugin.error.node" = "设置里的路径找不到 Node。";
 "plugin.error.empty_response" = "插件没有返回可用结果。";

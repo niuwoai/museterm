@@ -15,14 +15,15 @@ struct TerminalPluginPreferenceEditor: View {
         let stored = UserDefaults.standard.dictionary(forKey: Self.defaultsKey(pluginID)) ?? [:]
         switch preference.kind {
         case .boolean:
-            _boolValue = State(initialValue: stored[preference.name] as? Bool ?? false)
+            _boolValue = State(initialValue: stored[preference.name] as? Bool ?? preference.defaultBool ?? false)
             _textValue = State(initialValue: "")
         case .text:
             _boolValue = State(initialValue: false)
-            _textValue = State(initialValue: stored[preference.name] as? String ?? "")
+            _textValue = State(initialValue: stored[preference.name] as? String ?? preference.defaultString ?? "")
         case .dropdown:
             _boolValue = State(initialValue: false)
             _textValue = State(initialValue: stored[preference.name] as? String
+                ?? preference.defaultString
                 ?? preference.choices.first?.value ?? "")
         }
     }

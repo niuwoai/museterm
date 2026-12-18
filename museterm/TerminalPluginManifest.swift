@@ -5,7 +5,7 @@ enum TerminalPluginManifest {
     static let schemaVersion = 1
     static let permissions = [
         "palette", "terminal.fill", "ai.suggest", "recording.observe",
-        "agent.screen.read", "agent.auto_respond",
+        "agent.screen.read", "agent.auto_respond", "agent.key_remap",
     ]
     private static let lifecycleScripts = ["preinstall", "install", "postinstall", "prepare"]
     private static let dependencyFields = ["dependencies", "devDependencies", "optionalDependencies"]
@@ -17,6 +17,7 @@ enum TerminalPluginManifest {
     private static let versionPattern = try! NSRegularExpression(pattern: "^(\\d+)\\.(\\d+)\\.(\\d+)(?:-rc(\\d+))?$")
     private static let maximumScreenProviders = 8
     private static let maximumAutoRespondProviders = 8
+    private static let maximumKeyRemaps = 8
     private static let screenKinds: Set<String> = ["claude", "codex", "agy", "willdeep"]
     private static let reservedExecutables: Set<String> = [
         "claude", "codex", "agy", "willdeep",
@@ -61,6 +62,8 @@ enum TerminalPluginManifest {
         let screenProviders = ((manifest["screenProviders"] as? [[String: Any]]) ?? []).compactMap(screenProvider)
         let autoRespondProviders = ((manifest["autoRespondProviders"] as? [[String: Any]]) ?? [])
             .compactMap(autoRespondProvider)
+        let keyRemaps = ((manifest["keyRemaps"] as? [[String: Any]]) ?? [])
+            .compactMap(keyRemap)
         let ai = manifest["ai"] as? [String: Any]
         let recording = manifest["recording"] as? [String: Any]
         return .success(PluginDraft(
@@ -72,6 +75,7 @@ enum TerminalPluginManifest {
             preferences: preferences,
             screenProviders: screenProviders,
             autoRespondProviders: autoRespondProviders,
+            keyRemaps: keyRemaps,
             suggestExport: string(ai?["suggest"]),
             recordingExport: string(recording?["onFinished"]),
             entry: string(manifest["entry"])
@@ -86,7 +90,7 @@ enum TerminalPluginManifest {
         }
         let allowed = Set([
             "schemaVersion", "engines", "entry", "displayName", "permissions", "commands",
-            "preferences", "ai", "recording", "screenProviders", "autoRespondProviders",
+            "preferences", "ai", "recording", "screenProviders", "autoRespondProviders", "keyRemaps",
         ])
         for key in manifest.keys where !allowed.contains(key) {
             issues.append(issue(root, "\u{4e0d}\u{80fd}\u{6709}\u{989d}\u{5916}\u{5b57}\u{6bb5} \(key)"))
@@ -150,8 +154,12 @@ enum TerminalPluginManifest {
         if manifest["autoRespondProviders"] != nil && !declared.contains("agent.auto_respond") {
             issues.append(issue("\(root)/permissions", "声明了自动应答就必须有 agent.auto_respond 权限"))
         }
+        if manifest["keyRemaps"] != nil && !declared.contains("agent.key_remap") {
+            issues.append(issue("\(root)/permissions", "声明了按键映射就必须有 agent.key_remap 权限"))
+        }
         issues.append(contentsOf: screenProviderIssues(manifest["screenProviders"]))
         issues.append(contentsOf: autoRespondProviderIssues(manifest["autoRespondProviders"]))
+        issues.append(contentsOf: keyRemapIssues(manifest["keyRemaps"], preferencesValue: manifest["preferences"]))
         return issues
     }
 
@@ -175,6 +183,7 @@ enum TerminalPluginManifest {
         let preferences: [TerminalPluginPreference]
         let screenProviders: [TerminalPluginScreenProvider]
         let autoRespondProviders: [TerminalPluginAutoRespondProvider]
+        let keyRemaps: [TerminalPluginKeyRemap]
         let suggestExport: String
         let recordingExport: String
         let entry: String
@@ -334,6 +343,111 @@ enum TerminalPluginManifest {
         )
     }
 
+    private static func keyRemapIssues(_ value: Any?, preferencesValue: Any?) -> [TerminalPluginIssue] {
+        guard let value else { return [] }
+        guard let remaps = value as? [[String: Any]] else {
+            return [issue("/museterm/keyRemaps", "按键映射必须是数组")]
+        }
+        if remaps.isEmpty || remaps.count > maximumKeyRemaps {
+            return [issue("/museterm/keyRemaps", "按键映射数量必须在 1 到 \(maximumKeyRemaps) 之间")]
+        }
+        let booleanPreferences: Set<String> = Set(
+            ((preferencesValue as? [[String: Any]]) ?? []).compactMap { preference in
+                guard string(preference["type"]) == "boolean" else { return nil }
+                let name = string(preference["name"])
+                return name.isEmpty ? nil : name
+            }
+        )
+        var issues: [TerminalPluginIssue] = []
+        var ids = Set<String>()
+        let allowed = Set(["id", "kinds", "from", "to", "when", "preference", "priority"])
+        for (offset, remap) in remaps.enumerated() {
+            let path = "/museterm/keyRemaps/\(offset)"
+            for key in remap.keys where !allowed.contains(key) {
+                issues.append(issue(path, "不能有额外字段 \(key)"))
+            }
+            let id = string(remap["id"])
+            if !matches(commandID, id) {
+                issues.append(issue("\(path)/id", "id 格式不对"))
+            } else if !ids.insert(id).inserted {
+                issues.append(issue(path, "id 重复：\(id)"))
+            }
+            guard let rawKinds = remap["kinds"] as? [String], !rawKinds.isEmpty else {
+                issues.append(issue("\(path)/kinds", "kinds 至少要有一项"))
+                continue
+            }
+            if Set(rawKinds).count != rawKinds.count {
+                issues.append(issue("\(path)/kinds", "kinds 有重复项"))
+            }
+            if let unknown = rawKinds.first(where: { !screenKinds.contains($0) }) {
+                issues.append(issue("\(path)/kinds", "不支持的 Agent 种类：\(unknown)"))
+            }
+            let fromText = string(remap["from"])
+            let toText = string(remap["to"])
+            let fromChord = TerminalPluginKeyChord(storageValue: fromText)
+            let toChord = TerminalPluginKeyChord(storageValue: toText)
+            if fromChord == nil {
+                issues.append(issue("\(path)/from", "按键必须包含 control 或 option 且只能是小写字母"))
+            }
+            if toChord == nil {
+                issues.append(issue("\(path)/to", "目标按键必须包含 control 或 option 且只能是小写字母"))
+            } else if fromChord == toChord {
+                issues.append(issue("\(path)/to", "目标按键不能与源按键相同"))
+            }
+            if let whenValue = remap["when"] {
+                guard let whenText = whenValue as? String,
+                      TerminalPluginKeyRemapCondition(rawValue: whenText) != nil else {
+                    issues.append(issue("\(path)/when", "when 只能是 always 或 clipboard_image"))
+                    continue
+                }
+            }
+            if let preferenceValue = remap["preference"] {
+                guard let prefName = preferenceValue as? String,
+                      matches(commandID, prefName),
+                      booleanPreferences.contains(prefName) else {
+                    issues.append(issue("\(path)/preference", "preference 必须引用已声明的 boolean 偏好"))
+                    continue
+                }
+            }
+            if let priority = remap["priority"] {
+                guard let number = priority as? Int, (0...TerminalPluginCommand.maximumPriority).contains(number) else {
+                    issues.append(issue("\(path)/priority", "优先级必须在 0 到 \(TerminalPluginCommand.maximumPriority)"))
+                    continue
+                }
+            }
+        }
+        return issues
+    }
+
+    private static func keyRemap(_ value: [String: Any]) -> TerminalPluginKeyRemap? {
+        guard let id = value["id"] as? String,
+              let rawKinds = value["kinds"] as? [String],
+              !rawKinds.isEmpty,
+              let from = TerminalPluginKeyChord(storageValue: string(value["from"])),
+              let to = TerminalPluginKeyChord(storageValue: string(value["to"])),
+              from != to else { return nil }
+        let kinds = rawKinds.compactMap { TerminalAgentKind(rawValue: $0) }
+        guard kinds.count == rawKinds.count else { return nil }
+        let when: TerminalPluginKeyRemapCondition
+        if let rawWhen = value["when"] as? String {
+            guard let parsed = TerminalPluginKeyRemapCondition(rawValue: rawWhen) else { return nil }
+            when = parsed
+        } else {
+            when = .always
+        }
+        let preferenceName = (value["preference"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let priority = min(max(value["priority"] as? Int ?? 0, 0), TerminalPluginCommand.maximumPriority)
+        return TerminalPluginKeyRemap(
+            id: id,
+            kinds: kinds,
+            from: from,
+            to: to,
+            when: when,
+            preferenceName: preferenceName,
+            priority: priority
+        )
+    }
+
     private static func commandIssues(_ commands: [[String: Any]]) -> [TerminalPluginIssue] {
         var issues: [TerminalPluginIssue] = []
         var ids = Set<String>()
@@ -436,7 +550,14 @@ enum TerminalPluginManifest {
             guard let title = localized(choice["title"]), let choiceValue = choice["value"] as? String else { return nil }
             return TerminalPluginPreference.Choice(title: title, value: choiceValue)
         }
-        return TerminalPluginPreference(name: name, kind: kind, title: title, choices: choices)
+        return TerminalPluginPreference(
+            name: name,
+            kind: kind,
+            title: title,
+            choices: choices,
+            defaultBool: kind == .boolean ? value["default"] as? Bool : nil,
+            defaultString: (kind == .text || kind == .dropdown) ? value["default"] as? String : nil
+        )
     }
 
     private static func command(_ value: [String: Any]) -> TerminalPluginCommand? {
