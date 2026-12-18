@@ -11,6 +11,10 @@ final class FocusableLocalProcessTerminalView: LocalProcessTerminalView {
     /// Asked before a paste is written. Returning true means the paste was handled, so the text
     /// paste must not also run.
     var onPaste: (() -> Bool)?
+    /// Asked before a terminal keyDown is encoded. Returning a chord rewrites the keyDown (and its
+    /// matching keyUp) into a synthetic NSEvent so SwiftTerm preserves Kitty/legacy encoding.
+    var remapKeyEvent: ((NSEvent) -> TerminalPluginKeyChord?)?
+    private var remappedKeyUps: [UInt16: TerminalPluginKeyChord] = [:]
     var externalBackendSend: SessionTunnelBridge.Send?
     private var externalFeedCompletion: (() -> Void)?
     private var pendingOutputDrainActions: [() -> Void] = []
@@ -748,6 +752,23 @@ final class FocusableLocalProcessTerminalView: LocalProcessTerminalView {
         selectionAutoscrollTimer = nil
         selectionAutoscrollAction = nil
         lastSelectionDragEvent = nil
+    }
+
+    func remapTerminalKeyDown(_ event: NSEvent) -> NSEvent? {
+        if !isReplayingHistoricalOutput,
+           !hasMarkedText(),
+           let targetChord = remapKeyEvent?(event),
+           let synthesized = targetChord.synthesizeEvent(from: event, type: .keyDown) {
+            remappedKeyUps[event.keyCode] = targetChord
+            return synthesized
+        }
+        remappedKeyUps.removeValue(forKey: event.keyCode)
+        return nil
+    }
+
+    func remapTerminalKeyUp(_ event: NSEvent) -> NSEvent? {
+        guard let targetChord = remappedKeyUps.removeValue(forKey: event.keyCode) else { return nil }
+        return targetChord.synthesizeEvent(from: event, type: .keyUp)
     }
 
     override func paste(_ sender: Any) {

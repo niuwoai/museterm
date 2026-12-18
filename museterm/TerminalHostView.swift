@@ -1394,6 +1394,23 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         terminalView.onPaste = { [weak self] in
             self?.deliverPastedImage() ?? false
         }
+        terminalView.remapKeyEvent = { [weak self] event in
+            guard let self, let session = self.session else { return nil }
+            let isLocalShell: Bool
+            if case .localShell = session.launchConfiguration {
+                isLocalShell = true
+            } else {
+                isLocalShell = false
+            }
+            return TerminalAgentKeyRemapCoordinator.resolve(
+                event: event,
+                agentStatus: session.agentStatus,
+                isLocalShell: isLocalShell,
+                isAttachOnly: session.runtimeAttachOnly,
+                hasMarkedText: self.terminalView.hasMarkedText(),
+                plugins: TerminalPluginStore.shared.plugins
+            )?.remap.to
+        }
         terminalView.onReadyForProcessStart = { [weak self] in
             self?.schedulePendingProcessStartIfReady()
         }

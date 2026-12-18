@@ -1,8 +1,10 @@
+import Darwin
 import Foundation
 import Security
 
 enum TerminalToolAccess {
     static let builtInClientID = "museterm-cli"
+    static let builtInClientTokenFileName = "cli-access-token"
     static let mobileControlClientID = "museterm-mobile-control"
     static let mobileControlTokenFileName = "control-token"
     static let keychainServiceName = "im.some.museterm.tool-access"
@@ -12,8 +14,16 @@ enum TerminalToolAccess {
     nonisolated(unsafe) private static var mobileControlToken: String?
     nonisolated(unsafe) private static var mobileControlTokenFile: URL?
 
+    private static let builtInTokenLock = NSLock()
+    nonisolated(unsafe) private static var builtInClientToken: String?
+    nonisolated(unsafe) private static var builtInClientTokenFile: URL?
+
     static var auditFile: URL {
         TerminalToolPaths.rootDirectory.appendingPathComponent(auditFileName)
+    }
+
+    static func builtInClientTokenURL(at root: URL = TerminalToolPaths.rootDirectory) -> URL {
+        root.appendingPathComponent(builtInClientTokenFileName)
     }
 
     static var defaultMobileControlRoot: URL {
@@ -63,10 +73,39 @@ enum TerminalToolAccess {
         return token
     }
 
+    /// Stores the `museterm-cli` pairing token in an atomic 0600 file inside the 0700 Tools
+    /// directory (and caches it in memory) so in-place App upgrades or code-signature updates
+    /// never invalidate active CLI write pairing or fail with macOS Keychain error -67049.
+    /// Also mirrors to the Login Keychain on a best-effort basis for older installed CLI scripts.
+    @discardableResult
+    static func pairBuiltInClient(at root: URL = TerminalToolPaths.rootDirectory) throws -> String {
+        let token = try generateRandomToken()
+        let tokenURL = try writePrivateToken(token, fileName: builtInClientTokenFileName, at: root)
+        let previousURL: URL? = builtInTokenLock.withLock {
+            let old = builtInClientTokenFile
+            builtInClientToken = token
+            builtInClientTokenFile = tokenURL
+            return old
+        }
+        if let previousURL, previousURL.standardizedFileURL != tokenURL.standardizedFileURL {
+            try? FileManager.default.removeItem(at: previousURL)
+        }
+        // Best-effort sync to Keychain for backwards compatibility with older CLI binaries.
+        // Failures such as -67049 (app binary replaced on disk before restart) must not break pairing.
+        if !MuseTermKeychain.isUsingInMemoryTestStorage {
+            _ = try? MuseTermKeychain.save(token, account: builtInClientID, serviceName: keychainServiceName)
+            MuseTermKeychain.delete(account: MuseTermLegacyCompatibility.legacyClientID, serviceName: keychainServiceName)
+        }
+        return token
+    }
+
     @discardableResult
     static func pair(clientID: String = builtInClientID) throws -> String {
         if clientID == mobileControlClientID {
             return try pairMobileControl()
+        }
+        if clientID == builtInClientID, !MuseTermKeychain.isUsingInMemoryTestStorage {
+            return try pairBuiltInClient()
         }
         let token = try generateRandomToken()
         let saved = try MuseTermKeychain.save(token, account: clientID, serviceName: keychainServiceName)
@@ -93,6 +132,23 @@ enum TerminalToolAccess {
             }
             MuseTermKeychain.delete(account: mobileControlClientID, serviceName: keychainServiceName)
             return
+        }
+        if clientID == builtInClientID {
+            let previousURL: URL? = builtInTokenLock.withLock {
+                let old = builtInClientTokenFile
+                builtInClientToken = nil
+                builtInClientTokenFile = nil
+                return old
+            }
+            if let previousURL {
+                try? FileManager.default.removeItem(at: previousURL)
+            }
+            if !MuseTermKeychain.isUsingInMemoryTestStorage {
+                let defaultURL = builtInClientTokenURL()
+                if previousURL?.standardizedFileURL != defaultURL.standardizedFileURL {
+                    try? FileManager.default.removeItem(at: defaultURL)
+                }
+            }
         }
         MuseTermKeychain.delete(account: clientID, serviceName: keychainServiceName)
         if clientID == builtInClientID {
@@ -151,9 +207,87 @@ enum TerminalToolAccess {
             guard MuseTermKeychain.isUsingInMemoryTestStorage else { return "" }
             return MuseTermKeychain.load(account: clientID, serviceName: keychainServiceName)
         }
+        if clientID == builtInClientID {
+            if let cached = builtInTokenLock.withLock({ builtInClientToken }), !cached.isEmpty {
+                return cached
+            }
+            if !MuseTermKeychain.isUsingInMemoryTestStorage {
+                if let fileToken = readPrivateToken(at: builtInClientTokenURL()) {
+                    builtInTokenLock.withLock {
+                        builtInClientToken = fileToken
+                        builtInClientTokenFile = builtInClientTokenURL()
+                    }
+                    return fileToken
+                }
+            }
+        }
         let token = MuseTermKeychain.load(account: clientID, serviceName: keychainServiceName)
-        guard token.isEmpty, clientID == builtInClientID else { return token }
-        return MuseTermKeychain.load(account: MuseTermLegacyCompatibility.legacyClientID, serviceName: keychainServiceName)
+        if !token.isEmpty {
+            if clientID == builtInClientID, !MuseTermKeychain.isUsingInMemoryTestStorage {
+                mirrorLegacyKeychainTokenToPrivateFile(token)
+            }
+            return token
+        }
+        guard clientID == builtInClientID else { return "" }
+        let legacy = MuseTermKeychain.load(account: MuseTermLegacyCompatibility.legacyClientID, serviceName: keychainServiceName)
+        if !legacy.isEmpty, !MuseTermKeychain.isUsingInMemoryTestStorage {
+            mirrorLegacyKeychainTokenToPrivateFile(legacy)
+        }
+        return legacy
+    }
+
+    private static func mirrorLegacyKeychainTokenToPrivateFile(_ token: String) {
+        let root = TerminalToolPaths.rootDirectory
+        let mirroredURL = try? writePrivateToken(token, fileName: builtInClientTokenFileName, at: root)
+        builtInTokenLock.withLock {
+            builtInClientToken = token
+            if let mirroredURL {
+                builtInClientTokenFile = mirroredURL
+            }
+        }
+    }
+
+    private static func writePrivateToken(_ token: String, fileName: String, at root: URL) throws -> URL {
+        let manager = FileManager.default
+        try manager.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let values = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink != true else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+        let tokenURL = root.appendingPathComponent(fileName)
+        try TerminalToolPrivateWriter.write(Data(token.utf8), to: tokenURL)
+        return tokenURL
+    }
+
+    static func readPrivateToken(at tokenURL: URL) -> String? {
+        let dirURL = tokenURL.deletingLastPathComponent()
+        var dirStat = Darwin.stat()
+        guard lstat(dirURL.path, &dirStat) == 0,
+              (dirStat.st_mode & S_IFMT) == S_IFDIR,
+              dirStat.st_uid == getuid(),
+              (dirStat.st_mode & 0o077) == 0 else {
+            return nil
+        }
+        let fd = Darwin.open(tokenURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+        var fileStat = Darwin.stat()
+        guard fstat(fd, &fileStat) == 0,
+              (fileStat.st_mode & S_IFMT) == S_IFREG,
+              fileStat.st_uid == getuid(),
+              (fileStat.st_mode & 0o077) == 0,
+              fileStat.st_size > 0,
+              fileStat.st_size <= 512 else {
+            return nil
+        }
+        var buffer = [UInt8](repeating: 0, count: 513)
+        let count = Darwin.read(fd, &buffer, buffer.count)
+        guard count > 0, count <= 512 else { return nil }
+        let token = String(decoding: buffer.prefix(count), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty, token.utf8.count <= 256 else { return nil }
+        return token
     }
 
     static func recordAuthorization(clientID: String?, action: String, allowed: Bool) {

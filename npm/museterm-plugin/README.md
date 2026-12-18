@@ -33,6 +33,8 @@ const issues = checkPluginPackage(packageJson, { appVersion: "1.262.0-rc2" })
 
 `autoRespondProviders` 用来声明审批自动应答提议器：`id`、`kinds`、`export`、可选 `priority`。声明它必须同时有 `agent.auto_respond` 权限。导出函数只能返回 `{ decision: "approve" | "skip", reason? }`；真正发送肯定编号由宿主完成。边界见仓库的 `docs/AGENT_AUTO_RESPOND.md`。
 
+`keyRemaps` 用来声明前景 Agent 活跃时的原生按键重映射：`id`、`kinds`、`from`、`to`、可选 `when`（`"always"` 或 `"clipboard_image"`）、可选 `preference`（引用清单中的 `boolean` 偏好名）和可选 `priority`。声明它必须同时有 `agent.key_remap` 权限；`from`/`to` 只允许包含 `control` 或 `option` 的小写字母组合键（禁止 `command` 和回车），执行完全在宿主原生完成，不在按键时启动 Node 进程。
+
 ## 许可
 
 MuseTerm 为专有软件，本包随应用仓库分发，未授予再分发许可。

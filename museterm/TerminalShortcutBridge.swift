@@ -72,7 +72,7 @@ struct TerminalShortcutBridge: NSViewRepresentable {
             self.onAICommandDismiss = onAICommandDismiss
 
             guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
                 self?.handle(event) ?? event
             }
         }
@@ -99,6 +99,14 @@ struct TerminalShortcutBridge: NSViewRepresentable {
                     activation: preferences.aiCommandActivation
                    ) {
                     onAICommandTrigger?()
+                }
+                return event
+            }
+
+            if event.type == .keyUp {
+                if let terminalView = hostView?.window?.firstResponder as? FocusableLocalProcessTerminalView,
+                   let remapped = terminalView.remapTerminalKeyUp(event) {
+                    return remapped
                 }
                 return event
             }
@@ -138,6 +146,11 @@ struct TerminalShortcutBridge: NSViewRepresentable {
             }
 
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if !flags.contains(.command),
+               let terminalView = hostView?.window?.firstResponder as? FocusableLocalProcessTerminalView,
+               let remapped = terminalView.remapTerminalKeyDown(event) {
+                return remapped
+            }
             guard flags.contains(.command) else { return event }
             guard !flags.contains(.option), !flags.contains(.control) else { return event }
 

@@ -214,6 +214,72 @@ test("声明自动应答必须有 agent.auto_respond，并拒绝非法声明", (
   }
 })
 
+test("声明按键映射必须有 agent.key_remap，并拒绝非法按键与绑定偏好", () => {
+  const remap = {
+    id: "agy-image-paste",
+    kinds: ["agy"],
+    from: "option+char:v",
+    to: "control+char:v",
+    when: "clipboard_image",
+    preference: "enable-image-paste",
+    priority: 100,
+  }
+  const togglePref = {
+    name: "enable-image-paste",
+    type: "boolean",
+    title: localized("Enable Alt+V image paste", "启用 Alt+V 贴图"),
+    default: true,
+  }
+  const valid = manifest({
+    permissions: ["palette", "agent.key_remap"],
+    preferences: [togglePref],
+    keyRemaps: [remap],
+  })
+  assert.deepEqual(checkPluginPackage(packageFor(valid)), [])
+
+  assert.ok(paths(checkPluginPackage(packageFor(manifest({
+    permissions: ["palette"],
+    preferences: [togglePref],
+    keyRemaps: [remap],
+  })))).includes("/museterm/permissions"))
+
+  const invalid = [
+    manifest({
+      permissions: ["palette", "agent.key_remap"],
+      keyRemaps: [{ ...remap, preference: "missing-pref" }],
+    }),
+    manifest({
+      permissions: ["palette", "agent.key_remap"],
+      preferences: [{ name: "enable-image-paste", type: "text", title: localized("Text", "文本") }],
+      keyRemaps: [remap],
+    }),
+    manifest({
+      permissions: ["palette", "agent.key_remap"],
+      keyRemaps: [{ ...remap, preference: undefined, from: "command+char:v" }],
+    }),
+    manifest({
+      permissions: ["palette", "agent.key_remap"],
+      keyRemaps: [{ ...remap, preference: undefined, to: "shift+char:v" }],
+    }),
+    manifest({
+      permissions: ["palette", "agent.key_remap"],
+      keyRemaps: [{ ...remap, preference: undefined, from: "option+char:v", to: "option+char:v" }],
+    }),
+    manifest({
+      permissions: ["palette", "agent.key_remap"],
+      keyRemaps: [{ ...remap, preference: undefined, when: "unknown" }],
+    }),
+    manifest({
+      permissions: ["palette", "agent.key_remap"],
+      preferences: [togglePref],
+      keyRemaps: [remap, remap],
+    }),
+  ]
+  for (const value of invalid) {
+    assert.ok(checkPluginPackage(packageFor(value)).length > 0, JSON.stringify(value))
+  }
+})
+
 test("重复的命令、导出和偏好名称会被拒绝", () => {
   const duplicated = manifest({
     commands: [command(), command({ export: "other" })],

@@ -51,6 +51,7 @@ nonisolated final class TerminalRuntimeConnection {
     private var descriptor: Int32 = -1
     private var wasCancelled = false
     private let capability: String
+    private(set) var serverVersion: String = ""
     private var incoming = Data()
     private var epoch: UUID?
     private let encoder = JSONEncoder()
@@ -100,7 +101,11 @@ nonisolated final class TerminalRuntimeConnection {
             guard getpeereid(fd, &uid, &gid) == 0, uid == getuid() else { throw TerminalRuntimeConnectionError.invalidCapability }
         } catch { Darwin.close(fd); throw error }
         descriptor = fd
-        do { _ = try request(.init(action: .hello)) }
+        do {
+            let hello = try request(.init(action: .hello))
+            serverVersion = hello.version
+            AppUpgradeStatusMonitor.reportRuntimeVersion(hello.version)
+        }
         catch { close(); throw error }
     }
 

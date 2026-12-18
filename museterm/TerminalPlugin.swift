@@ -17,6 +17,24 @@ nonisolated struct TerminalPluginPreference: Equatable, Sendable {
     let kind: Kind
     let title: String
     let choices: [Choice]
+    let defaultBool: Bool?
+    let defaultString: String?
+
+    init(
+        name: String,
+        kind: Kind,
+        title: String,
+        choices: [Choice],
+        defaultBool: Bool? = nil,
+        defaultString: String? = nil
+    ) {
+        self.name = name
+        self.kind = kind
+        self.title = title
+        self.choices = choices
+        self.defaultBool = defaultBool
+        self.defaultString = defaultString
+    }
 }
 
 /// A command declared by a plugin manifest. The palette can show it without running the plugin.
@@ -53,6 +71,7 @@ nonisolated struct TerminalPlugin: Identifiable, Equatable, Sendable {
     let preferences: [TerminalPluginPreference]
     let screenProviders: [TerminalPluginScreenProvider]
     let autoRespondProviders: [TerminalPluginAutoRespondProvider]
+    let keyRemaps: [TerminalPluginKeyRemap]
     let suggestExport: String?
     let recordingExport: String?
     var enabled: Bool
@@ -60,12 +79,52 @@ nonisolated struct TerminalPlugin: Identifiable, Equatable, Sendable {
     /// True after a manifest gained a permission that the user has not confirmed yet.
     var requiresPermissionReview: Bool = false
 
+    var isBundled: Bool {
+        source.hasPrefix("bundled:")
+    }
+
     var entryURL: URL {
         directory.appendingPathComponent(entry)
     }
 
     /// Relative path declared by the manifest. The host never substitutes another file.
     let entry: String
+
+    init(
+        id: String,
+        directory: URL,
+        displayName: String,
+        version: String,
+        permissions: [String],
+        commands: [TerminalPluginCommand],
+        preferences: [TerminalPluginPreference],
+        screenProviders: [TerminalPluginScreenProvider],
+        autoRespondProviders: [TerminalPluginAutoRespondProvider],
+        keyRemaps: [TerminalPluginKeyRemap] = [],
+        suggestExport: String?,
+        recordingExport: String?,
+        enabled: Bool,
+        source: String,
+        requiresPermissionReview: Bool = false,
+        entry: String
+    ) {
+        self.id = id
+        self.directory = directory
+        self.displayName = displayName
+        self.version = version
+        self.permissions = permissions
+        self.commands = commands
+        self.preferences = preferences
+        self.screenProviders = screenProviders
+        self.autoRespondProviders = autoRespondProviders
+        self.keyRemaps = keyRemaps
+        self.suggestExport = suggestExport
+        self.recordingExport = recordingExport
+        self.enabled = enabled
+        self.source = source
+        self.requiresPermissionReview = requiresPermissionReview
+        self.entry = entry
+    }
 }
 
 /// The result of running one declared export. `fill` never includes a return; the host confirms it first.

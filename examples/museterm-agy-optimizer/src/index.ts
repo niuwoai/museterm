@@ -12,6 +12,11 @@ interface AutoRespondResult {
   reason?: string
 }
 
+interface CommandInput {
+  commandID?: string
+  preferences?: Record<string, string | number | boolean>
+}
+
 interface MessageResult {
   type: "message"
   title: string
@@ -26,12 +31,16 @@ export function proposeAutoRespond(input: AutoRespondInput): AutoRespondResult {
   if (input.kind !== "agy") {
     return { decision: "skip", reason: "unsupported_kind" }
   }
+  if (input.preferences["enable-auto-respond"] === false) {
+    return { decision: "skip", reason: "disabled_by_preference" }
+  }
   if (input.approvalKind === "command" && input.riskLevel === "dangerous") {
     return { decision: "skip", reason: "dangerous_command" }
   }
   if (input.approvalKind === "tool") {
-    const denied = String(input.preferences.deniedTools ?? "")
-      .split("\n")
+    const rawDenied = input.preferences["denied-tools"] ?? input.preferences.deniedTools ?? ""
+    const denied = String(rawDenied)
+      .split(/[\n,]/)
       .map((line) => line.trim().toLowerCase())
       .filter((line) => line.length > 0 && !line.startsWith("#"))
     const subject = input.subject.toLowerCase()
@@ -42,10 +51,15 @@ export function proposeAutoRespond(input: AutoRespondInput): AutoRespondResult {
   return { decision: "approve", reason: "default_allow" }
 }
 
-export function status(): MessageResult {
+export function status(input: CommandInput = {}): MessageResult {
+  const autoRespondOn = input.preferences?.["enable-auto-respond"] !== false
+  const imagePasteOn = input.preferences?.["enable-image-paste"] !== false
   return {
     type: "message",
-    title: "AGY auto-respond",
-    body: "May propose approving local agy command and MCP tool menus. MuseTerm keeps the denylist and presses Yes itself.",
+    title: "AGY Optimizer",
+    body: [
+      `Auto-respond: ${autoRespondOn ? "enabled" : "disabled"} (host denylist still applies; MuseTerm presses Yes itself).`,
+      `Image paste: ${imagePasteOn ? "enabled" : "disabled"} (Option+V maps to Ctrl+V in agy when the clipboard holds an image).`,
+    ].join("\n"),
   }
 }

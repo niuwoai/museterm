@@ -56,17 +56,19 @@ flowchart TD
 
 同意文案必须写明：插件可提议自动批准命令/工具，最终按键由 MuseTerm 发送。
 
-## 官方示例插件
+## 官方内置插件：AGY 优化器
 
-仓库内：[`examples/museterm-agy-auto-respond`](../examples/museterm-agy-auto-respond/)。
+仓库内：[`examples/museterm-agy-optimizer`](../examples/museterm-agy-optimizer/)（构建时自动打入 `MuseTerm.app/Contents/Resources/BundledPlugins/`，默认关闭）。
 
-- 包名：`@niuwoai/museterm-agy-auto-respond`
-- 权限：`palette` + `agent.auto_respond`
-- `engines.museterm`: `>=1.274.0-rc12`
-- `proposeAutoRespond`：非 agy / dangerous command / 命中 deniedTools → `skip`；其余 `approve`
+- 包名：`@niuwoai/museterm-agy-optimizer`
+- 显示名：`AGY 优化器` / `AGY Optimizer`
+- 权限：`palette` + `agent.auto_respond` + `agent.key_remap`
+- `engines.museterm`: `>=1.274.5`
+- `proposeAutoRespond`：可通过插件偏好 `enable-auto-respond` 独立开关；非 agy / dangerous command / 命中 `denied-tools` → `skip`；其余 `approve`
+- `keyRemaps`：声明 `agy-image-paste`（`option+char:v` → `control+char:v`，`when: "clipboard_image"`，绑定偏好 `enable-image-paste`），在本地 `agy` 会话中且剪贴板包含图片时，由 Swift 宿主将 `Option+V` 原生转为 `Ctrl+V`（兼容传统模式与 Kitty 键盘协议）
 - 不声明 `agent.screen.read`：读屏与菜单解析由宿主完成
 
-安装仍走本机插件索引或设置页「从目录安装」；插件默认关闭。
+应用打包时已内置到 `BundledPlugins/`，在「设置 › 插件」确认权限后即可启用；也可以继续用本地目录覆盖安装。
 
 ## 明确不做
 

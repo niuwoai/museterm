@@ -15,10 +15,24 @@ final class TerminalPluginStore: ObservableObject {
     @Published var lastError = ""
 
     private let directoryOverride: URL?
+    private let bundledDirectoryOverride: URL?
     private let fileManager = FileManager.default
+    private static let sensitivePermissions: Set<String> = [
+        "agent.screen.read",
+        "agent.auto_respond",
+        "agent.key_remap",
+    ]
 
-    init(directory: URL? = nil) {
+    init(directory: URL? = nil, bundledDirectory: URL? = nil) {
         directoryOverride = directory
+        if let bundledDirectory {
+            bundledDirectoryOverride = bundledDirectory
+        } else if directory != nil {
+            bundledDirectoryOverride = nil
+        } else {
+            bundledDirectoryOverride = Bundle.main.resourceURL?
+                .appendingPathComponent("BundledPlugins", isDirectory: true)
+        }
         reload()
     }
 
@@ -79,18 +93,26 @@ final class TerminalPluginStore: ObservableObject {
     }
 
     func setEnabled(_ enabled: Bool, id: String) {
-        guard var state = readState(), state[id] != nil else { return }
-        state[id]?.enabled = enabled
-        if enabled, let plugin = plugins.first(where: { $0.id == id }) {
+        guard let plugin = plugins.first(where: { $0.id == id }) else { return }
+        var state = readState() ?? [:]
+        var record = state[id] ?? PluginState(enabled: enabled, source: plugin.source)
+        record.enabled = enabled
+        record.source = plugin.source
+        if enabled {
             // Enabling means the user just confirmed the permissions shown in the alert.
-            state[id]?.confirmedPermissions = plugin.permissions
-            state[id]?.requiresPermissionReview = false
+            record.confirmedPermissions = plugin.permissions
+            record.requiresPermissionReview = false
         }
+        state[id] = record
+        try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         try? write(state)
         reload()
     }
 
     func remove(id: String) {
+        if let plugin = plugins.first(where: { $0.id == id }), plugin.isBundled {
+            return
+        }
         let destination = directory.appendingPathComponent(Self.directoryName(for: id), isDirectory: true)
         try? fileManager.removeItem(at: destination)
         if var state = readState() {
@@ -106,17 +128,36 @@ final class TerminalPluginStore: ObservableObject {
 
     private func load() -> [TerminalPlugin] {
         var state = readState() ?? [:]
-        guard let entries = try? fileManager.contentsOfDirectory(
+        let userEntries = (try? fileManager.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
-        ) else { return [] }
+        )) ?? []
+        let bundledEntries: [URL]
+        if let bundledDirectoryOverride {
+            bundledEntries = (try? fileManager.contentsOfDirectory(
+                at: bundledDirectoryOverride,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            )) ?? []
+        } else {
+            bundledEntries = []
+        }
+
         var stateChanged = false
-        let plugins = entries.compactMap { entry -> TerminalPlugin? in
+        var seenIDs = Set<String>()
+        let candidateEntries: [(url: URL, isBundled: Bool)] =
+            userEntries.map { ($0, false) } + bundledEntries.map { ($0, true) }
+
+        let plugins = candidateEntries.compactMap { candidate -> TerminalPlugin? in
+            let entry = candidate.url
             guard let data = try? Data(contentsOf: entry.appendingPathComponent("package.json")),
                   case .success(let draft) = TerminalPluginManifest.read(packageData: data) else { return nil }
+            guard seenIDs.insert(draft.id).inserted else { return nil }
+            let defaultSource = candidate.isBundled ? "bundled:\(draft.version)" : "local"
             var record = state[draft.id]
             var enabled = record?.enabled ?? false
+            let hasSensitive = draft.permissions.contains(where: Self.sensitivePermissions.contains)
             if enabled {
                 if let confirmed = record?.confirmedPermissions {
                     // A plugin that gains a permission must be confirmed again before it runs.
@@ -127,8 +168,7 @@ final class TerminalPluginStore: ObservableObject {
                         state[draft.id] = record
                         stateChanged = true
                     }
-                } else if draft.permissions.contains("agent.screen.read")
-                            || draft.permissions.contains("agent.auto_respond") {
+                } else if hasSensitive {
                     // New sensitive permissions: an already-enabled plugin must opt in explicitly.
                     enabled = false
                     record?.enabled = false
@@ -146,8 +186,7 @@ final class TerminalPluginStore: ObservableObject {
             } else if record?.requiresPermissionReview == true {
                 let confirmed = record?.confirmedPermissions ?? []
                 let stillGrowing = confirmed.isEmpty
-                    ? (draft.permissions.contains("agent.screen.read")
-                        || draft.permissions.contains("agent.auto_respond"))
+                    ? hasSensitive
                     : !Set(draft.permissions).isSubset(of: Set(confirmed))
                 if !stillGrowing {
                     // A later manifest update removed the extra permission; the hint is stale.
@@ -156,6 +195,7 @@ final class TerminalPluginStore: ObservableObject {
                     stateChanged = true
                 }
             }
+            let effectiveSource = candidate.isBundled ? defaultSource : (record?.source ?? defaultSource)
             return TerminalPlugin(
                 id: draft.id,
                 directory: entry,
@@ -166,15 +206,19 @@ final class TerminalPluginStore: ObservableObject {
                 preferences: draft.preferences,
                 screenProviders: draft.screenProviders,
                 autoRespondProviders: draft.autoRespondProviders,
+                keyRemaps: draft.keyRemaps,
                 suggestExport: draft.suggestExport.isEmpty ? nil : draft.suggestExport,
                 recordingExport: draft.recordingExport.isEmpty ? nil : draft.recordingExport,
                 enabled: enabled,
-                source: record?.source ?? "local",
+                source: effectiveSource,
                 requiresPermissionReview: record?.requiresPermissionReview ?? false,
                 entry: draft.entry
             )
         }.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
-        if stateChanged { try? write(state) }
+        if stateChanged {
+            try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            try? write(state)
+        }
         return plugins
     }
 
