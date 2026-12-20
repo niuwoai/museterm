@@ -363,6 +363,18 @@ final class TerminalSession: ObservableObject, Identifiable {
     /// anew after the service confirms the saved process no longer exists.
     var runtimeRestoresLocalShell = false
     var onNewLocalTerminal: (() -> Void)?
+    var onDismissRuntimeSessionReopened: (() -> Void)?
+    var shouldSuppressRuntimeSessionReopenedNotice: (() -> Bool)?
+
+    func markRuntimeSessionReopened() {
+        guard shouldSuppressRuntimeSessionReopenedNotice?() != true else { return }
+        runtimeSessionWasReopened = true
+    }
+
+    func dismissRuntimeSessionReopened() {
+        runtimeSessionWasReopened = false
+        onDismissRuntimeSessionReopened?()
+    }
     /// Hidden only for the current app run after a restored Runtime session fails to reconnect.
     /// It is intentionally not persisted so the next launch can retry recovery.
     @Published var runtimeRestoreHidden = false
@@ -2062,6 +2074,7 @@ final class TerminalWorkspace: ObservableObject {
     var pendingRestoredDetachedIDs: [UUID] = []
     @Published var runtimeRecoveryIssue = false
     @Published var runtimeDiscoveryInProgress = false
+    private(set) var runtimeSessionReopenedNoticeDismissed = false
     let sessionRegistry = TerminalSessionRegistry()
     private(set) var projectLayoutRevision: UInt64 = 0
     @Published var projectLayout = TerminalProjectLayout() {
@@ -2464,6 +2477,16 @@ final class TerminalWorkspace: ObservableObject {
         onRuntimePersistenceNeeded?()
         if automaticallyStartProcesses {
             recovered.forEach { session in DispatchQueue.main.async { session.startProcessIfNeeded() } }
+        }
+    }
+
+    func dismissRuntimeSessionReopenedNotice() {
+        runtimeSessionReopenedNoticeDismissed = true
+        for session in sessionRegistry.sessions.values where session.runtimeSessionWasReopened {
+            session.runtimeSessionWasReopened = false
+        }
+        for session in tabs where session.runtimeSessionWasReopened {
+            session.runtimeSessionWasReopened = false
         }
     }
 
@@ -3142,6 +3165,12 @@ final class TerminalWorkspace: ObservableObject {
         tab.onRuntimeOutputRendered = { [weak self] in self?.onRuntimeOutputRendered?() }
         tab.onNewLocalTerminal = { [weak self, weak tab] in
             _ = self?.newTab(startDirectory: tab?.launchConfiguration.localStartDirectory)
+        }
+        tab.onDismissRuntimeSessionReopened = { [weak self] in
+            self?.dismissRuntimeSessionReopenedNotice()
+        }
+        tab.shouldSuppressRuntimeSessionReopenedNotice = { [weak self] in
+            self?.runtimeSessionReopenedNoticeDismissed == true
         }
         tab.attentionReporter = attentionReporter
         tab.commandCompletionHandler = { [weak self] session, block in

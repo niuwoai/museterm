@@ -2628,7 +2628,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             session.runtimeRequiresExisting = true
             session.runtimeRestoresLocalShell = false
             if recoverMissingLocalShell && handle.createdNewPTY && session.runtimeInfo == nil {
-                session.runtimeSessionWasReopened = true
+                session.markRuntimeSessionReopened()
             }
             session.applyRuntimeInfo(info)
             self.reportRuntimeExitIfReady(handle)
