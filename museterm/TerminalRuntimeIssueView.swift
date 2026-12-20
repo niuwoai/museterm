@@ -10,7 +10,7 @@ struct TerminalRuntimeIssueView: View {
                 Spacer()
                 if issue.isInputIssue || issue == .outputGap || issue == .sessionReopened {
                     Button(L10n.string("runtime.dismiss")) {
-                        if issue == .sessionReopened { session.runtimeSessionWasReopened = false }
+                        if issue == .sessionReopened { session.dismissRuntimeSessionReopened() }
                         else { session.runtimeConnectionIssue = nil }
                     }
                 } else if issue == .sessionEnded {

@@ -68,6 +68,52 @@ final class TerminalRuntimeColdStartTests: XCTestCase {
         XCTAssertEqual(try sessions().count, 1)
     }
 
+    func testDismissingSessionReopenedNoticeOnceClearsAndSuppressesAllTabs() async throws {
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        let firstOriginal = try XCTUnwrap(workspace.selectedTab)
+        let secondOriginal = workspace.newTab()
+        let thirdOriginal = workspace.newTab()
+        for session in [firstOriginal, secondOriginal, thirdOriginal] {
+            attach(session)
+            try await wait { session.controller.runtimeHandle?.connected == true }
+        }
+        let record = try workspace.runtimeWorkspaceRecord()
+        for session in [firstOriginal, secondOriginal, thirdOriginal] {
+            session.controller.detachRuntimeViewer()
+        }
+        stopService()
+        try await startService()
+
+        let recovered = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil, restoringRuntimeRecord: record)
+        XCTAssertEqual(recovered.tabs.count, 3)
+        let first = recovered.tabs[0]
+        let second = recovered.tabs[1]
+        let third = recovered.tabs[2]
+
+        // Detach the second tab to ensure detached panels share the same one-click dismissal.
+        _ = recovered.detachTab(second)
+
+        attach(first)
+        attach(second)
+        try await wait { first.controller.visibleScreenText().contains("__COLD_READY") }
+        try await wait { second.controller.visibleScreenText().contains("__COLD_READY") }
+        XCTAssertTrue(first.runtimeSessionWasReopened)
+        XCTAssertTrue(second.runtimeSessionWasReopened)
+        XCTAssertFalse(recovered.runtimeSessionReopenedNoticeDismissed)
+
+        // Dismissing on one tab clears all currently reopened tabs (main window and detached).
+        first.dismissRuntimeSessionReopened()
+        XCTAssertTrue(recovered.runtimeSessionReopenedNoticeDismissed)
+        XCTAssertFalse(first.runtimeSessionWasReopened)
+        XCTAssertFalse(second.runtimeSessionWasReopened)
+
+        // Any tab that finishes cold-start recovery afterward must not show the notice again.
+        attach(third)
+        try await wait { third.controller.visibleScreenText().contains("__COLD_READY") }
+        XCTAssertNil(third.runtimeConnectionIssue)
+        XCTAssertFalse(third.runtimeSessionWasReopened)
+    }
+
     func testWarmRecoveryKeepsOriginalProcessEvenWhenLocalRestartIsAllowed() async throws {
         let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
         let original = try XCTUnwrap(workspace.selectedTab)
