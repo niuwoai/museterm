@@ -685,7 +685,7 @@ def session_tunnels_payload(state)
   }
 end
 
-EXPIRING_TOOL_ACTIONS = %w[input send_text send_key send_mouse takeover_tab renew_tab_control resume_tab_control release_tab].freeze
+EXPIRING_TOOL_ACTIONS = %w[input send_text send_key send_mouse takeover_tab renew_tab_control resume_tab_control release_tab submit_playbook_draft].freeze
 NO_AUTH_TOOL_ACTIONS = %w[report_agent_state wait_session list_attention get_agent_state read_session_events].freeze
 
 def access_denied_response?(response)
@@ -697,7 +697,7 @@ def access_denied_response?(response)
     err.include?("尚未配对")
 end
 
-def send_request(action:, tab: nil, chars: nil, text: nil, key: nil, bytes: nil, submit: nil, idempotency_key: nil, lease_id: nil, column: nil, row: nil, button: nil, directory: nil, profile: nil, shortcut: nil, steps: nil, replace: nil, requires_user_authentication: nil, allows_automation_playback: nil, tunnel_name: nil, target_host: nil, target_port: nil, local_port: nil, timeout_seconds: 3.0, agent_kind: nil, agent_report: nil, event_cursor: nil, event_limit: nil, wait_spec: nil, attention_id: nil, attention_version: nil, project_request: nil, preview_request: nil, secret_name: nil, profile_id: nil, operation_arguments: nil, secret_bindings: nil, capture_request: nil, plugin: nil, allow_auth_refresh: true)
+def send_request(action:, tab: nil, chars: nil, text: nil, key: nil, bytes: nil, submit: nil, idempotency_key: nil, lease_id: nil, column: nil, row: nil, button: nil, directory: nil, profile: nil, shortcut: nil, steps: nil, replace: nil, requires_user_authentication: nil, allows_automation_playback: nil, tunnel_name: nil, target_host: nil, target_port: nil, local_port: nil, timeout_seconds: 3.0, agent_kind: nil, agent_report: nil, event_cursor: nil, event_limit: nil, wait_spec: nil, attention_id: nil, attention_version: nil, project_request: nil, playbook_request: nil, preview_request: nil, secret_name: nil, profile_id: nil, operation_arguments: nil, secret_bindings: nil, capture_request: nil, plugin: nil, allow_auth_refresh: true)
   received = false
   timeout_seconds = timeout_seconds.to_f
   raise "timeout must be positive." if timeout_seconds <= 0
@@ -739,6 +739,7 @@ def send_request(action:, tab: nil, chars: nil, text: nil, key: nil, bytes: nil,
     "controlID" => CONTROL_ID,
     "authToken" => resolved_auth_token,
     "projectRequest" => project_request,
+    "playbookRequest" => playbook_request,
     "previewRequest" => preview_request,
     "secretName" => secret_name,
     "profileID" => profile_id,
@@ -791,7 +792,7 @@ def send_request(action:, tab: nil, chars: nil, text: nil, key: nil, bytes: nil,
         timeout_seconds: timeout_seconds, agent_kind: agent_kind, agent_report: agent_report,
         event_cursor: event_cursor, event_limit: event_limit, wait_spec: wait_spec,
         attention_id: attention_id, attention_version: attention_version,
-        project_request: project_request, preview_request: preview_request,
+        project_request: project_request, playbook_request: playbook_request, preview_request: preview_request,
         secret_name: secret_name, profile_id: profile_id,
         operation_arguments: operation_arguments, secret_bindings: secret_bindings,
         capture_request: capture_request, plugin: plugin, allow_auth_refresh: false
@@ -1496,6 +1497,11 @@ def mcp_tools
       }
     },
     {
+      "name" => "\#(PlaybookDraftTool.action)",
+      "description" => "\#(PlaybookDraftTool.description)",
+      "inputSchema" => JSON.parse(%q!\#(PlaybookDraftTool.inputSchema)!)
+    },
+    {
       "name" => "list_shortcuts",
       "description" => "List recorded MuseTerm terminal shortcuts with ids, titles, event counts, durations, whether each can be replayed through MCP, whether replay requires the user's Touch ID, and whether AI replay is allowed.",
       "inputSchema" => {
@@ -1596,6 +1602,24 @@ def mcp_tools
       }
     }
   ]
+end
+
+# Reject undeclared nested fields before file transport. The app validates content and limits.
+def valid_playbook_shape?(value, schema)
+  case schema.fetch("type")
+  when "object"
+    return false unless value.is_a?(Hash) && (schema.fetch("required", []) - value.keys).empty?
+    fields = schema.fetch("properties", {})
+    value.all? do |key, item|
+      field = fields.fetch(key, schema["additionalProperties"])
+      field.is_a?(Hash) && valid_playbook_shape?(item, field)
+    end
+  when "array" then value.is_a?(Array) && value.all? { |item| valid_playbook_shape?(item, schema.fetch("items")) }
+  when "string" then value.is_a?(String)
+  when "integer" then value.is_a?(Integer) || (value.is_a?(Float) && value.finite? && value == value.to_i)
+  when "boolean" then value == true || value == false
+  else false
+  end
 end
 
 def call_tool(name, args)
@@ -1734,6 +1758,20 @@ def call_tool(name, args)
     )
     raise(response["error"] || "request failed") unless response["ok"]
     tool_result_text(JSON.pretty_generate(response))
+  when "submit_playbook_draft"
+    raise "Expected a playbook object." unless args.is_a?(Hash)
+    raise "Playbook too large." if JSON.generate(args).bytesize > \#(PlaybookDraft.maxBytes)
+    schema = mcp_tools.find { |tool| tool["name"] == name }.fetch("inputSchema")
+    raise "Invalid playbook fields." unless valid_playbook_shape?(args, schema)
+    args.fetch("variables", {}).each do |key, value|
+      raise "Invalid playbook variable." unless key.match?(/\A[A-Za-z_][A-Za-z0-9_]*\z/)
+      raise "secret_plaintext_rejected" if key.match?(/\#(PlaybookDraftTool.sensitiveVariablePattern)/)
+      assignment = "#{key}=#{value}"
+      raise "secret_plaintext_rejected" unless redact_tool_text(assignment) == assignment
+    end
+    response = send_request(action: name, playbook_request: args, timeout_seconds: 10.0)
+    raise(response["error"] || "playbook_draft_rejected") unless response["ok"]
+    tool_result_text(JSON.generate(response.slice("action", "ok", "message")))
   when "save_shortcut"
     response = send_request(
       action: "save_shortcut",

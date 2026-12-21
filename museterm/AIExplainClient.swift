@@ -114,6 +114,7 @@ struct AIExplainClient {
     }
 
     let configuration: Configuration
+    var session: URLSession = .shared
 
     func explain(
         contextText: String,
@@ -126,9 +127,15 @@ struct AIExplainClient {
         )
     }
 
+    enum Output {
+        case text, playbook
+        var anthropicMaxTokens: Int { self == .playbook ? 4096 : 1000 }
+    }
+
     func stream(
         systemPrompt: String,
         userPrompt: String,
+        output: Output = .text,
         onChunk: @escaping @MainActor (String) -> Void
     ) async throws -> String {
         let systemPrompt = TerminalSecretBoundary.redact(systemPrompt)
@@ -138,18 +145,21 @@ struct AIExplainClient {
             return try await anthropicStream(
                 systemPrompt: systemPrompt,
                 prompt: userPrompt,
+                output: output,
                 onChunk: onChunk
             )
         case .google:
             return try await googleStream(
                 systemPrompt: systemPrompt,
                 prompt: userPrompt,
+                output: output,
                 onChunk: onChunk
             )
         case .azureOpenAI:
             return try await openAICompatibleStream(
                 systemPrompt: systemPrompt,
                 prompt: userPrompt,
+                output: output,
                 azure: true,
                 onChunk: onChunk
             )
@@ -157,6 +167,7 @@ struct AIExplainClient {
             return try await openAICompatibleStream(
                 systemPrompt: systemPrompt,
                 prompt: userPrompt,
+                output: output,
                 azure: false,
                 onChunk: onChunk
             )
@@ -174,6 +185,7 @@ struct AIExplainClient {
     private func openAICompatibleStream(
         systemPrompt: String,
         prompt: String,
+        output: Output,
         azure: Bool,
         onChunk: @escaping @MainActor (String) -> Void
     ) async throws -> String {
@@ -201,7 +213,7 @@ struct AIExplainClient {
             ]
         ])
 
-        return try await streamSSE(request, onChunk: onChunk) { data in
+        return try await streamSSE(request, output: output, onChunk: onChunk) { data in
             let chunk = try JSONDecoder().decode(OpenAIChatStreamChunk.self, from: data)
             return chunk.choices
                 .compactMap { $0.delta?.content }
@@ -212,6 +224,7 @@ struct AIExplainClient {
     private func anthropicStream(
         systemPrompt: String,
         prompt: String,
+        output: Output,
         onChunk: @escaping @MainActor (String) -> Void
     ) async throws -> String {
         var request = URLRequest(url: try endpoint(path: "/v1/messages"))
@@ -221,7 +234,7 @@ struct AIExplainClient {
         request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
         request.httpBody = try jsonData([
             "model": configuration.model,
-            "max_tokens": 1000,
+            "max_tokens": output.anthropicMaxTokens,
             "temperature": 0.2,
             "stream": true,
             "system": systemPrompt,
@@ -233,7 +246,7 @@ struct AIExplainClient {
             ]
         ])
 
-        return try await streamSSE(request, onChunk: onChunk) { data in
+        return try await streamSSE(request, output: output, onChunk: onChunk) { data in
             let event = try JSONDecoder().decode(AnthropicStreamEvent.self, from: data)
             return event.delta?.text
         }
@@ -242,6 +255,7 @@ struct AIExplainClient {
     private func googleStream(
         systemPrompt: String,
         prompt: String,
+        output: Output,
         onChunk: @escaping @MainActor (String) -> Void
     ) async throws -> String {
         let encodedModel = configuration.model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? configuration.model
@@ -276,7 +290,7 @@ struct AIExplainClient {
             ]
         ])
 
-        return try await streamSSE(request, onChunk: onChunk) { data in
+        return try await streamSSE(request, output: output, onChunk: onChunk) { data in
             let response = try JSONDecoder().decode(GeminiGenerateResponse.self, from: data)
             return response.candidates
                 .flatMap { $0.content.parts }
@@ -285,12 +299,30 @@ struct AIExplainClient {
         }
     }
 
+    // Check provider metadata before decoding text. A final event may have no content at all.
+    static func checkPlaybookEvent(_ data: Data) throws {
+        guard let event = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              event["error"] == nil || event["error"] is NSNull else { throw AIExplainError.invalidResponse }
+        let choices = event["choices"] as? [[String: Any]]
+        let candidates = event["candidates"] as? [[String: Any]]
+        let delta = event["delta"] as? [String: Any]
+        let reason = choices?.first?["finish_reason"] as? String
+            ?? candidates?.first?["finishReason"] as? String
+            ?? delta?["stop_reason"] as? String
+        switch reason?.lowercased() {
+        case "length", "max_tokens", "model_context_window_exceeded": throw PlaybookDraftError.incomplete
+        case "content_filter", "safety", "refusal", "recitation": throw AIExplainError.invalidResponse
+        default: break
+        }
+    }
+
     private func streamSSE(
         _ request: URLRequest,
+        output: Output,
         onChunk: @escaping @MainActor (String) -> Void,
         decodeDataLine: (Data) throws -> String?
     ) async throws -> String {
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        let (bytes, response) = try await session.bytes(for: request)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw AIExplainError.invalidResponse
         }
@@ -320,8 +352,12 @@ struct AIExplainClient {
             }
             guard let data = payload.data(using: .utf8) else { continue }
 
+            if output == .playbook { try Self.checkPlaybookEvent(data) }
             let chunk = try decodeDataLine(data) ?? ""
             guard !chunk.isEmpty else { continue }
+            if output == .playbook, result.utf8.count + chunk.utf8.count > PlaybookDraft.maxBytes {
+                throw PlaybookDraftError.incomplete
+            }
             result += chunk
             await MainActor.run {
                 onChunk(chunk)

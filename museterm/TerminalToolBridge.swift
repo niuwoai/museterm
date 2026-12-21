@@ -457,6 +457,7 @@ struct TerminalToolRequest: Codable {
     var idempotencyKey: String? = nil
     var previewRequest: TerminalPreviewRequest? = nil
     var projectRequest: TerminalProjectToolRequest? = nil
+    var playbookRequest: MCPHTTPJSON? = nil
     var nativeAgentToken: String? = nil
     var noResponse: Bool? = nil
     var waitSpec: TerminalWaitSpec? = nil
@@ -794,6 +795,7 @@ final class TerminalToolInputIdempotencyStore {
 @MainActor
 final class TerminalToolBridge {
     static let shared = TerminalToolBridge()
+    let playbookInbox = PlaybookDraftInbox()
     private let location: TerminalToolLocation
 
     private static let requestPollingInterval: TimeInterval = 0.35
@@ -913,7 +915,7 @@ final class TerminalToolBridge {
            ["list_tabs", "read_screen", "read_history", "read_commands", "play_shortcut",
             "takeover_tab", "renew_tab_control", "resume_tab_control", "release_tab", "send_text", "send_key",
             "input", "get_agent_state", "bind_agent", "report_agent_state",
-            "secret_use", "secret_capture_kubernetes"].contains(request.action),
+            "secret_use", "secret_capture_kubernetes", PlaybookDraftTool.action].contains(request.action),
            !identity.denies(action: request.action) {
             do { try principalStore.recordUse(id: tokenID) }
             catch { NSLog("MuseTerm MCP token usage metadata could not be saved") }
@@ -2123,6 +2125,8 @@ final class TerminalToolBridge {
         }
 
         switch request.action {
+        case PlaybookDraftTool.action:
+            return playbookInbox.submit(request, snapshotSequence: snapshotSequence)
         case "preview":
             return TerminalPreviewToolService.perform(request, workspace: workspace, snapshotSequence: snapshotSequence)
         case "takeover_tab", "renew_tab_control", "resume_tab_control", "release_tab":
@@ -2828,6 +2832,7 @@ final class TerminalToolBridge {
         "open_ssh_profile",
         "play_shortcut",
         "save_shortcut",
+        PlaybookDraftTool.action,
         "input",
         "send_text",
         "send_key",

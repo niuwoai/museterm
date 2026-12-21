@@ -132,6 +132,7 @@ final class SessionTunnelPresetTests: XCTestCase {
             "read_session_events",
             "takeover_tab",
             "renew_tab_control",
+            "resume_tab_control",
             "release_tab",
             "list_tabs",
             "read_screen",
@@ -145,11 +146,17 @@ final class SessionTunnelPresetTests: XCTestCase {
             "stop_session_tunnel",
             "list_shortcuts",
             "save_shortcut",
+            "submit_playbook_draft",
             "play_shortcut",
             "send_text",
             "send_key",
             "send_mouse"
         ])
+        let draftTool = try XCTUnwrap(tools.first { $0["name"] as? String == "submit_playbook_draft" })
+        let draftSchema = try XCTUnwrap(draftTool["inputSchema"] as? [String: Any])
+        XCTAssertEqual(draftSchema["required"] as? [String], ["title", "steps"])
+        let schemaData = try JSONSerialization.data(withJSONObject: draftSchema)
+        XCTAssertEqual(try JSONDecoder().decode(MCPHTTPJSON.self, from: schemaData), PlaybookDraftTool.schema)
         let startTool = try XCTUnwrap(tools.first { $0["name"] as? String == "start_session_tunnel" })
         let schema = try XCTUnwrap(startTool["inputSchema"] as? [String: Any])
         let properties = try XCTUnwrap(schema["properties"] as? [String: Any])

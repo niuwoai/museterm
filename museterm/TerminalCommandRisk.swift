@@ -48,7 +48,8 @@ enum TerminalCommandRiskAnalyzer {
         }
 
         var reasons: [TerminalCommandRiskReason] = []
-        appendSequenceReasons(for: normalized, to: &reasons)
+        // Normalization collapses newlines, but terminal playback submits each line separately.
+        appendSequenceReasons(for: command.trimmingCharacters(in: .whitespacesAndNewlines), to: &reasons)
         appendDangerousReasons(for: normalized, to: &reasons)
         if reasons.containsDangerousReason {
             return TerminalCommandRiskProfile(level: .dangerous, reasons: reasons)
@@ -79,12 +80,11 @@ enum TerminalCommandRiskAnalyzer {
         return TerminalCommandRiskProfile(level: .unknown, reasons: [.unknownEffects])
     }
 
-    private static func appendSequenceReasons(for normalized: String, to reasons: inout [TerminalCommandRiskReason]) {
-        if normalized.contains("\n")
-            || normalized.contains("&&")
-            || normalized.contains("||")
-            || normalized.contains(";")
-            || normalized.contains("|") {
+    private static func appendSequenceReasons(for command: String, to reasons: inout [TerminalCommandRiskReason]) {
+        if command.contains(where: \.isNewline)
+            || command.contains("&&")
+            || command.contains(";")
+            || command.contains("|") {
             append(.multiCommandSequence, to: &reasons)
         }
     }

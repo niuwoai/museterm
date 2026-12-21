@@ -25,6 +25,64 @@ final class MuseTermCLIInstallerTests: XCTestCase {
         XCTAssertTrue(MuseTermCLIInstaller.script.contains("museterm --version"))
     }
 
+    func testCliInstallerScriptExposesMCPAndTerminalCommands() {
+        let script = MuseTermCLIInstaller.script
+
+        XCTAssertEqual(MuseTermCLIInstaller.installURL.lastPathComponent, "museterm")
+        // The test host uses a private tool root; the installed CLI still targets
+        // the production location unless its fixture explicitly overrides ROOT.
+        XCTAssertTrue(script.contains("ROOT = File.expand_path(\"~/Library/Application Support/MuseTerm/Tools\")"))
+        XCTAssertTrue(script.contains("museterm tabs"))
+        XCTAssertTrue(script.contains("museterm screen"))
+        XCTAssertTrue(script.contains("museterm history"))
+        XCTAssertTrue(script.contains("[--json]"))
+        XCTAssertTrue(script.contains("\"metadata\" => { \"type\" => \"boolean\""))
+        XCTAssertTrue(script.contains("text_payload(state, tab, \"screen\", args[\"chars\"])"))
+        XCTAssertTrue(script.contains("resolved = tab.merge(\"history\" => resolve_tab_history(state, tab, nil))"))
+        XCTAssertTrue(script.contains("text_payload(state, resolved, \"history\", args[\"chars\"])"))
+        XCTAssertTrue(script.contains("museterm input"))
+        XCTAssertTrue(script.contains("museterm key"))
+        XCTAssertTrue(script.contains("museterm tab"))
+        XCTAssertTrue(script.contains("museterm ssh"))
+        XCTAssertTrue(script.contains("museterm shortcuts"))
+        XCTAssertTrue(script.contains("museterm shortcut"))
+        XCTAssertTrue(script.contains("\"name\" => \"museterm\""))
+        XCTAssertFalse(script.contains("qterm tabs"))
+        XCTAssertTrue(script.contains("print_json(response)"))
+        XCTAssertTrue(script.contains("--timeout SECONDS"))
+        XCTAssertTrue(script.contains("FileUtils.chmod(0o700, [ROOT, REQUESTS, RESPONSES])"))
+        XCTAssertTrue(script.contains("timeout must be positive."))
+        XCTAssertTrue(script.contains("return JSON response metadata"))
+        XCTAssertTrue(script.contains("commands_payload"))
+        XCTAssertTrue(script.contains("\"schemaVersion\" => state[\"schemaVersion\"]"))
+        XCTAssertTrue(script.contains("\"snapshotSequence\" => state[\"snapshotSequence\"]"))
+        XCTAssertTrue(script.contains("\"outputTailCharacters\""))
+        XCTAssertTrue(script.contains("\"outputTailReturnedCharacters\""))
+        XCTAssertTrue(script.contains("\"outputTailLimit\""))
+        XCTAssertTrue(script.contains("\"outputTailTruncated\""))
+        XCTAssertTrue(script.contains("\"outputTailStoredTruncated\""))
+        XCTAssertTrue(script.contains("commands_payload(state, tab, chars, query)"))
+        XCTAssertTrue(script.contains("commands_payload(state, tab, args[\"chars\"], args[\"query\"])"))
+        XCTAssertTrue(script.contains("\"commandCount\" => source_blocks.length"))
+        XCTAssertTrue(script.contains("\"filteredCommandCount\" => filtered_blocks.length"))
+        XCTAssertTrue(script.contains("\"returnedCommandCount\" => blocks.length"))
+        XCTAssertTrue(script.contains("\"commandQuery\""))
+        XCTAssertTrue(script.contains("\"commandQueryFilters\""))
+        XCTAssertTrue(script.contains("risk:dangerous lifecycle:failed rm"))
+        XCTAssertTrue(script.contains("\"diagnostics\" => tab.fetch(\"commandDiagnostics\", {})"))
+        XCTAssertTrue(script.contains("\"tools/call\""))
+        XCTAssertTrue(script.contains("read_screen"))
+        XCTAssertTrue(script.contains("create_tab"))
+        XCTAssertTrue(script.contains("open_ssh_profile"))
+        XCTAssertTrue(script.contains("list_session_tunnels"))
+        XCTAssertTrue(script.contains("start_session_tunnel"))
+        XCTAssertTrue(script.contains("stop_session_tunnel"))
+        XCTAssertTrue(script.contains("list_shortcuts"))
+        XCTAssertTrue(script.contains("play_shortcut"))
+        XCTAssertTrue(script.contains("when \"submit_playbook_draft\""))
+        XCTAssertTrue(script.contains("send_key"))
+    }
+
     func testStatusIsMissingWithoutAFile() {
         XCTAssertEqual(MuseTermCLIInstaller.status(at: url), .missing)
         XCTAssertNil(MuseTermCLIInstaller.installedVersion(at: url))
@@ -180,14 +238,16 @@ final class MuseTermCLIInstallerTests: XCTestCase {
     }
 
     func testNewerInstalledScriptIsNotOfferedAsAnUpdate() throws {
+        let major = try XCTUnwrap(Int(String(AppVersion.value.prefix(while: { $0.isNumber }))))
+        let nextVersion = "\(major + 1).0.0-rc1"
         let newer = MuseTermCLIInstaller.script.replacingOccurrences(
             of: "VERSION = \"\(AppVersion.value)\"",
-            with: "VERSION = \"1.275.0-rc2\""
+            with: "VERSION = \"\(nextVersion)\""
         )
         try Data(newer.utf8).write(to: url)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
 
-        XCTAssertEqual(MuseTermCLIInstaller.status(at: url), .newerInstalled(version: "1.275.0-rc2"))
+        XCTAssertEqual(MuseTermCLIInstaller.status(at: url), .newerInstalled(version: nextVersion))
         XCTAssertFalse(MuseTermCLIInstaller.isUpdateAvailable(at: url))
     }
 

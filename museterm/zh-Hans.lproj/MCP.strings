@@ -45,6 +45,7 @@
 "permission.recording.steps" = "录制原始步骤";
 "permission.recording.playback" = "录制播放";
 "permission.recording.edit" = "录制编辑";
+"permission.playbook.draft" = "提交剧本草稿";
 "permission.secret.generate" = "生成密钥引用";
 "permission.secret.list" = "列出密钥引用";
 "permission.secret.use" = "受控使用密钥";
