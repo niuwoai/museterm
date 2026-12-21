@@ -6,6 +6,18 @@ MuseTerm 是一个轻快的 macOS 多标签终端应用，使用 SwiftUI 构建�
 
 > A lightweight macOS multi-tab terminal built for the AI era. Quick-record shortcuts, multi-agent sidebar with live status, double-Control AI command assist, session tunneling through nested SSH hops, rz/sz file transfer, and MCP-based AI takeover — all in one native app.
 
+## 视频介绍
+
+[![MuseTerm 视频介绍：你和 AI 的共生终端](https://img.niuwoai.com/mac-apps/media/MuseTerm-MCP-poster.jpg)](https://img.niuwoai.com/mac-apps/media/MuseTerm-MCP.mp4)
+
+点击上方封面图或直接播放：**[观看 MuseTerm 1 分钟高清介绍视频（1080p MP4）](https://img.niuwoai.com/mac-apps/media/MuseTerm-MCP.mp4)**
+
+- `00:00` 开场：MuseTerm · 你和 AI 的共生终端
+- `00:09` **01 MCP 调度**：把已登录的终端标签交给 AI 操作，输入锁与一键解锁接管
+- `00:37` **02 手机接续**：Mac 扫码配对 Android WillDeep，手机端查看与操控终端
+- `00:54` **03 运维工具**：侧栏 `rz/sz` 文件传输与会话运维能力
+- `01:04` 获取 MuseTerm
+
 ## 杀手锏
 
 ### 1. 快捷录制 + rz/sz 传输 + 会话隧道
