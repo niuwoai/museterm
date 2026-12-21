@@ -182,12 +182,12 @@ final class MuseTermCLIInstallerTests: XCTestCase {
     func testNewerInstalledScriptIsNotOfferedAsAnUpdate() throws {
         let newer = MuseTermCLIInstaller.script.replacingOccurrences(
             of: "VERSION = \"\(AppVersion.value)\"",
-            with: "VERSION = \"1.275.0-rc1\""
+            with: "VERSION = \"1.275.0-rc2\""
         )
         try Data(newer.utf8).write(to: url)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
 
-        XCTAssertEqual(MuseTermCLIInstaller.status(at: url), .newerInstalled(version: "1.275.0-rc1"))
+        XCTAssertEqual(MuseTermCLIInstaller.status(at: url), .newerInstalled(version: "1.275.0-rc2"))
         XCTAssertFalse(MuseTermCLIInstaller.isUpdateAvailable(at: url))
     }
 

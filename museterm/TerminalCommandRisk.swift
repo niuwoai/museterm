@@ -60,6 +60,12 @@ enum TerminalCommandRiskAnalyzer {
         }
 
         appendNetworkReasons(for: normalized, to: &reasons)
+        if reasons.contains(.multiCommandSequence) {
+            // A shell sequence cannot be proven safe from its first command.
+            // Keep it fail-closed even when the leading command is read-only.
+            append(.unknownEffects, to: &reasons)
+            return TerminalCommandRiskProfile(level: .unknown, reasons: reasons)
+        }
         if isKnownReadOnly(normalized) {
             append(.readOnlyInspection, to: &reasons)
             return TerminalCommandRiskProfile(level: .readOnly, reasons: reasons)
@@ -75,9 +81,10 @@ enum TerminalCommandRiskAnalyzer {
 
     private static func appendSequenceReasons(for normalized: String, to reasons: inout [TerminalCommandRiskReason]) {
         if normalized.contains("\n")
-            || normalized.contains(" && ")
-            || normalized.contains(" || ")
-            || normalized.contains(";") {
+            || normalized.contains("&&")
+            || normalized.contains("||")
+            || normalized.contains(";")
+            || normalized.contains("|") {
             append(.multiCommandSequence, to: &reasons)
         }
     }
