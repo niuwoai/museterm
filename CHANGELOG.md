@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.275.0-rc1] - 2026-12-21
+
+### Added
+- **自动化剧本（#118）**：在侧栏录制捷径区域新增可保存的自动化剧本，支持步骤、变量模板、当前终端与多个已保存 SSH Profile 目标，提供格式校验、命令风险预览、危险或影响未知命令及生产环境目标的运行确认、显式运行和删除确认。剧本只保存目标 Profile UUID、步骤与变量，不复制 SSH 密钥或凭据，文件写入 `~/Library/Application Support/MuseTerm/Automation/playbooks.json`，目录权限为 `0700`、文件权限为 `0600`。
+- **AI 剧本草稿**：复用现有 AI Provider 配置，以自然语言生成 JSON 剧本草稿。生成结果必须经过本地解析和校验，并在编辑器中由用户审阅、修改和保存，AI 不会直接执行。
+- **Ansible 文件兼容**：支持受限 Ansible YAML 的导入与导出，兼容 `hosts`、`vars`、`shell` / `command` 任务和 `ignore_errors`，不执行 Ansible 子进程，也不宣称支持完整模块生态。
+
+### Changed
+- 版本更新为 **1.275.0-rc1**（Build **453**）。
+
+### Known limitations
+- 当前运行器按步骤向每个目标终端发送命令，复用终端捷径的延迟和输入队列。它不会等待每条远端命令的退出码，也没有运行历史、取消、重试退避或滚动发布策略。
+- Ansible 导入/导出是文件级互通，暂不执行 `ansible-playbook`，也不解析 inventory、条件、循环、handler 或完整模块参数。
+
 ## [1.274.5] - 2026-12-18
 
 ### Added

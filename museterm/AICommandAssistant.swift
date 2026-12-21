@@ -249,6 +249,111 @@ enum AICommandAssistantError: LocalizedError {
     }
 }
 
+enum TerminalAutomationPlaybookAIResponseParser {
+    private struct Payload: Decodable {
+        struct Step: Decodable {
+            let name: String?
+            let command: String
+            let delayMilliseconds: Int?
+            let continueOnError: Bool?
+        }
+
+        let title: String?
+        let summary: String?
+        let variables: [String: String]?
+        let steps: [Step]
+    }
+
+    static func parse(_ response: String, now: Date = Date()) throws -> TerminalAutomationPlaybook {
+        let trimmed = response.trimmingCharacters(in: .whitespacesAndNewlines)
+        let json: String
+        if let start = trimmed.firstIndex(of: "{"), let end = trimmed.lastIndex(of: "}"), start <= end {
+            json = String(trimmed[start...end])
+        } else {
+            json = trimmed
+        }
+        guard let data = json.data(using: .utf8),
+              let payload = try? JSONDecoder().decode(Payload.self, from: data),
+              !payload.steps.isEmpty else {
+            throw TerminalAutomationPlaybookError.invalidAIResponse
+        }
+        let steps = payload.steps.map {
+            TerminalAutomationPlaybookStep(
+                name: $0.name ?? "",
+                command: $0.command,
+                delayMilliseconds: $0.delayMilliseconds ?? 0,
+                continueOnError: $0.continueOnError ?? false
+            )
+        }
+        let playbook = TerminalAutomationPlaybook(
+            title: payload.title ?? "",
+            summary: payload.summary ?? "",
+            createdAt: now,
+            updatedAt: now,
+            variables: payload.variables ?? [:],
+            steps: steps
+        ).normalized
+        try playbook.validate()
+        return playbook
+    }
+}
+
+@MainActor
+final class TerminalAutomationPlaybookAssistant: ObservableObject {
+    @Published private(set) var isGenerating = false
+    @Published private(set) var generatedPlaybook: TerminalAutomationPlaybook?
+    @Published private(set) var errorMessage = ""
+
+    private var generationTask: Task<Void, Never>?
+
+    deinit { generationTask?.cancel() }
+
+    func generate(request rawRequest: String, context: AICommandContext, preferences: TerminalPreferences) {
+        let request = rawRequest.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !request.isEmpty else {
+            errorMessage = L10n.string("automation.playbook.error.empty_request")
+            return
+        }
+        generationTask?.cancel()
+        generatedPlaybook = nil
+        errorMessage = ""
+        isGenerating = true
+        generationTask = Task { [weak self] in
+            do {
+                let configuration = try await AIExplainClient.Configuration.resolving(
+                    preferences: preferences,
+                    choice: AICommandModelChoice.preferred(preferences: preferences)
+                )
+                let response = try await AIExplainClient(configuration: configuration).stream(
+                    systemPrompt: L10n.string("automation.playbook.ai.system_prompt"),
+                    userPrompt: L10n.format(
+                        "automation.playbook.ai.user_prompt",
+                        context.promptDescription,
+                        request
+                    )
+                ) { _ in }
+                try Task.checkCancellation()
+                let playbook = try TerminalAutomationPlaybookAIResponseParser.parse(response)
+                guard let self else { return }
+                self.generatedPlaybook = playbook
+                self.isGenerating = false
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self else { return }
+                self.errorMessage = error.localizedDescription
+                self.isGenerating = false
+            }
+        }
+    }
+
+    func cancel() {
+        generationTask?.cancel()
+        generationTask = nil
+        isGenerating = false
+    }
+}
+
 @MainActor
 final class AICommandAssistantModel: ObservableObject {
     @Published private(set) var phase: AICommandAssistantPhase = .hidden

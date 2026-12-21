@@ -1,8 +1,16 @@
 # MuseTerm 架构
 
-> 当前版本：v1.274.5（Build 452）
+> 当前版本：v1.275.0-rc1（Build 453）
 
 MuseTerm 是 macOS SwiftUI/AppKit 应用。SwiftTerm 负责终端渲染；独立 Runtime 可以持有 PTY、会话和回放，让关闭界面不必终止终端进程。Runtime 的升级与兼容边界见 [运行时升级](docs/UPGRADING_QTERM_RUNTIME.md) 和 [事件与等待契约](docs/RUNTIME_EVENTS_WAIT.md)。产品功能及 CLI 分发见 [产品概览](PRODUCT_OVERVIEW.md)。
+
+## 自动化剧本
+
+Issue #118 的首版自动化剧本复用录制捷径区域的 SwiftUI 入口，但使用独立 `TerminalAutomationPlaybook` 契约和 `TerminalAutomationPlaybookStore` 持久化。剧本包含步骤、变量和目标引用，SSH 目标只保存 Profile UUID 或未匹配的主机名，不保存身份文件内容、密钥、Token 或受保护输入。剧本文件位于 `~/Library/Application Support/MuseTerm/Automation/playbooks.json`，写入时创建 `0700` 目录和 `0600` 文件。
+
+编辑器支持自然语言生成草稿、手动调整步骤、风险预览、格式/目标校验、显式运行和受限 Ansible YAML 导入/导出。生成结果先经过 JSON 解码与本地校验，不直接执行。运行器将剧本转换为短期 `TerminalShortcut`，通过 `TerminalSession.playShortcut` 向当前终端或多个 SSH Profile 会话发送步骤，并复用既有终端输入队列和命令风险分析。风险等级为会修改状态、高风险或影响未知的步骤，以及 production 环境目标，必须先经过用户确认。
+
+当前契约明确不等待每个远端命令的真实退出码，不产生运行历史，不提供取消/重试/滚动发布，也不执行 Ansible 子进程。后续若扩展这些能力，应增加独立运行状态、每目标/每步骤结果、取消信号、等待协调和统一的 CLI/MCP/UI 执行入口，不能把 `SessionTunnel` 或 SSH `ProxyJump` 误当作多主机编排。
 
 ## 移动接入生命周期与标签目录
 

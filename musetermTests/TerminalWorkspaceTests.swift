@@ -916,4 +916,202 @@ final class TerminalWorkspaceTests: XCTestCase {
         TerminalShortcutStore.deleteProtectedInput(account: account)
         XCTAssertFalse(TerminalShortcutStore.protectedInputHasValue(account: account))
     }
+
+    @MainActor
+    func testAutomationPlaybookValidatesVariablesAndRendersCommands() throws {
+        let playbook = TerminalAutomationPlaybook(
+            title: "Disk check",
+            variables: ["threshold": "80"],
+            steps: [TerminalAutomationPlaybookStep(
+                name: "Check disk",
+                command: "df -h | awk '{print $5}' | grep -E '\\(8[0-9]|9[0-9]|100\\)%'",
+                delayMilliseconds: 250
+            )]
+        )
+
+        XCTAssertNoThrow(try playbook.validate())
+        XCTAssertEqual(
+            playbook.renderedCommand("echo {{ threshold }}"),
+            "echo 80"
+        )
+        let shortcut = try playbook.terminalShortcut()
+        XCTAssertEqual(shortcut.events.count, 1)
+        XCTAssertEqual(shortcut.events[0].delayMilliseconds, 0)
+        XCTAssertEqual(shortcut.events[0].bytes.last, 0x0D)
+    }
+
+    @MainActor
+    func testAutomationPlaybookRejectsInvalidVariableName() {
+        let playbook = TerminalAutomationPlaybook(
+            title: "Invalid",
+            variables: ["bad-name": "value"],
+            steps: [TerminalAutomationPlaybookStep(command: "echo ok")]
+        )
+
+        XCTAssertThrowsError(try playbook.validate()) { error in
+            XCTAssertEqual(error as? TerminalAutomationPlaybookError, .invalidVariable("bad-name"))
+        }
+    }
+
+    @MainActor
+    func testAutomationPlaybookAnsibleExportAndImportRoundTrip() throws {
+        let original = TerminalAutomationPlaybook(
+            title: "Deploy check",
+            summary: "Verify the service",
+            targets: [.selectedTab, .sshProfileName("staging")],
+            variables: ["service": "api"],
+            steps: [
+                TerminalAutomationPlaybookStep(
+                    name: "Status",
+                    command: "systemctl status {{service}}",
+                    delayMilliseconds: 120,
+                    continueOnError: true
+                )
+            ]
+        )
+        let yaml = try TerminalAutomationPlaybookAnsibleCodec.exportYAML(original)
+        let imported = try TerminalAutomationPlaybookAnsibleCodec.importYAML(yaml)
+        XCTAssertEqual(imported.title, original.title)
+        XCTAssertEqual(imported.variables, original.variables)
+        XCTAssertEqual(imported.targets, original.targets)
+        XCTAssertEqual(imported.steps.map(\.command), original.steps.map(\.command))
+        XCTAssertEqual(imported.steps.first?.continueOnError, true)
+        XCTAssertEqual(imported.steps.first?.delayMilliseconds, 120)
+    }
+
+    @MainActor
+    func testAutomationPlaybookRequiresConfirmationForMutatingAndProductionTargets() throws {
+        let productionProfile = SSHConnectionProfile(
+            name: "Production",
+            host: "production.example.com",
+            environment: .production
+        )
+        let readOnlyPlaybook = TerminalAutomationPlaybook(
+            title: "Production read-only check",
+            targets: [.sshProfile(productionProfile.id)],
+            steps: [TerminalAutomationPlaybookStep(command: "pwd")]
+        )
+        let readOnlyReport = TerminalAutomationPlaybookRunner.test(
+            readOnlyPlaybook,
+            sshProfiles: [productionProfile]
+        )
+        XCTAssertTrue(TerminalAutomationPlaybookRunner.requiresConfirmation(
+            readOnlyPlaybook,
+            report: readOnlyReport,
+            sshProfiles: [productionProfile],
+            selectedTabEnvironment: .local
+        ))
+
+        let mutatingPlaybook = TerminalAutomationPlaybook(
+            title: "Mutating check",
+            targets: [.selectedTab],
+            steps: [TerminalAutomationPlaybookStep(command: "mkdir -p /tmp/museterm")]
+        )
+        let mutatingReport = TerminalAutomationPlaybookRunner.test(
+            mutatingPlaybook,
+            sshProfiles: []
+        )
+        XCTAssertTrue(TerminalAutomationPlaybookRunner.requiresConfirmation(
+            mutatingPlaybook,
+            report: mutatingReport,
+            sshProfiles: [],
+            selectedTabEnvironment: .development
+        ))
+
+        let safeReport = TerminalAutomationPlaybookRunner.test(
+            TerminalAutomationPlaybook(
+                title: "Safe check",
+                targets: [.selectedTab],
+                steps: [TerminalAutomationPlaybookStep(command: "pwd")]
+            ),
+            sshProfiles: []
+        )
+        XCTAssertFalse(TerminalAutomationPlaybookRunner.requiresConfirmation(
+            TerminalAutomationPlaybook(
+                title: "Safe check",
+                targets: [.selectedTab],
+                steps: [TerminalAutomationPlaybookStep(command: "pwd")]
+            ),
+            report: safeReport,
+            sshProfiles: [],
+            selectedTabEnvironment: .development
+        ))
+    }
+
+    @MainActor
+    func testAutomationPlaybookRequiresConfirmationForCommandSequences() {
+        let playbook = TerminalAutomationPlaybook(
+            title: "Read then mutate",
+            targets: [.selectedTab],
+            steps: [TerminalAutomationPlaybookStep(command: "pwd; touch /tmp/issue118-marker")]
+        )
+        let report = TerminalAutomationPlaybookRunner.test(playbook, sshProfiles: [])
+
+        XCTAssertEqual(report.risks.first?.level, .unknown)
+        XCTAssertTrue(report.risks.first?.reasons.contains(.multiCommandSequence) == true)
+        XCTAssertTrue(TerminalAutomationPlaybookRunner.requiresConfirmation(
+            playbook,
+            report: report,
+            sshProfiles: [],
+            selectedTabEnvironment: .development
+        ))
+    }
+
+    @MainActor
+    func testAutomationPlaybookDoesNotFallbackMissingAnsibleTargetToSelectedTab() throws {
+        let yaml = """
+        - name: Production check
+          hosts:
+            - production
+          tasks:
+            - name: Status
+              ansible.builtin.shell: pwd
+        """
+
+        let imported = try TerminalAutomationPlaybookAnsibleCodec.importYAML(yaml)
+        XCTAssertEqual(imported.targets, [.sshProfileName("production")])
+
+        let report = TerminalAutomationPlaybookRunner.test(imported, sshProfiles: [])
+        XCTAssertFalse(report.isValid)
+        XCTAssertTrue(report.errors.contains(L10n.string("automation.playbook.test.missing_profile")))
+    }
+
+    @MainActor
+    func testAutomationPlaybookRejectsAmbiguousAnsibleTarget() throws {
+        let yaml = """
+        - name: Staging check
+          hosts:
+            - staging.example.com
+          tasks:
+            - name: Status
+              ansible.builtin.shell: pwd
+        """
+        let imported = try TerminalAutomationPlaybookAnsibleCodec.importYAML(yaml)
+        let first = SSHConnectionProfile(name: "staging-a", host: "staging.example.com")
+        let second = SSHConnectionProfile(name: "staging-b", host: "staging.example.com")
+
+        let report = TerminalAutomationPlaybookRunner.test(imported, sshProfiles: [first, second])
+        XCTAssertFalse(report.isValid)
+        XCTAssertTrue(report.errors.contains(L10n.string("automation.playbook.test.missing_profile")))
+    }
+
+    @MainActor
+    func testAutomationPlaybookStorePersistsInIsolatedDirectory() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("museterm-playbook-test-\(UUID().uuidString)", isDirectory: true)
+        let previous = TerminalAutomationPlaybookStore._setTestDirectoryOverride(directory)
+        defer {
+            _ = TerminalAutomationPlaybookStore._setTestDirectoryOverride(previous)
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        let playbook = TerminalAutomationPlaybook(
+            title: "Persisted",
+            steps: [TerminalAutomationPlaybookStep(command: "pwd")]
+        )
+        let saved = try TerminalAutomationPlaybookStore.upsert(playbook)
+        XCTAssertEqual(saved.first?.title, "Persisted")
+        XCTAssertEqual(TerminalAutomationPlaybookStore.load().first?.steps.first?.command, "pwd")
+        XCTAssertEqual(try Data(contentsOf: TerminalAutomationPlaybookStore.fileURL).isEmpty, false)
+    }
 }

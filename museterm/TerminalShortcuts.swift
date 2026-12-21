@@ -797,6 +797,675 @@ enum TerminalShortcutStore {
     }
 }
 
+// MARK: - Automation playbooks
+
+enum TerminalAutomationPlaybookTarget: Codable, Equatable, Hashable, Identifiable {
+    case selectedTab
+    case sshProfile(UUID)
+    /// Used when importing an Ansible inventory alias that has not yet been
+    /// matched to a saved MuseTerm SSH profile.
+    case sshProfileName(String)
+
+    var id: String {
+        switch self {
+        case .selectedTab: return "selected-tab"
+        case .sshProfile(let id): return "ssh-profile-\(id.uuidString)"
+        case .sshProfileName(let name): return "ssh-profile-name-\(name.lowercased())"
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey { case kind, value }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(String.self, forKey: .kind)
+        switch kind {
+        case "selected_tab": self = .selectedTab
+        case "ssh_profile": self = .sshProfile(try container.decode(UUID.self, forKey: .value))
+        case "ssh_profile_name": self = .sshProfileName(try container.decode(String.self, forKey: .value))
+        default:
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: container,
+                debugDescription: "Unknown automation playbook target")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .selectedTab:
+            try container.encode("selected_tab", forKey: .kind)
+        case .sshProfile(let id):
+            try container.encode("ssh_profile", forKey: .kind)
+            try container.encode(id, forKey: .value)
+        case .sshProfileName(let name):
+            try container.encode("ssh_profile_name", forKey: .kind)
+            try container.encode(name, forKey: .value)
+        }
+    }
+}
+
+struct TerminalAutomationPlaybookStep: Codable, Equatable, Identifiable {
+    var id: UUID
+    var name: String
+    var command: String
+    var delayMilliseconds: Int
+    var continueOnError: Bool
+
+    init(
+        id: UUID = UUID(),
+        name: String = "",
+        command: String = "",
+        delayMilliseconds: Int = 0,
+        continueOnError: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.command = command
+        self.delayMilliseconds = delayMilliseconds
+        self.continueOnError = continueOnError
+    }
+
+    var normalized: TerminalAutomationPlaybookStep {
+        TerminalAutomationPlaybookStep(
+            id: id,
+            name: String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80)),
+            command: command.trimmingCharacters(in: .whitespacesAndNewlines),
+            delayMilliseconds: min(max(delayMilliseconds, 0), 300_000),
+            continueOnError: continueOnError
+        )
+    }
+}
+
+enum TerminalAutomationPlaybookError: LocalizedError, Equatable {
+    case emptyTitle
+    case titleTooLong
+    case noTargets
+    case missingTarget(String)
+    case noSteps
+    case tooManySteps(Int)
+    case emptyCommand(Int)
+    case commandTooLarge(Int)
+    case invalidVariable(String)
+    case invalidAIResponse
+    case storage(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .emptyTitle: return L10n.string("automation.playbook.error.empty_title")
+        case .titleTooLong: return L10n.string("automation.playbook.error.title_too_long")
+        case .noTargets: return L10n.string("automation.playbook.error.no_targets")
+        case .missingTarget(let target): return L10n.format("automation.playbook.error.missing_target", target)
+        case .noSteps: return L10n.string("automation.playbook.error.no_steps")
+        case .tooManySteps(let limit): return L10n.format("automation.playbook.error.too_many_steps", limit)
+        case .emptyCommand(let index): return L10n.format("automation.playbook.error.empty_command", index)
+        case .commandTooLarge(let index): return L10n.format("automation.playbook.error.command_too_large", index)
+        case .invalidVariable(let name): return L10n.format("automation.playbook.error.invalid_variable", name)
+        case .invalidAIResponse: return L10n.string("automation.playbook.error.invalid_ai_response")
+        case .storage(let message): return L10n.format("automation.playbook.error.storage", message)
+        }
+    }
+}
+
+struct TerminalAutomationPlaybook: Codable, Equatable, Identifiable {
+    static let maxSteps = 64
+    static let maxCommandBytes = 16 * 1024
+    static let maxVariableCount = 32
+
+    var id: UUID
+    var title: String
+    var summary: String
+    var createdAt: Date
+    var updatedAt: Date
+    var targets: [TerminalAutomationPlaybookTarget]
+    var variables: [String: String]
+    var steps: [TerminalAutomationPlaybookStep]
+    var tags: [String]
+
+    init(
+        id: UUID = UUID(),
+        title: String,
+        summary: String = "",
+        createdAt: Date = Date(),
+        updatedAt: Date = Date(),
+        targets: [TerminalAutomationPlaybookTarget] = [.selectedTab],
+        variables: [String: String] = [:],
+        steps: [TerminalAutomationPlaybookStep] = [],
+        tags: [String] = []
+    ) {
+        self.id = id
+        self.title = title
+        self.summary = summary
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.targets = targets
+        self.variables = variables
+        self.steps = steps
+        self.tags = tags
+    }
+
+    static func blank(now: Date = Date()) -> TerminalAutomationPlaybook {
+        TerminalAutomationPlaybook(
+            title: "",
+            createdAt: now,
+            updatedAt: now,
+            steps: [TerminalAutomationPlaybookStep(name: "", command: "")]
+        )
+    }
+
+    var normalized: TerminalAutomationPlaybook {
+        var copy = self
+        copy.title = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+        copy.summary = String(summary.trimmingCharacters(in: .whitespacesAndNewlines).prefix(600))
+        var seenTargets: Set<TerminalAutomationPlaybookTarget> = []
+        copy.targets = targets.filter { seenTargets.insert($0).inserted }
+        copy.variables = variables.reduce(into: [:]) { result, entry in
+            let key = entry.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = entry.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !key.isEmpty { result[key] = value }
+        }
+        copy.steps = steps.map(\.normalized)
+        copy.tags = TerminalShortcutTag.normalized(tags)
+        return copy
+    }
+
+    func validate(availableProfileIDs: Set<UUID> = []) throws {
+        let candidate = normalized
+        guard !candidate.title.isEmpty else { throw TerminalAutomationPlaybookError.emptyTitle }
+        guard title.trimmingCharacters(in: .whitespacesAndNewlines).count <= 80 else {
+            throw TerminalAutomationPlaybookError.titleTooLong
+        }
+        guard !candidate.targets.isEmpty else { throw TerminalAutomationPlaybookError.noTargets }
+        for target in candidate.targets {
+            if case .sshProfile(let id) = target, !availableProfileIDs.isEmpty, !availableProfileIDs.contains(id) {
+                throw TerminalAutomationPlaybookError.missingTarget(id.uuidString)
+            }
+            if case .sshProfileName(let name) = target, name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw TerminalAutomationPlaybookError.missingTarget(name)
+            }
+        }
+        guard !candidate.steps.isEmpty else { throw TerminalAutomationPlaybookError.noSteps }
+        guard candidate.steps.count <= Self.maxSteps else {
+            throw TerminalAutomationPlaybookError.tooManySteps(Self.maxSteps)
+        }
+        for (offset, step) in candidate.steps.enumerated() {
+            guard !step.command.isEmpty else { throw TerminalAutomationPlaybookError.emptyCommand(offset + 1) }
+            guard step.command.utf8.count <= Self.maxCommandBytes else {
+                throw TerminalAutomationPlaybookError.commandTooLarge(offset + 1)
+            }
+        }
+        guard candidate.variables.count <= Self.maxVariableCount else {
+            throw TerminalAutomationPlaybookError.invalidVariable("too_many")
+        }
+        for key in candidate.variables.keys {
+            guard key.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil else {
+                throw TerminalAutomationPlaybookError.invalidVariable(key)
+            }
+        }
+    }
+
+    func renderedCommand(_ command: String) -> String {
+        variables.reduce(command) { result, entry in
+            result
+                .replacingOccurrences(of: "{{\(entry.key)}}", with: entry.value)
+                .replacingOccurrences(of: "{{ \(entry.key) }}", with: entry.value)
+        }
+    }
+
+    func terminalShortcut(now: Date = Date()) throws -> TerminalShortcut {
+        try validate()
+        let candidate = normalized
+        let events = candidate.steps.enumerated().map { offset, step in
+            var bytes = Array(candidate.renderedCommand(step.command).utf8)
+            bytes.append(0x0D)
+            return TerminalShortcutEvent(
+                delayMilliseconds: offset == 0 ? 0 : step.delayMilliseconds,
+                bytes: bytes
+            )
+        }
+        return TerminalShortcut(
+            id: candidate.id,
+            title: candidate.title,
+            createdAt: candidate.createdAt,
+            updatedAt: now,
+            durationMilliseconds: events.dropFirst().reduce(0) { $0 + $1.delayMilliseconds },
+            events: events,
+            hasProtectedInput: false,
+            requiresUserAuthentication: false,
+            allowsAutomationPlayback: true,
+            tags: candidate.tags
+        ).normalized
+    }
+}
+
+@MainActor
+enum TerminalAutomationPlaybookStore {
+    private static var directoryOverride: URL?
+
+    static var directory: URL {
+        directoryOverride ?? FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/MuseTerm/Automation", isDirectory: true)
+    }
+
+    static var fileURL: URL { directory.appendingPathComponent("playbooks.json") }
+
+    private static let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return encoder
+    }()
+
+    private static let decoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }()
+
+    static func load() -> [TerminalAutomationPlaybook] {
+        (try? loadOrThrow()) ?? []
+    }
+
+    static func loadOrThrow() throws -> [TerminalAutomationPlaybook] {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return [] }
+        do {
+            let data = try Data(contentsOf: fileURL)
+            return try decoder.decode([TerminalAutomationPlaybook].self, from: data)
+                .map(\.normalized)
+                .sorted { $0.updatedAt > $1.updatedAt }
+        } catch {
+            throw TerminalAutomationPlaybookError.storage(error.localizedDescription)
+        }
+    }
+
+    static func save(_ playbooks: [TerminalAutomationPlaybook]) {
+        do { try saveOrThrow(playbooks) }
+        catch { NSLog("MuseTerm automation playbook save failed: \(error.localizedDescription)") }
+    }
+
+    static func saveOrThrow(_ playbooks: [TerminalAutomationPlaybook]) throws {
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let data = try encoder.encode(playbooks.map(\.normalized).sorted { $0.updatedAt > $1.updatedAt })
+            try data.write(to: fileURL, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        } catch {
+            throw TerminalAutomationPlaybookError.storage(error.localizedDescription)
+        }
+    }
+
+    @discardableResult
+    static func upsert(_ playbook: TerminalAutomationPlaybook) throws -> [TerminalAutomationPlaybook] {
+        let candidate = playbook.normalized
+        var playbooks = try loadOrThrow()
+        if let index = playbooks.firstIndex(where: { $0.id == candidate.id }) {
+            playbooks[index] = candidate
+        } else {
+            playbooks.append(candidate)
+        }
+        try saveOrThrow(playbooks)
+        return playbooks.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    @discardableResult
+    static func remove(id: UUID) throws -> [TerminalAutomationPlaybook] {
+        var playbooks = try loadOrThrow()
+        playbooks.removeAll { $0.id == id }
+        try saveOrThrow(playbooks)
+        return playbooks.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    static func editableText(_ playbooks: [TerminalAutomationPlaybook]) -> String {
+        guard let data = try? encoder.encode(playbooks) else { return "[]" }
+        return String(data: data, encoding: .utf8) ?? "[]"
+    }
+
+    static func decodeEditableText(_ text: String) throws -> [TerminalAutomationPlaybook] {
+        do { return try decoder.decode([TerminalAutomationPlaybook].self, from: Data(text.utf8)) }
+        catch { throw TerminalAutomationPlaybookError.storage(error.localizedDescription) }
+    }
+
+    @discardableResult
+    static func _setTestDirectoryOverride(_ directory: URL?) -> URL? {
+        let previous = directoryOverride
+        directoryOverride = directory
+        return previous
+    }
+}
+
+enum TerminalAutomationPlaybookAnsibleCodec {
+    static func exportYAML(_ playbook: TerminalAutomationPlaybook) throws -> String {
+        try playbook.validate()
+        let candidate = playbook.normalized
+        var lines = [
+            "- name: \(quote(candidate.title))",
+            "  hosts:"
+        ]
+        for target in candidate.targets {
+            let value: String
+            switch target {
+            case .selectedTab: value = "selected"
+            case .sshProfile(let id): value = "profile:\(id.uuidString)"
+            case .sshProfileName(let name): value = name
+            }
+            lines.append("    - \(quote(value))")
+        }
+        if !candidate.variables.isEmpty {
+            lines.append("  vars:")
+            for key in candidate.variables.keys.sorted() {
+                let value = candidate.variables[key] ?? ""
+                lines.append("    \(key): \(quote(value))")
+            }
+        }
+        lines.append("  tasks:")
+        for step in candidate.steps {
+            lines.append("    - name: \(quote(step.name.isEmpty ? step.command : step.name))")
+            lines.append("      ansible.builtin.shell: \(quote(step.command))")
+            if step.delayMilliseconds > 0 {
+                lines.append("      # MuseTerm delayMilliseconds: \(step.delayMilliseconds)")
+            }
+            if step.continueOnError { lines.append("      ignore_errors: true") }
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    static func importYAML(_ text: String, now: Date = Date()) throws -> TerminalAutomationPlaybook {
+        enum Section { case root, hosts, vars, tasks }
+        var section: Section = .root
+        var title = ""
+        var hosts: [String] = []
+        var variables: [String: String] = [:]
+        var steps: [TerminalAutomationPlaybookStep] = []
+        var currentName = ""
+        var currentCommand = ""
+        var currentDelay = 0
+        var currentContinueOnError = false
+
+        func flushStep() {
+            guard !currentCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            steps.append(TerminalAutomationPlaybookStep(
+                name: currentName,
+                command: currentCommand,
+                delayMilliseconds: currentDelay,
+                continueOnError: currentContinueOnError
+            ))
+            currentName = ""
+            currentCommand = ""
+            currentDelay = 0
+            currentContinueOnError = false
+        }
+
+        for rawLine in text.components(separatedBy: .newlines) {
+            let line = rawLine.replacingOccurrences(of: "\t", with: "    ")
+            let content = line.trimmingCharacters(in: .whitespaces)
+            guard !content.isEmpty else { continue }
+            let indentation = line.prefix { $0 == " " }.count
+            if section == .tasks, indentation >= 6, content.hasPrefix("# MuseTerm delayMilliseconds:") {
+                currentDelay = Int(scalar(String(content.dropFirst("# MuseTerm delayMilliseconds:".count)))) ?? 0
+                continue
+            }
+            guard !content.hasPrefix("#") else { continue }
+            if indentation == 0, content.hasPrefix("- name:") {
+                title = scalar(String(content.dropFirst("- name:".count)))
+                continue
+            }
+            if indentation == 2, content == "hosts:" { section = .hosts; continue }
+            if indentation == 2, content == "vars:" { section = .vars; continue }
+            if indentation == 2, content == "tasks:" { section = .tasks; flushStep(); continue }
+            if section == .hosts, indentation >= 4, content.hasPrefix("-") {
+                hosts.append(scalar(String(content.dropFirst(1))))
+                continue
+            }
+            if section == .vars, indentation >= 4, let separator = content.firstIndex(of: ":") {
+                let key = String(content[..<separator]).trimmingCharacters(in: .whitespaces)
+                variables[key] = scalar(String(content[content.index(after: separator)...]))
+                continue
+            }
+            if section == .tasks, indentation == 4, content.hasPrefix("- name:") {
+                flushStep()
+                currentName = scalar(String(content.dropFirst("- name:".count)))
+                continue
+            }
+            if section == .tasks, indentation >= 6 {
+                if content.hasPrefix("ansible.builtin.shell:") || content.hasPrefix("shell:") || content.hasPrefix("command:") {
+                    if let separator = content.firstIndex(of: ":") {
+                        currentCommand = scalar(String(content[content.index(after: separator)...]))
+                    }
+                } else if content.hasPrefix("ignore_errors:") {
+                    currentContinueOnError = scalar(String(content.dropFirst("ignore_errors:".count))) == "true"
+                } else if content.hasPrefix("# MuseTerm delayMilliseconds:") {
+                    currentDelay = Int(scalar(String(content.dropFirst("# MuseTerm delayMilliseconds:".count)))) ?? 0
+                }
+            }
+        }
+        flushStep()
+
+        let targets = hosts.map { host -> TerminalAutomationPlaybookTarget in
+            if host == "selected" { return .selectedTab }
+            if host.hasPrefix("profile:"), let id = UUID(uuidString: String(host.dropFirst("profile:".count))) {
+                return .sshProfile(id)
+            }
+            return .sshProfileName(host)
+        }
+        let playbook = TerminalAutomationPlaybook(
+            title: title,
+            createdAt: now,
+            updatedAt: now,
+            targets: targets,
+            variables: variables,
+            steps: steps
+        ).normalized
+        try playbook.validate()
+        return playbook
+    }
+
+    private static func quote(_ value: String) -> String {
+        let data = try? JSONEncoder().encode(value)
+        return data.flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
+    }
+
+    private static func scalar(_ value: String) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.first == "\"", trimmed.last == "\"",
+           let data = trimmed.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(String.self, from: data) {
+            return decoded
+        }
+        return trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+    }
+}
+
+struct TerminalAutomationPlaybookTestReport: Equatable {
+    let commands: [String]
+    let risks: [TerminalCommandRiskProfile]
+    let errors: [String]
+
+    var isValid: Bool { errors.isEmpty }
+}
+
+enum TerminalAutomationPlaybookRunner {
+    @MainActor
+    static func test(
+        _ playbook: TerminalAutomationPlaybook,
+        sshProfiles: [SSHConnectionProfile]
+    ) -> TerminalAutomationPlaybookTestReport {
+        var errors: [String] = []
+        do {
+            try playbook.validate(availableProfileIDs: Set(sshProfiles.map(\.id)))
+        } catch {
+            errors.append(error.localizedDescription)
+        }
+        let candidate = playbook.normalized
+        let commands = candidate.steps.map { candidate.renderedCommand($0.command) }
+        let risks = commands.map(TerminalCommandRiskAnalyzer.profile(for:))
+        if candidate.targets.contains(where: { target in
+            if case .sshProfileName(let name) = target {
+                return matchingProfiles(for: name, in: sshProfiles).count != 1
+            }
+            return false
+        }) {
+            errors.append(L10n.string("automation.playbook.test.missing_profile"))
+        }
+        return TerminalAutomationPlaybookTestReport(commands: commands, risks: risks, errors: errors)
+    }
+
+    private static func matchingProfiles(
+        for name: String,
+        in sshProfiles: [SSHConnectionProfile]
+    ) -> [SSHConnectionProfile] {
+        sshProfiles.filter {
+            $0.name.caseInsensitiveCompare(name) == .orderedSame
+                || $0.host.caseInsensitiveCompare(name) == .orderedSame
+        }
+    }
+
+    private static func uniquelyMatchingProfile(
+        for name: String,
+        in sshProfiles: [SSHConnectionProfile]
+    ) -> SSHConnectionProfile? {
+        let matches = matchingProfiles(for: name, in: sshProfiles)
+        return matches.count == 1 ? matches[0] : nil
+    }
+
+    private static func safetyRuleSignatures(
+        for commands: [String],
+        customRulesText: String
+    ) -> [String?] {
+        commands.map { SafetyInputAnalyzer.dangerousRule(for: $0, customRulesText: customRulesText)?.localizedName }
+    }
+
+    static func requiresConfirmation(
+        _ playbook: TerminalAutomationPlaybook,
+        report: TerminalAutomationPlaybookTestReport,
+        sshProfiles: [SSHConnectionProfile],
+        selectedTabEnvironment: TerminalEnvironmentKind?
+    ) -> Bool {
+        if report.risks.contains(where: { $0.level != .readOnly }) {
+            return true
+        }
+
+        return playbook.normalized.targets.contains { target in
+            switch target {
+            case .selectedTab:
+                return selectedTabEnvironment == .production
+            case .sshProfile(let id):
+                return sshProfiles.first(where: { $0.id == id })?.environment == .production
+            case .sshProfileName(let name):
+                return uniquelyMatchingProfile(for: name, in: sshProfiles)?.environment == .production
+            }
+        }
+    }
+
+    static func productionTargetCount(
+        _ playbook: TerminalAutomationPlaybook,
+        sshProfiles: [SSHConnectionProfile],
+        selectedTabEnvironment: TerminalEnvironmentKind?
+    ) -> Int {
+        playbook.normalized.targets.reduce(into: 0) { count, target in
+            let isProduction: Bool
+            switch target {
+            case .selectedTab:
+                isProduction = selectedTabEnvironment == .production
+            case .sshProfile(let id):
+                isProduction = sshProfiles.first(where: { $0.id == id })?.environment == .production
+            case .sshProfileName(let name):
+                isProduction = uniquelyMatchingProfile(for: name, in: sshProfiles)?.environment == .production
+            }
+            if isProduction { count += 1 }
+        }
+    }
+
+    @MainActor
+    static func run(
+        _ playbook: TerminalAutomationPlaybook,
+        in workspace: TerminalWorkspace,
+        sshProfiles: [SSHConnectionProfile],
+        completion: @escaping (TerminalAutomationPlaybookRunReport) -> Void
+    ) {
+        let candidate = playbook.normalized
+        let report = test(candidate, sshProfiles: sshProfiles)
+        guard report.isValid else {
+            completion(TerminalAutomationPlaybookRunReport(targetCount: 0, succeeded: 0, failures: report.errors))
+            return
+        }
+        guard let shortcut = try? playbook.terminalShortcut() else {
+            completion(TerminalAutomationPlaybookRunReport(targetCount: 0, succeeded: 0,
+                failures: [L10n.string("automation.playbook.error.invalid_ai_response")]))
+            return
+        }
+
+        let commands = candidate.steps.map { candidate.renderedCommand($0.command) }
+        let approvedSafetyRuleSignatures = safetyRuleSignatures(
+            for: commands,
+            customRulesText: workspace.preferences?.customDangerousCommandRules ?? ""
+        )
+
+        var targets: [TerminalSession] = []
+        var resolutionFailures: [String] = []
+        for target in playbook.normalized.targets {
+            switch target {
+            case .selectedTab:
+                if let tab = workspace.selectedTab { targets.append(tab) }
+                else { resolutionFailures.append(L10n.string("automation.playbook.test.no_selected_tab")) }
+            case .sshProfile(let id):
+                if let profile = sshProfiles.first(where: { $0.id == id }) {
+                    targets.append(workspace.openSSH(profile: profile))
+                } else {
+                    resolutionFailures.append(L10n.format("automation.playbook.error.missing_target", id.uuidString))
+                }
+            case .sshProfileName(let name):
+                if let profile = uniquelyMatchingProfile(for: name, in: sshProfiles) {
+                    targets.append(workspace.openSSH(profile: profile))
+                } else {
+                    resolutionFailures.append(L10n.format("automation.playbook.error.missing_target", name))
+                }
+            }
+        }
+        guard !targets.isEmpty else {
+            completion(TerminalAutomationPlaybookRunReport(targetCount: 0, succeeded: 0, failures: resolutionFailures))
+            return
+        }
+
+        let uniqueTargets = Dictionary(grouping: targets, by: \.id).compactMap(\.value.first)
+        var remaining = uniqueTargets.count
+        var succeeded = 0
+        var failures = resolutionFailures
+        for tab in uniqueTargets {
+            tab.playShortcut(shortcut, onError: { error in
+                failures.append(error.localizedDescription)
+            }, validateStep: {
+                let currentSafetyRuleSignatures = Self.safetyRuleSignatures(
+                    for: commands,
+                    customRulesText: workspace.preferences?.customDangerousCommandRules ?? ""
+                )
+                guard currentSafetyRuleSignatures == approvedSafetyRuleSignatures else {
+                    throw TerminalAIControlError.inputRejected
+                }
+            }, completion: { result in
+                switch result {
+                case .success: succeeded += 1
+                case .failure(let error): failures.append(error.localizedDescription)
+                }
+                remaining -= 1
+                guard remaining == 0 else { return }
+                completion(TerminalAutomationPlaybookRunReport(
+                    targetCount: uniqueTargets.count,
+                    succeeded: succeeded,
+                    failures: failures
+                ))
+            })
+        }
+    }
+}
+
+struct TerminalAutomationPlaybookRunReport: Equatable {
+    let targetCount: Int
+    let succeeded: Int
+    let failures: [String]
+
+    var isSuccess: Bool { failures.isEmpty && succeeded == targetCount }
+}
+
 @MainActor
 enum TerminalShortcutProtectedVault {
     // Legacy format is confined to the read-only importer. This compatibility

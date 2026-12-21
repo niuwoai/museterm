@@ -277,4 +277,27 @@ final class AICommandAssistantTests: XCTestCase {
         preferences.restoreDefaultAppShortcuts()
         XCTAssertEqual(preferences.aiCommandActivation, .doubleControl)
     }
+
+    func testAutomationPlaybookAIParserLoadsReviewableSteps() throws {
+        let response = """
+        Draft:
+        {"title":"Disk check","summary":"Inspect capacity","variables":{"threshold":"80"},"steps":[{"name":"Check","command":"df -h","delayMilliseconds":100,"continueOnError":false}]}
+        """
+
+        let playbook = try TerminalAutomationPlaybookAIResponseParser.parse(response)
+
+        XCTAssertEqual(playbook.title, "Disk check")
+        XCTAssertEqual(playbook.summary, "Inspect capacity")
+        XCTAssertEqual(playbook.variables["threshold"], "80")
+        XCTAssertEqual(playbook.steps.count, 1)
+        XCTAssertEqual(playbook.steps.first?.delayMilliseconds, 100)
+    }
+
+    func testAutomationPlaybookAIParserRejectsEmptySteps() {
+        XCTAssertThrowsError(try TerminalAutomationPlaybookAIResponseParser.parse(
+            "{\"title\":\"Empty\",\"steps\":[]}"
+        )) { error in
+            XCTAssertEqual(error as? TerminalAutomationPlaybookError, .invalidAIResponse)
+        }
+    }
 }
