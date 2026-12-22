@@ -53,15 +53,19 @@ nonisolated enum MCPToolPermission: String, Codable, CaseIterable, Sendable {
     case playbookDraft = "playbook.draft"
     case secretGenerate = "secret.generate"
     case secretList = "secret.list"
+    case secretRequest = "secret.request"
+    case secretRunInTab = "secret.run_in_tab"
     case secretUse = "secret.use"
     case secretCapture = "secret.capture"
 
-    /// Everything the pre-token stdio bridge could do. Secret use and capture
-    /// are deliberately absent: an old pairing must not silently gain them.
+    /// Everything the pre-token stdio bridge could do, plus the human-approved
+    /// vault metadata / request / tab-injection collaboration tools.
+    /// `secretUse` and `secretCapture` remain deliberately absent: an old
+    /// pairing must not silently gain template-executor or K8s capture access.
     static let legacyDefaults: Set<MCPToolPermission> = [
         .tabMetadata, .tabContent, .terminalControl,
         .recordingMetadata, .recordingSteps, .recordingPlayback, .recordingEdit,
-        .secretGenerate
+        .secretGenerate, .secretList, .secretRequest, .secretRunInTab
     ]
 
     static func required(forAction action: String) -> Set<MCPToolPermission>? {
@@ -91,6 +95,12 @@ nonisolated enum MCPToolPermission: String, Codable, CaseIterable, Sendable {
             return [.playbookDraft]
         case "secret_generate":
             return [.secretGenerate]
+        case "secret_list":
+            return [.secretList]
+        case "secret_request":
+            return [.secretRequest]
+        case "secret_run_in_tab":
+            return [.secretRunInTab]
         case "secret_use":
             return [.secretUse]
         case "secret_capture_kubernetes":

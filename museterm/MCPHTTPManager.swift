@@ -104,6 +104,9 @@ final class MCPHTTPManager: ObservableObject {
             ("renew_tab_control", "Renew the AI lease."),
             ("resume_tab_control", "Atomically resume a naturally expired AI lease for the same MCP connection when no human unlocked or typed in the tab."),
             ("release_tab", "Release the AI lease."),
+            ("secret_list", "List secret names and opaque references (muse-secret-ref:<uuid>) stored in MuseTerm's vault without returning plaintext."),
+            ("secret_request", "Prompt the user inside MuseTerm to select, enter, or generate a secret and return only its reference."),
+            ("secret_run_in_tab", "Run a command with {{PLACEHOLDER}} secret slots in an owned terminal tab after human approval and Touch ID, with dynamic output redaction."),
             ("secret_use", "Run a registered operation template with secret references."),
             ("secret_capture_kubernetes", "Request one named Kubernetes Secret field as a local reference.")
         ]
@@ -137,6 +140,34 @@ final class MCPHTTPManager: ObservableObject {
                     "tab": .object(["type": .string("string"), "description": .string("Explicit tab UUID from list_tabs.")]),
                     "key": .object(["type": .string("string"), "description": .string("Named key such as ctrl-c, tab, escape, arrows, or standalone enter.")]),
                     "idempotency_key": .object(["type": .string("string"), "description": .string("Optional retry key (1-128 printable ASCII chars) to prevent duplicate key presses.")])
+                ])
+            ])
+        case "secret_list":
+            return .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "query": .object(["type": .string("string"), "description": .string("Optional case-insensitive substring filter on secret name.")])
+                ])
+            ])
+        case "secret_request":
+            return .object([
+                "type": .string("object"),
+                "required": .array([.string("name")]),
+                "properties": .object([
+                    "name": .object(["type": .string("string"), "description": .string("Suggested secret name, e.g. SSO_CLIENT_SECRET.")]),
+                    "purpose": .object(["type": .string("string"), "description": .string("Short explanation shown to the user inside MuseTerm.")])
+                ])
+            ])
+        case "secret_run_in_tab":
+            return .object([
+                "type": .string("object"),
+                "required": .array([.string("tab"), .string("command"), .string("bindings")]),
+                "properties": .object([
+                    "tab": .object(["type": .string("string"), "description": .string("Explicit tab UUID from list_tabs.")]),
+                    "command": .object(["type": .string("string"), "description": .string("Command template with {{SLOT}} placeholders.")]),
+                    "bindings": .object(["type": .string("object"), "description": .string("Map each placeholder slot to a muse-secret-ref:<uuid> string or {reference, encoding}.")]),
+                    "submit": .object(["type": .string("boolean"), "default": .bool(true)]),
+                    "purpose": .object(["type": .string("string")])
                 ])
             ])
         case "resume_tab_control":
@@ -192,6 +223,32 @@ final class MCPHTTPManager: ObservableObject {
         body["shortcut"] = string("shortcut")
         body["leaseID"] = string("lease_id") ?? string("leaseID")
         body["controlID"] = string("controlID") ?? record.id.uuidString
+        if name == "secret_list" {
+            body["secretQuery"] = string("query")
+        } else if name == "secret_request" {
+            body["secretName"] = string("name")
+            body["secretPurpose"] = string("purpose")
+            body["secretExpiresAt"] = Date().addingTimeInterval(120).timeIntervalSince1970
+        } else if name == "secret_run_in_tab" {
+            body["secretCommand"] = string("command")
+            body["secretPurpose"] = string("purpose")
+            if case .object(let rawBindings) = arguments["bindings"] {
+                var refs: [String: String] = [:]
+                var encodings: [String: String] = [:]
+                for (slot, value) in rawBindings {
+                    if let ref = value.string {
+                        refs[slot] = ref
+                    } else if case .object(let obj) = value, let ref = obj["reference"]?.string {
+                        refs[slot] = ref
+                        if let enc = obj["encoding"]?.string { encodings[slot] = enc }
+                    }
+                }
+                body["secretBindings"] = refs
+                if !encodings.isEmpty { body["secretSlotEncodings"] = encodings }
+            }
+            if body["submit"] == nil { body["submit"] = true }
+            body["secretExpiresAt"] = Date().addingTimeInterval(120).timeIntervalSince1970
+        }
         if ["input", "send_text", "send_key", "send_mouse", "takeover_tab", "renew_tab_control", "resume_tab_control", "release_tab"].contains(name) {
             body["expiresAt"] = Date().addingTimeInterval(30).timeIntervalSince1970
         }
@@ -209,7 +266,10 @@ final class MCPHTTPManager: ObservableObject {
                 catch { NSLog("MuseTerm HTTP request cleanup failed (%ld)", (error as NSError).code) }
             }
         }
-        let deadline = ContinuousClock.now + .seconds(30)
+        let waitDuration: Duration = ["secret_request", "secret_run_in_tab", "secret_use"].contains(name)
+            ? .seconds(125)
+            : .seconds(30)
+        let deadline = ContinuousClock.now + waitDuration
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
             if let data = try? Data(contentsOf: responseFile) {
@@ -218,6 +278,24 @@ final class MCPHTTPManager: ObservableObject {
                     var payload: [String: MCPHTTPJSON] = ["action": .string(name), "ok": .bool(response.ok)]
                     if let message = response.message { payload["text"] = .string(message) }
                     if let error = response.error { payload["error"] = .string(error) }
+                    if let secretRef = response.secretReference { payload["reference"] = .string(secretRef) }
+                    if let secretName = response.secretName { payload["name"] = .string(secretName) }
+                    if let status = response.secretOperationStatus { payload["status"] = .string(status) }
+                    if let redacted = response.secretRedactedCommand { payload["redactedCommand"] = .string(redacted) }
+                    if let bindingsUsed = response.secretBindingsUsed {
+                        payload["bindingsUsed"] = .array(bindingsUsed.map { .string($0) })
+                    }
+                    if let secrets = response.secrets {
+                        payload["secrets"] = .array(secrets.map { item in
+                            .object([
+                                "id": .string(item.id),
+                                "name": .string(item.name),
+                                "reference": .string(item.reference),
+                                "source": .string(item.source),
+                                "valueType": .string(item.valueType)
+                            ])
+                        })
+                    }
                     if let submitted = response.submitted { payload["submitted"] = .bool(submitted) }
                     if let deduplicated = response.deduplicated { payload["deduplicated"] = .bool(deduplicated) }
                     if let aiControlled = response.aiControlled { payload["aiControlled"] = .bool(aiControlled) }

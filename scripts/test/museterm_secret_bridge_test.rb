@@ -124,8 +124,75 @@ cases = {
   'cli_plaintext_is_rejected_before_queueing' => lambda do |env, script, tools|
     out, err, status = Open3.capture3(env, RUBY, script, 'input', '--timeout', '0.25', TOKEN)
     assert(!status.success? && err.include?('secret_plaintext_rejected'), 'write was not rejected')
+    assert(err.include?('secret_run_in_tab'), 'rejection did not guide caller to secret_run_in_tab')
     assert(!([out, err].any? { |text| text.include?(TOKEN) }), 'CLI response echoed the value')
     assert(Dir.empty?(File.join(tools, 'requests')), 'write left a request file')
+  end,
+  'mcp_secret_list_returns_metadata_only' => lambda do |env, script, tools|
+    exchange(env, script, tools) do |stdin, stdout, root|
+      call(stdin, 6, 'secret_list', 'query' => 'SSO')
+      path = first_request(root)
+      request = JSON.parse(File.read(path))
+      assert(request['action'] == 'secret_list' && request['secretQuery'] == 'SSO', 'wrong secret_list request')
+      response = File.join(root, 'responses', "#{request.fetch('id')}.json")
+      File.write(response, JSON.generate(
+        'ok' => true,
+        'secrets' => [{ 'id' => '1', 'name' => 'SSO_CLIENT_SECRET', 'reference' => REFERENCE, 'source' => 'manual', 'valueType' => 'text' }]
+      ))
+      reply = read_reply(stdout)
+      parsed = JSON.parse(reply.fetch('result').fetch('content').first.fetch('text'))
+      assert(parsed.fetch('secrets').length == 1 && parsed['secrets'][0]['reference'] == REFERENCE, 'secret_list payload mismatch')
+    end
+  end,
+  'mcp_secret_request_rejects_value_and_returns_reference' => lambda do |env, script, tools|
+    exchange(env, script, tools) do |stdin, stdout, root|
+      call(stdin, 7, 'secret_request', 'name' => 'SSO_CLIENT_SECRET', 'value' => TOKEN)
+      reply = read_reply(stdout)
+      assert(reply.fetch('error').fetch('message') == 'invalid_secret_request', 'secret_request did not reject value field')
+      call(stdin, 8, 'secret_request', 'name' => 'SSO_CLIENT_SECRET', 'purpose' => 'Patch tbcompat-sso')
+      path = first_request(root)
+      request = JSON.parse(File.read(path))
+      assert(request['action'] == 'secret_request' && request['secretPurpose'] == 'Patch tbcompat-sso', 'wrong secret_request payload')
+      response = File.join(root, 'responses', "#{request.fetch('id')}.json")
+      File.write(response, JSON.generate('ok' => true, 'secretName' => 'SSO_CLIENT_SECRET', 'secretReference' => REFERENCE, 'secretOperationStatus' => 'created'))
+      reply = read_reply(stdout)
+      parsed = JSON.parse(reply.fetch('result').fetch('content').first.fetch('text'))
+      assert(parsed == { 'status' => 'created', 'name' => 'SSO_CLIENT_SECRET', 'reference' => REFERENCE }, 'unexpected secret_request result')
+    end
+  end,
+  'mcp_secret_run_in_tab_allows_placeholders_and_blocks_sneaked_plaintext' => lambda do |env, script, tools|
+    tab_uuid = SecureRandom.uuid
+    exchange(env, script, tools) do |stdin, stdout, root|
+      cmd = %q(kubectl -n tbcompat patch secret tbcompat-sso --type=merge -p '{"stringData":{"SSO_CLIENT_SECRET":"{{SSO_CLIENT_SECRET}}"}}')
+      call(stdin, 9, 'secret_run_in_tab',
+           'tab' => tab_uuid,
+           'command' => cmd,
+           'bindings' => { 'SSO_CLIENT_SECRET' => { 'reference' => REFERENCE, 'encoding' => 'json_string' } },
+           'purpose' => 'Update SSO secret')
+      path = first_request(root)
+      request = JSON.parse(File.read(path))
+      assert(request['action'] == 'secret_run_in_tab', 'wrong secret_run_in_tab action')
+      assert(request['secretBindings'] == { 'SSO_CLIENT_SECRET' => REFERENCE }, 'wrong secretBindings')
+      assert(request['secretSlotEncodings'] == { 'SSO_CLIENT_SECRET' => 'json_string' }, 'wrong secretSlotEncodings')
+      response = File.join(root, 'responses', "#{request.fetch('id')}.json")
+      File.write(response, JSON.generate(
+        'ok' => true,
+        'tabID' => tab_uuid,
+        'submitted' => true,
+        'secretOperationStatus' => 'sent',
+        'secretBindingsUsed' => ['SSO_CLIENT_SECRET'],
+        'secretRedactedCommand' => %q(kubectl -n tbcompat patch secret tbcompat-sso --type=merge -p '{"stringData":{"SSO_CLIENT_SECRET":"[REDACTED]"}}')
+      ))
+      reply = read_reply(stdout)
+      parsed = JSON.parse(reply.fetch('result').fetch('content').first.fetch('text'))
+      assert(parsed['status'] == 'sent' && parsed['submitted'] == true, 'unexpected secret_run_in_tab response')
+
+      # Sneaking a real secret alongside a declared slot must be rejected before queueing.
+      sneaked = %q(kubectl -n tbcompat patch secret tbcompat-sso -p '{"stringData":{"SSO_CLIENT_SECRET":"{{SSO_CLIENT_SECRET}}","EXTRA_SECRET":"leaked_value_999"}}')
+      call(stdin, 10, 'secret_run_in_tab', 'tab' => tab_uuid, 'command' => sneaked, 'bindings' => { 'SSO_CLIENT_SECRET' => REFERENCE })
+      sneaked_reply = read_reply(stdout)
+      assert(sneaked_reply.fetch('error').fetch('message').include?('secret_plaintext_rejected'), 'sneaked plaintext was not rejected')
+    end
   end
 }
 

@@ -48,6 +48,8 @@
 "permission.playbook.draft" = "Submit playbook drafts";
 "permission.secret.generate" = "Generate secret references";
 "permission.secret.list" = "List secret references";
+"permission.secret.request" = "Request secrets in MuseTerm";
+"permission.secret.run_in_tab" = "Approve & run secret commands in tab";
 "permission.secret.use" = "Controlled secret use";
 "permission.secret.capture" = "Capture remote secrets";
 "recordings.title" = "Recording scope";

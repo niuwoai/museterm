@@ -18,6 +18,7 @@ final class TerminalRuntimeInputQueue {
         let deferControlEpoch: Bool
         let isMouseEvent: Bool
         let isBuiltInSSHTrackingHook: Bool
+        let isApprovedSecretInjection: Bool
         let inputTimeout: TimeInterval?
         let completion: ((Result<Void, Error>) -> Void)?
         var bracketedPaste = false
@@ -93,7 +94,8 @@ final class TerminalRuntimeInputQueue {
         let bytes = Array(text.utf8)
         var item = Pending(bytes: bytes, validationBytes: bytes, source: .human, owner: nil,
                            generation: info.generation, controlEpoch: info.controlEpoch, deferControlEpoch: false,
-                           isMouseEvent: false, isBuiltInSSHTrackingHook: false, inputTimeout: nil, completion: completion)
+                           isMouseEvent: false, isBuiltInSSHTrackingHook: false, isApprovedSecretInjection: false,
+                           inputTimeout: nil, completion: completion)
         item.bracketedPaste = bracketed
         pendingBytes += item.ordinaryByteCount
         pending.append(item)
@@ -112,6 +114,7 @@ final class TerminalRuntimeInputQueue {
 
     func enqueueWithError(_ bytes: [UInt8], source: TerminalRuntimeInputSource, owner: String?, validationBytes: [UInt8]? = nil,
                           isMouseEvent: Bool = false, placeAheadOfPending: Bool = false, isBuiltInSSHTrackingHook: Bool = false,
+                          isApprovedSecretInjection: Bool = false,
                           inputTimeout: TimeInterval? = nil,
                           completion: ((Result<Void, Error>) -> Void)? = nil) -> Error? {
         guard !stopped else { return TerminalRuntimeConnectionError.cancelled }
@@ -122,11 +125,16 @@ final class TerminalRuntimeInputQueue {
               pendingBytes + bytes.count <= TerminalRuntimeLimits.maximumFrameBytes,
               pending.count < Self.maximumRequests else { return TerminalAIControlError.inputQueueFull }
         let validation = validationBytes ?? bytes
-        guard !validation.isEmpty, validation.count <= bytes.count else { return TerminalAIControlError.inputRejected }
-        guard validation == bytes || (source == .human && (
-            bytes == EscapeSequences.bracketedPasteStart + validation + EscapeSequences.bracketedPasteEnd
-                || TerminalGalleryProtocol.matchesRedactedValidation(bytes, validation: validation)
-        )) else { return TerminalAIControlError.inputRejected }
+        guard !validation.isEmpty else { return TerminalAIControlError.inputRejected }
+        if !isApprovedSecretInjection {
+            guard validation.count <= bytes.count else { return TerminalAIControlError.inputRejected }
+            guard validation == bytes || (source == .human && (
+                bytes == EscapeSequences.bracketedPasteStart + validation + EscapeSequences.bracketedPasteEnd
+                    || TerminalGalleryProtocol.matchesRedactedValidation(bytes, validation: validation)
+            )) else { return TerminalAIControlError.inputRejected }
+        } else {
+            guard source == .ai, validationBytes != nil else { return TerminalAIControlError.inputRejected }
+        }
         guard !placeAheadOfPending || (source == .human
             && TerminalGalleryProtocol.matchesRedactedValidation(bytes, validation: validation)) else { return TerminalAIControlError.inputRejected }
         // An AI write is checked against the lease at send time, not enqueue
@@ -136,6 +144,7 @@ final class TerminalRuntimeInputQueue {
         let item = Pending(bytes: bytes, validationBytes: validation, source: source, owner: owner, generation: info.generation,
             controlEpoch: info.controlEpoch, deferControlEpoch: source == .ai, isMouseEvent: isMouseEvent,
             isBuiltInSSHTrackingHook: isBuiltInSSHTrackingHook,
+            isApprovedSecretInjection: isApprovedSecretInjection,
             inputTimeout: inputTimeout,
             completion: completion)
         if placeAheadOfPending { pending.insert(item, at: active ? 1 : 0) }

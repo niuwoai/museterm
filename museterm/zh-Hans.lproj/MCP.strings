@@ -48,6 +48,8 @@
 "permission.playbook.draft" = "提交剧本草稿";
 "permission.secret.generate" = "生成密钥引用";
 "permission.secret.list" = "列出密钥引用";
+"permission.secret.request" = "请求在 MuseTerm 录入/选择密钥";
+"permission.secret.run_in_tab" = "审批并在标签中带密钥执行";
 "permission.secret.use" = "受控使用密钥";
 "permission.secret.capture" = "收取远端密钥";
 "recordings.title" = "录制范围";

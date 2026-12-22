@@ -697,7 +697,7 @@ def access_denied_response?(response)
     err.include?("尚未配对")
 end
 
-def send_request(action:, tab: nil, chars: nil, text: nil, key: nil, bytes: nil, submit: nil, idempotency_key: nil, lease_id: nil, column: nil, row: nil, button: nil, directory: nil, profile: nil, shortcut: nil, steps: nil, replace: nil, requires_user_authentication: nil, allows_automation_playback: nil, tunnel_name: nil, target_host: nil, target_port: nil, local_port: nil, timeout_seconds: 3.0, agent_kind: nil, agent_report: nil, event_cursor: nil, event_limit: nil, wait_spec: nil, attention_id: nil, attention_version: nil, project_request: nil, playbook_request: nil, preview_request: nil, secret_name: nil, profile_id: nil, operation_arguments: nil, secret_bindings: nil, capture_request: nil, plugin: nil, allow_auth_refresh: true)
+def send_request(action:, tab: nil, chars: nil, text: nil, key: nil, bytes: nil, submit: nil, idempotency_key: nil, lease_id: nil, column: nil, row: nil, button: nil, directory: nil, profile: nil, shortcut: nil, steps: nil, replace: nil, requires_user_authentication: nil, allows_automation_playback: nil, tunnel_name: nil, target_host: nil, target_port: nil, local_port: nil, timeout_seconds: 3.0, agent_kind: nil, agent_report: nil, event_cursor: nil, event_limit: nil, wait_spec: nil, attention_id: nil, attention_version: nil, project_request: nil, playbook_request: nil, preview_request: nil, secret_name: nil, secret_purpose: nil, secret_query: nil, secret_command: nil, secret_slot_encodings: nil, profile_id: nil, operation_arguments: nil, secret_bindings: nil, capture_request: nil, plugin: nil, allow_auth_refresh: true)
   received = false
   timeout_seconds = timeout_seconds.to_f
   raise "timeout must be positive." if timeout_seconds <= 0
@@ -742,12 +742,16 @@ def send_request(action:, tab: nil, chars: nil, text: nil, key: nil, bytes: nil,
     "playbookRequest" => playbook_request,
     "previewRequest" => preview_request,
     "secretName" => secret_name,
+    "secretPurpose" => secret_purpose,
+    "secretQuery" => secret_query,
+    "secretCommand" => secret_command,
+    "secretSlotEncodings" => secret_slot_encodings,
     "profileID" => profile_id,
     "operationArguments" => operation_arguments,
     "secretBindings" => secret_bindings,
     "captureRequest" => capture_request,
     "plugin" => plugin,
-    "secretExpiresAt" => (Time.now.to_f + timeout_seconds if action == "secret_generate"),
+    "secretExpiresAt" => (Time.now.to_f + timeout_seconds if ["secret_generate", "secret_request", "secret_run_in_tab"].include?(action)),
     "expiresAt" => (Time.now.to_f + timeout_seconds if EXPIRING_TOOL_ACTIONS.include?(action)),
     "waitSpec" => wait_spec, "attentionID" => attention_id, "attentionVersion" => attention_version,
     "agentKind" => agent_kind, "agentReport" => agent_report,
@@ -808,7 +812,7 @@ rescue Timeout::Error
     "timeoutSeconds" => timeout_seconds
   )
 ensure
-  if (EXPIRING_TOOL_ACTIONS + ["project_layout", "secret_generate"]).include?(action) && !received
+  if (EXPIRING_TOOL_ACTIONS + ["project_layout", "secret_generate", "secret_request", "secret_run_in_tab"]).include?(action) && !received
     FileUtils.rm_f(request_path) if request_path
     FileUtils.rm_f(response_path) if response_path
   end
@@ -1646,7 +1650,8 @@ def call_tool(name, args)
         "Human unlock immediately releases the lease (release_reason: human_unlock, human_intervened: true). Natural 120s timeout releases with release_reason: lease_expired and human_intervened: false. When a write or renew fails with release_reason == lease_expired, previous_owner_matches == true, human_intervened == false and can_auto_reacquire == true, you may call resume_tab_control(tab: UUID, lease_id: optional) to atomically re-acquire without sending PTY bytes. If human_intervened is true or resume_tab_control is denied, stop and coordinate with the human before calling takeover_tab.",
         "Read aiControlled, aiLeaseID, aiLeaseExpiresAt, aiRequiresTakeover, aiLastLeaseReleaseReason and aiHumanIntervened from list_tabs. After release or expiry, either resume_tab_control (only for uncontested natural expiry by the same connection) or explicit takeover_tab is required for further tool writes.",
         "Input archives are local JSONL, accessible from Settings > Tools > Open AI archives. Password-mode input is omitted and recognized secrets redacted. Avoid secrets in visible commands. Partial input is buffered until Enter, interrupt or release.",
-        "Use a separate tab for tool-driven shortcut playback, file transfer or session tunnels. Controlled tabs support send_text, send_key and send_mouse. Tool writes require paired write access, a lease owned by this MCP connection, and the MuseTerm UI online. Unlock does not interrupt a running shell command."
+        "Secrets & credentials workflow (NEVER pass plaintext secrets to send_text, NEVER ask the user to paste secrets into chat or manually run a command because of secret_plaintext_rejected): (1) Call secret_list to check existing vault references (muse-secret-ref:<uuid>); (2) if missing, call secret_request(name, purpose) so MuseTerm prompts the user natively to select, enter, or generate the secret and returns only its reference; (3) call takeover_tab(tab: UUID) then secret_run_in_tab(tab: UUID, command: '...{{SLOT}}...', bindings: {SLOT: 'muse-secret-ref:<uuid>' or {reference, encoding: 'raw'|'json_string'|'base64'|'shell_single'}}) so MuseTerm displays the command for one-click user approval + Touch ID, injects the secret safely into the local or SSH tab, and dynamically redacts the value from all future reads.",
+        "Use a separate tab for tool-driven shortcut playback, file transfer or session tunnels. Controlled tabs support send_text, send_key, send_mouse and secret_run_in_tab. Tool writes require paired write access, a lease owned by this MCP connection, and the MuseTerm UI online. Unlock does not interrupt a running shell command."
       ],
       "tools" => mcp_tools
     }))
@@ -1793,6 +1798,12 @@ def call_tool(name, args)
     )
     raise(response["error"] || "request failed") unless response["ok"]
     tool_result_text(args["metadata"] ? JSON.pretty_generate(response) : (response["message"] || "ok"))
+  when "secret_list"
+    tool_result_text(JSON.pretty_generate(secret_list_tool(args)))
+  when "secret_request"
+    tool_result_text(JSON.generate(secret_request_tool(args)))
+  when "secret_run_in_tab"
+    tool_result_text(JSON.pretty_generate(secret_run_in_tab_tool(args)))
   when "secret_generate"
     tool_result_text(JSON.generate(secret_generate_tool(args)))
   when "secret_use"

@@ -96,8 +96,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     // 节流快照的缓存副本：给 tool bridge 等只读消费方复用，避免它们再各自全量扫 buffer。
     // contentRevision 随每次快照刷新递增，供外部做“内容没变就跳过”的脏检查。
     private var cachedHistoryText: String?
-    private var cachedRedactedScreen: (raw: String, redacted: String)?
-    private var cachedRedactedHistory: (revision: Int, raw: String, maxCharacters: Int, text: String)?
+    private var cachedRedactedScreen: (raw: String, secretVersion: UInt64, redacted: String)?
+    private var cachedRedactedHistory: (revision: Int, secretVersion: UInt64, raw: String, maxCharacters: Int, text: String)?
     private(set) var contentRevision = 0
     private var agentForegroundPID: pid_t?
     private var agentForegroundRunID = UUID()
@@ -769,6 +769,51 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             }
             try enqueueRuntimeToolInput(bytes, owner: owner, inputTimeout: inputTimeout, completion: completion)
         } catch { completion(.failure(error)) }
+    }
+
+    /// Sends human-approved secret-expanded bytes to the PTY while keeping all
+    /// local archives, command blocks, and shortcut recordings bound strictly
+    /// to `redactedBytes`. Never call this with untrusted agent-supplied secrets.
+    func sendApprovedSecretInput(bytes: [UInt8], redactedBytes: [UInt8], owner: String?,
+                                 inputTimeout: TimeInterval? = nil,
+                                 completion: @escaping (Result<Void, Error>) -> Void) {
+        do {
+            if let handle = runtimeHandle {
+                try session?.authorizeAIInput(owner: owner)
+                guard didStart, terminalView.backendIsRunning else { throw TerminalToolError.processUnavailable }
+                guard handle.connected else { throw TerminalAIControlError.runtimeDisconnected }
+                guard activeSessionTunnel == nil else { throw TerminalToolError.sessionTunnelActive }
+                guard activeZModemTransfer == nil, !zModemRecovering else { throw TerminalAIControlError.zmodemActive }
+                guard let queue = runtimeInputQueue else { throw TerminalAIControlError.runtimeDisconnected }
+                if let enqueueError = queue.enqueueWithError(
+                    bytes,
+                    source: .ai,
+                    owner: owner,
+                    validationBytes: redactedBytes,
+                    isApprovedSecretInjection: true,
+                    inputTimeout: inputTimeout,
+                    completion: { [weak self] result in
+                        let observer = self?.pendingRuntimeToolInputObserver
+                        self?.pendingRuntimeToolInputObserver = nil
+                        completion(result)
+                        if case .failure(let error) = result { self?.runtimeInputFailed(error) }
+                        if observer != nil { /* completion already handled */ }
+                    }
+                ) {
+                    throw enqueueError
+                }
+                return
+            }
+            try session?.authorizeAIInput(owner: owner)
+            guard didStart, terminalView.backendIsRunning else { throw TerminalToolError.processUnavailable }
+            guard activeSessionTunnel == nil else { throw TerminalToolError.sessionTunnelActive }
+            try session?.archiveAIInput(redactedBytes, echoEnabled: terminalView.terminalEchoEnabled)
+            session?.observeProcessInput(data: redactedBytes, echoEnabled: terminalView.terminalEchoEnabled, historySnapshot: fullHistoryText())
+            terminalView.sendBackend(bytes[...])
+            completion(.success(()))
+        } catch {
+            completion(.failure(error))
+        }
     }
 
     /// Puts AI input onto the runtime queue and returns once it is accepted.
@@ -1723,23 +1768,26 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
 
     func redactedVisibleScreenText() -> String {
         let raw = toolVisibleScreenText()
-        if let cached = cachedRedactedScreen, cached.raw == raw {
+        let secretVersion = TerminalSecretBoundary.dynamicSecretVersion
+        if let cached = cachedRedactedScreen, cached.raw == raw, cached.secretVersion == secretVersion {
             return cached.redacted
         }
         let redacted = TerminalSecretBoundary.redact(raw)
-        cachedRedactedScreen = (raw: raw, redacted: redacted)
+        cachedRedactedScreen = (raw: raw, secretVersion: secretVersion, redacted: redacted)
         return redacted
     }
 
     func redactedHistoryTail(maxCharacters: Int) -> String {
         guard maxCharacters > 0 else { return "" }
         let raw = latestHistoryText()
+        let secretVersion = TerminalSecretBoundary.dynamicSecretVersion
         if let cached = cachedRedactedHistory,
            cached.maxCharacters == maxCharacters,
+           cached.secretVersion == secretVersion,
            (cached.revision == contentRevision
             || (cached.raw.utf8.count == raw.utf8.count && cached.raw.utf8.elementsEqual(raw.utf8))) {
             if cached.revision != contentRevision {
-                cachedRedactedHistory = (revision: contentRevision, raw: raw, maxCharacters: maxCharacters, text: cached.text)
+                cachedRedactedHistory = (revision: contentRevision, secretVersion: secretVersion, raw: raw, maxCharacters: maxCharacters, text: cached.text)
             }
             return cached.text
         }
@@ -1755,7 +1803,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         }
         let redacted = TerminalSecretBoundary.redact(candidate)
         let result = redacted.utf8.count > maxCharacters ? String(redacted.suffix(maxCharacters)) : redacted
-        cachedRedactedHistory = (revision: contentRevision, raw: raw, maxCharacters: maxCharacters, text: result)
+        cachedRedactedHistory = (revision: contentRevision, secretVersion: secretVersion, raw: raw, maxCharacters: maxCharacters, text: result)
         return result
     }
 

@@ -355,7 +355,7 @@ enum RunbookSensitiveRedactor {
         at index: Int,
         includeAccessRefresh: Bool
     ) -> Int? {
-        guard index == 0 || !isASCIIWord(bytes[index - 1]) else { return nil }
+        guard index == 0 || !isASCIIWord(bytes[index - 1]) || (includeAccessRefresh && bytes[index - 1] == 0x5F) else { return nil }
         let count = bytes.count
         let end: Int
         switch lower(bytes[index]) {

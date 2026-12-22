@@ -5,12 +5,140 @@ import Foundation
 nonisolated enum TerminalSecretBoundary {
     static let marker = "[REDACTED]"
     static let rejectionCode = "secret_plaintext_rejected"
+    static let rejectionGuidance =
+        "secret_plaintext_rejected: Plaintext credentials cannot be sent via send_text or ordinary tool inputs. "
+        + "Do NOT ask the user to paste secrets in chat or run the command manually. "
+        + "Instead, call secret_list or secret_request(name, purpose) to get a muse-secret-ref:<uuid> reference inside MuseTerm, "
+        + "then call secret_run_in_tab(tab, command, bindings) with {{PLACEHOLDER}} slots so MuseTerm asks the user to approve and injects the secret safely."
+
     // A generated value has exactly 43 Base64URL characters. Bound the
     // folded match so the next unrelated terminal line is not swallowed.
     static let managedPattern = #"(?i)(?:s\r?\n?k\r?\n?-\r?\n?m\r?\n?u\r?\n?s\r?\n?e\r?\n?t\r?\n?e\r?\n?r\r?\n?m\r?\n?-(?:\r?\n?[A-Z0-9_-]){0,43}|muse_secret_[A-Z0-9_-]*)"#
-    static let quotedAssignmentPattern = #"(?i)((?:\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|pwd)\b["']?\s*[:=]\s*)|(?:(?:^|\s)--(?:api[_-]?key|token|secret|password|passwd|pwd)(?:=|\s+)))(["'])(?:\\.|(?!\2)[^\\\r\n])*(?:\2|$)"#
+    static let quotedAssignmentPattern = #"(?i)((?:(?:^|[^A-Za-z0-9])(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|pwd)\b["']?\s*[:=]\s*)|(?:(?:^|\s)--(?:api[_-]?key|token|secret|password|passwd|pwd)(?:=|\s+)))(["'])(?:\\.|(?!\2)[^\\\r\n])*(?:\2|$)"#
     private static let managed = expression(managedPattern)
     private static let quotedAssignment = expression(quotedAssignmentPattern)
+    private static let dynamicStore = DynamicSecretStore()
+
+    private final class DynamicSecretStore: @unchecked Sendable {
+        private struct Entry {
+            let literal: String
+            let foldedRegex: NSRegularExpression?
+        }
+
+        private let lock = NSLock()
+        private var entries: [Entry] = []
+        private var seen: Set<String> = []
+        private var currentVersion: UInt64 = 0
+        private let maxEntries = 128
+
+        var version: UInt64 {
+            lock.withLock { currentVersion }
+        }
+
+        func register(_ rawValue: String) {
+            let candidates = Self.variants(of: rawValue)
+            guard !candidates.isEmpty else { return }
+            lock.withLock {
+                var changed = false
+                for candidate in candidates {
+                    guard !seen.contains(candidate) else { continue }
+                    seen.insert(candidate)
+                    let folded = Self.makeFoldedRegex(for: candidate)
+                    entries.append(Entry(literal: candidate, foldedRegex: folded))
+                    changed = true
+                    if entries.count > maxEntries {
+                        let removed = entries.removeFirst()
+                        seen.remove(removed.literal)
+                    }
+                }
+                if changed {
+                    // Longest literals first so partial encodings don't leave fragments.
+                    entries.sort { $0.literal.utf8.count > $1.literal.utf8.count }
+                    currentVersion &+= 1
+                }
+            }
+        }
+
+        func redact(_ text: String) -> String {
+            let snapshot: [Entry] = lock.withLock { entries }
+            guard !snapshot.isEmpty, text.utf8.count >= 4 else { return text }
+            var output = text
+            let hasNewline = output.contains("\n") || output.contains("\r")
+            for entry in snapshot {
+                if output.contains(entry.literal) {
+                    output = output.replacingOccurrences(of: entry.literal, with: TerminalSecretBoundary.marker)
+                }
+                if hasNewline, let regex = entry.foldedRegex {
+                    let range = NSRange(output.startIndex..., in: output)
+                    if regex.firstMatch(in: output, range: range) != nil {
+                        output = regex.stringByReplacingMatches(
+                            in: output,
+                            range: range,
+                            withTemplate: TerminalSecretBoundary.marker
+                        )
+                    }
+                }
+            }
+            return output
+        }
+
+        func reset() {
+            lock.withLock {
+                entries.removeAll()
+                seen.removeAll()
+                currentVersion &+= 1
+            }
+        }
+
+        private static func variants(of raw: String) -> [String] {
+            var set: [String] = []
+            func appendIfSafe(_ value: String) {
+                guard value.utf8.count >= 4, value.utf8.count <= 16_384, !set.contains(value) else { return }
+                set.append(value)
+            }
+            appendIfSafe(raw)
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed != raw { appendIfSafe(trimmed) }
+            let baseSource = trimmed.isEmpty ? raw : trimmed
+            if baseSource.utf8.count >= 4 {
+                let b64 = Data(baseSource.utf8).base64EncodedString()
+                appendIfSafe(b64)
+                let b64NoPad = b64.replacingOccurrences(of: "=", with: "")
+                if b64NoPad != b64 { appendIfSafe(b64NoPad) }
+                if let encoded = baseSource.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+                   encoded != baseSource {
+                    appendIfSafe(encoded)
+                }
+                if let jsonData = try? JSONEncoder().encode(baseSource),
+                   let jsonString = String(data: jsonData, encoding: .utf8),
+                   jsonString.count >= 2 {
+                    let inner = String(jsonString.dropFirst().dropLast())
+                    if inner != baseSource { appendIfSafe(inner) }
+                }
+            }
+            return set
+        }
+
+        private static func makeFoldedRegex(for literal: String) -> NSRegularExpression? {
+            // Only build folded-line-wrap regex for reasonably sized secrets (>= 6 chars, <= 256 chars)
+            // without embedded newlines so terminal column wrapping cannot bypass redaction.
+            guard literal.count >= 6, literal.count <= 256,
+                  !literal.contains("\n"), !literal.contains("\r") else { return nil }
+            let escapedChars = literal.map { NSRegularExpression.escapedPattern(for: String($0)) }
+            let pattern = escapedChars.joined(separator: #"(?:\r?\n)?"#)
+            return try? NSRegularExpression(pattern: pattern)
+        }
+    }
+
+    static var dynamicSecretVersion: UInt64 { dynamicStore.version }
+
+    static func registerDynamicSecret(_ value: String) {
+        dynamicStore.register(value)
+    }
+
+    static func resetDynamicSecretsForTesting() {
+        dynamicStore.reset()
+    }
 
     private static func expression(_ pattern: String) -> NSRegularExpression {
         do { return try NSRegularExpression(pattern: pattern) }
@@ -23,8 +151,10 @@ nonisolated enum TerminalSecretBoundary {
     }
 
     static func redact(_ text: String) -> String {
-        guard text.utf8.count >= 5 else { return text }
-        let managedSafe = redactManaged(text)
+        guard text.utf8.count >= 4 else { return text }
+        let dynamicSafe = dynamicStore.redact(text)
+        guard dynamicSafe.utf8.count >= 5 else { return dynamicSafe }
+        let managedSafe = redactManaged(dynamicSafe)
         return RunbookSensitiveRedactor.redact(
             managedSafe,
             quotedAssignmentRegex: quotedAssignment,
@@ -33,6 +163,41 @@ nonisolated enum TerminalSecretBoundary {
     }
 
     static func containsCredential(_ text: String) -> Bool { redact(text) != text }
+
+    /// Strips ONLY assignments whose value is exclusively a declared `{{SLOT}}` placeholder,
+    /// so `secret_run_in_tab` templates like `{"SSO_CLIENT_SECRET":"{{SSO_CLIENT_SECRET}}"}`
+    /// or `Authorization: Bearer {{TOKEN}}` pass credential scanning while any real plaintext
+    /// credential anywhere else in the command is still strictly rejected.
+    static func placeholderSafeCommandText(_ command: String, declaredSlots: Set<String>) -> String {
+        guard !declaredSlots.isEmpty else { return command }
+        let sorted = declaredSlots
+            .filter { !$0.isEmpty }
+            .sorted { $0.count > $1.count }
+            .map { NSRegularExpression.escapedPattern(for: $0) }
+        guard !sorted.isEmpty else { return command }
+        let slotAlternation = sorted.joined(separator: "|")
+        let tokenPattern = #"\{\{(?:"# + slotAlternation + #")\}\}"#
+        let patterns: [String] = [
+            // JSON / shell quoted assignments whose entire value is a declared {{SLOT}}
+            #"(?i)(?:["']?[A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|pwd)[A-Za-z0-9_.-]*["']?\s*[:=]\s*)(["'])\s*"# + tokenPattern + #"\s*\1"#,
+            // Unquoted assignments or CLI flags whose entire value is a declared {{SLOT}}
+            #"(?i)(?:--?[A-Za-z0-9_.-]*(?:api[_-]?key|token|secret|password|passwd|pwd)[A-Za-z0-9_.-]*(?:=|\s+)|[A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|pwd)[A-Za-z0-9_.-]*\s*[:=]\s*)"# + tokenPattern,
+            // Authorization: Bearer {{SLOT}}
+            #"(?i)authorization\s*:\s*bearer\s+"# + tokenPattern,
+            // URL userinfo user:{{SLOT}}@
+            #"(?i)([a-z][a-z0-9+.-]*://[^/\s:@]+:)"# + tokenPattern + #"@"#,
+            // Any remaining standalone {{SLOT}}
+            tokenPattern,
+        ]
+        var sanitized = command
+        for pattern in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                let range = NSRange(sanitized.startIndex..., in: sanitized)
+                sanitized = regex.stringByReplacingMatches(in: sanitized, range: range, withTemplate: "[SLOT]")
+            }
+        }
+        return sanitized
+    }
 
     static func redactJSON(_ data: Data, prettyPrinted: Bool = false, skipKeys: Set<String> = []) throws -> Data {
         let object = try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
@@ -111,6 +276,16 @@ nonisolated enum TerminalSecretBoundary {
         guard var fields = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return true }
         // This existing authentication token is not a user-supplied content field.
         fields.removeValue(forKey: "authToken")
+        // For `secret_run_in_tab`, declared `{{SLOT}}` placeholder assignments in
+        // `secretCommand` (e.g. `"SSO_CLIENT_SECRET":"{{SSO_CLIENT_SECRET}}"`) are
+        // intentionally substituted by MuseTerm after human approval; neutralize ONLY
+        // declared slot assignments before scanning for accidental plaintext secrets.
+        if (fields["action"] as? String) == "secret_run_in_tab",
+           let command = fields["secretCommand"] as? String,
+           let bindings = fields["secretBindings"] as? [String: String],
+           !bindings.isEmpty {
+            fields["secretCommand"] = placeholderSafeCommandText(command, declaredSlots: Set(bindings.keys))
+        }
         return containsCredential(in: fields)
     }
 
