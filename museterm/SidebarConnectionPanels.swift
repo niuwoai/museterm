@@ -714,9 +714,14 @@ struct TerminalShortcutSection: View {
                     Label(L10n.string("automation.playbook.edit"), systemImage: "square.and.pencil")
                 }
                 Button {
-                    exportAnsiblePlaybook(playbook)
+                    copyAnsiblePlaybook(playbook)
                 } label: {
-                    Label(L10n.string("automation.playbook.export"), systemImage: "square.and.arrow.up")
+                    Label(L10n.string("automation.playbook.export.copy"), systemImage: "doc.on.doc")
+                }
+                Button {
+                    downloadAnsiblePlaybook(playbook)
+                } label: {
+                    Label(L10n.string("automation.playbook.export.download"), systemImage: "arrow.down.doc")
                 }
                 Divider()
                 Button(role: .destructive) {
@@ -818,12 +823,30 @@ struct TerminalShortcutSection: View {
         }
     }
 
-    private func exportAnsiblePlaybook(_ playbook: TerminalAutomationPlaybook) {
+    private func copyAnsiblePlaybook(_ playbook: TerminalAutomationPlaybook) {
         do {
             let yaml = try TerminalAutomationPlaybookAnsibleCodec.exportYAML(playbook)
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(yaml, forType: .string)
             playbookMessage = L10n.string("automation.playbook.exported")
+        } catch {
+            playbookMessage = error.localizedDescription
+        }
+    }
+
+    private func downloadAnsiblePlaybook(_ playbook: TerminalAutomationPlaybook) {
+        do {
+            let yaml = try TerminalAutomationPlaybookAnsibleCodec.exportYAML(playbook)
+            let panel = NSSavePanel()
+            panel.title = L10n.string("automation.playbook.export.download")
+            panel.prompt = L10n.string("action.save")
+            panel.canCreateDirectories = true
+            panel.isExtensionHidden = false
+            panel.allowedContentTypes = [.yaml]
+            panel.nameFieldStringValue = TerminalAutomationPlaybookAnsibleCodec.suggestedFilename(for: playbook)
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            try yaml.write(to: url, atomically: true, encoding: .utf8)
+            playbookMessage = L10n.format("automation.playbook.exported.saved", url.lastPathComponent)
         } catch {
             playbookMessage = error.localizedDescription
         }
@@ -1038,6 +1061,7 @@ struct TerminalAutomationPlaybookEditor: View {
     @State private var showVariables: Bool
     @State private var testReport: TerminalAutomationPlaybookTestReport?
     @State private var editorMessage = ""
+    @FocusState private var isAIRequestFocused: Bool
 
     init(
         initialPlaybook: TerminalAutomationPlaybook,
@@ -1092,19 +1116,54 @@ struct TerminalAutomationPlaybookEditor: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Label(L10n.string("automation.playbook.editor.ai"), systemImage: "sparkles")
-                            .font(.headline)
+                        HStack(spacing: 8) {
+                            Label(L10n.string("automation.playbook.editor.ai"), systemImage: "sparkles")
+                                .font(.headline)
+                            Spacer(minLength: 8)
+                            PlaybookAIModelPickers(
+                                assistant: assistant,
+                                preferences: workspace.preferences,
+                                skin: skin
+                            )
+                            .disabled(assistant.isBusy)
+                        }
                         HStack {
-                            TextField(L10n.string("automation.playbook.editor.ai.placeholder"), text: $naturalLanguageRequest, axis: .vertical)
+                            let aiPlaceholder = L10n.string("automation.playbook.editor.ai.placeholder")
+                            TextField(aiPlaceholder, text: $naturalLanguageRequest, axis: .vertical)
                                 .lineLimit(2...4)
+                                .focused($isAIRequestFocused)
                                 .playbookField(skin)
-                                .disabled(assistant.isGenerating)
+                                .overlay(alignment: .bottomTrailing) {
+                                    if naturalLanguageRequest.isEmpty && !assistant.isBusy {
+                                        Text("Tab")
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(.tertiary)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(skin.panelFill, in: RoundedRectangle(cornerRadius: 4))
+                                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(skin.hairline))
+                                            .padding(.trailing, 7)
+                                            .padding(.bottom, 5)
+                                            .allowsHitTesting(false)
+                                    }
+                                }
+                                .background {
+                                    PlaybookTabCompletionMonitor(
+                                        isFocused: isAIRequestFocused,
+                                        isEmpty: naturalLanguageRequest.isEmpty,
+                                        isEnabled: !assistant.isBusy
+                                    ) {
+                                        naturalLanguageRequest = PlaybookPlaceholderCompletion.exampleText(from: aiPlaceholder)
+                                    }
+                                }
+                                .help(L10n.string("automation.playbook.editor.ai.tab_hint"))
+                                .disabled(assistant.isBusy)
                             if assistant.isGenerating {
                                 ProgressView().controlSize(.small)
                                 Button(L10n.string("action.cancel")) { assistant.cancel() }
                             } else {
                                 Button(L10n.string("automation.playbook.ai.generate"), action: generateDraft)
-                                    .disabled(naturalLanguageRequest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                    .disabled(assistant.isBusy || naturalLanguageRequest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             }
                         }
                         if !assistant.errorMessage.isEmpty {
@@ -1116,11 +1175,26 @@ struct TerminalAutomationPlaybookEditor: View {
                     }
                     HStack(alignment: .top, spacing: 10) {
                         TextField(L10n.string("automation.playbook.editor.name"), text: $draft.title)
-                            .playbookField(skin).frame(width: 240)
+                            .playbookField(skin).frame(width: 220)
+                            .disabled(assistant.isGenerating)
                         TextField(L10n.string("automation.playbook.editor.summary.placeholder"), text: $draft.summary, axis: .vertical)
                             .lineLimit(1...3).playbookField(skin)
+                            .disabled(assistant.isBusy)
+                        if assistant.isGeneratingSummary {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.small)
+                                Button(L10n.string("action.cancel")) { assistant.cancel() }
+                            }
+                            .padding(.top, 5)
+                        } else {
+                            Button(action: generateSummary) {
+                                Label(L10n.string("automation.playbook.ai.generate_summary"), systemImage: "sparkles")
+                            }
+                            .disabled(!hasNonEmptySteps || assistant.isBusy)
+                            .help(L10n.string("automation.playbook.ai.generate_summary.help"))
+                            .padding(.top, 4)
+                        }
                     }
-                    .disabled(assistant.isGenerating)
                     if !draft.tags.isEmpty {
                         Text(draft.tags.joined(separator: "  ·  ")).font(.caption).foregroundStyle(.secondary)
                     }
@@ -1162,6 +1236,7 @@ struct TerminalAutomationPlaybookEditor: View {
         }
         .frame(width: 720, height: min(570, (NSScreen.main?.visibleFrame.height ?? 720) - 100))
         .background(skin.windowBackground)
+        .onAppear { assistant.configureModel(preferences: workspace.preferences) }
         .onDisappear { assistant.cancel() }
         .onChange(of: draft) { _ in clearPreview() }
         .onChange(of: variableText) { _ in clearPreview() }
@@ -1173,6 +1248,14 @@ struct TerminalAutomationPlaybookEditor: View {
             variableText = Self.variableText(for: generated.variables)
             showVariables = !generated.variables.isEmpty
         }
+        .onChange(of: assistant.generatedSummary) { generated in
+            guard let generated else { return }
+            draft.summary = generated.text
+        }
+    }
+
+    private var hasNonEmptySteps: Bool {
+        draft.steps.contains { !$0.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
     private var editorFooter: some View {
@@ -1193,9 +1276,9 @@ struct TerminalAutomationPlaybookEditor: View {
                 Button(L10n.string("action.save"), action: savePlaybook)
                     .buttonStyle(.borderedProminent)
             }
-            .disabled(assistant.isGenerating)
+            .disabled(assistant.isBusy)
         }
-        .background(PlaybookEditorShortcuts(save: savePlaybook, run: run).disabled(assistant.isGenerating))
+        .background(PlaybookEditorShortcuts(save: savePlaybook, run: run).disabled(assistant.isBusy))
         .padding(.horizontal, 18).padding(.vertical, 10)
     }
 
@@ -1212,6 +1295,21 @@ struct TerminalAutomationPlaybookEditor: View {
         }
         let shell = draft.targets == [.selectedTab] ? workspace.selectedTab?.executionContext.normalizedShell : nil
         assistant.generate(request: naturalLanguageRequest, shell: shell, preferences: preferences, defaultTitle: initialPlaybook.title)
+    }
+
+    private func generateSummary() {
+        clearPreview()
+        guard let preferences = workspace.preferences else {
+            editorMessage = L10n.string("automation.playbook.error.preferences")
+            return
+        }
+        let variables = (try? Self.parseVariables(variableText)) ?? draft.variables
+        assistant.generateSummary(
+            title: draft.title,
+            steps: draft.steps,
+            variables: variables,
+            preferences: preferences
+        )
     }
 
     private func playbookTestReport(_ report: TerminalAutomationPlaybookTestReport) -> some View {

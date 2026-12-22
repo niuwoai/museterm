@@ -122,4 +122,85 @@ final class PlaybookEditorTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.15))
         XCTAssertEqual(cancels, 2)
     }
+
+    func testPlaceholderTabCompletionRulesAndExampleStripping() {
+        XCTAssertEqual(
+            PlaybookPlaceholderCompletion.exampleText(from: "例如：检查所有目标主机的磁盘空间，并把超过 80% 的主机列出来。"),
+            "检查所有目标主机的磁盘空间，并把超过 80% 的主机列出来。"
+        )
+        XCTAssertEqual(
+            PlaybookPlaceholderCompletion.exampleText(from: "For example: check disk space on every target."),
+            "check disk space on every target."
+        )
+        XCTAssertEqual(
+            PlaybookPlaceholderCompletion.exampleText(from: "Inspect nginx health"),
+            "Inspect nginx health"
+        )
+
+        XCTAssertTrue(PlaybookTabCompletionResolver.shouldComplete(
+            keyCode: 48, modifierFlags: [], isFocused: true, isEmpty: true, hasMarkedText: false, isEnabled: true
+        ))
+        XCTAssertTrue(PlaybookTabCompletionResolver.shouldComplete(
+            keyCode: 48, modifierFlags: [.capsLock], isFocused: true, isEmpty: true, hasMarkedText: false, isEnabled: true
+        ))
+        XCTAssertFalse(PlaybookTabCompletionResolver.shouldComplete(
+            keyCode: 48, modifierFlags: [.shift], isFocused: true, isEmpty: true, hasMarkedText: false, isEnabled: true
+        ))
+        XCTAssertFalse(PlaybookTabCompletionResolver.shouldComplete(
+            keyCode: 48, modifierFlags: [], isFocused: true, isEmpty: false, hasMarkedText: false, isEnabled: true
+        ))
+        XCTAssertFalse(PlaybookTabCompletionResolver.shouldComplete(
+            keyCode: 48, modifierFlags: [], isFocused: false, isEmpty: true, hasMarkedText: false, isEnabled: true
+        ))
+        XCTAssertFalse(PlaybookTabCompletionResolver.shouldComplete(
+            keyCode: 48, modifierFlags: [], isFocused: true, isEmpty: true, hasMarkedText: true, isEnabled: true
+        ))
+        XCTAssertFalse(PlaybookTabCompletionResolver.shouldComplete(
+            keyCode: 48, modifierFlags: [], isFocused: true, isEmpty: true, hasMarkedText: false, isEnabled: false
+        ))
+        XCTAssertFalse(PlaybookTabCompletionResolver.shouldComplete(
+            keyCode: 36, modifierFlags: [], isFocused: true, isEmpty: true, hasMarkedText: false, isEnabled: true
+        ))
+    }
+
+    func testPlaybookYAMLFilenameSanitizationAndFileExport() throws {
+        let playbook = TerminalAutomationPlaybook(
+            title: "检查主机 /home: 主磁盘可用率",
+            summary: "查看 /home 使用率",
+            targets: [.selectedTab],
+            variables: ["mount": "/home"],
+            steps: [.init(name: "Check disk", command: "df -h '{{mount}}'")]
+        )
+        XCTAssertEqual(
+            TerminalAutomationPlaybookAnsibleCodec.suggestedFilename(for: playbook),
+            "检查主机-home-主磁盘可用率.yml"
+        )
+        XCTAssertEqual(
+            TerminalAutomationPlaybookAnsibleCodec.suggestedFilename(for: TerminalAutomationPlaybook(title: "deploy.yaml")),
+            "deploy.yaml"
+        )
+        XCTAssertEqual(
+            TerminalAutomationPlaybookAnsibleCodec.suggestedFilename(for: TerminalAutomationPlaybook(title: "///...")),
+            "playbook.yml"
+        )
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("museterm-playbook-export-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let fileURL = directory.appendingPathComponent(
+            TerminalAutomationPlaybookAnsibleCodec.suggestedFilename(for: playbook)
+        )
+        try TerminalAutomationPlaybookAnsibleCodec.exportYAMLFile(playbook, to: fileURL)
+
+        let written = try String(contentsOf: fileURL, encoding: .utf8)
+        let expected = try TerminalAutomationPlaybookAnsibleCodec.exportYAML(playbook)
+        XCTAssertEqual(written, expected)
+
+        let imported = try TerminalAutomationPlaybookAnsibleCodec.importYAML(written)
+        XCTAssertEqual(imported.title, playbook.title)
+        XCTAssertEqual(imported.steps.map(\.command), playbook.steps.map(\.command))
+        XCTAssertEqual(imported.variables, playbook.variables)
+    }
 }

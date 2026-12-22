@@ -247,6 +247,88 @@ final class PlaybookDraftTests: XCTestCase {
         }
         XCTAssertEqual(try PlaybookDraft.make(.object(base), source: .mcp).targets, [.selectedTab])
     }
+
+    func testSummaryParserCleansFormattingAndRejectsUnsafeResponses() throws {
+        XCTAssertEqual(
+            try TerminalAutomationPlaybookSummaryParser.parse("  “检查磁盘空间并列出使用率超过 80% 的挂载点。” \n "),
+            "检查磁盘空间并列出使用率超过 80% 的挂载点。"
+        )
+        XCTAssertEqual(
+            try TerminalAutomationPlaybookSummaryParser.parse("```text\nInspect service status\nand tail recent logs.\n```"),
+            "Inspect service status and tail recent logs."
+        )
+        XCTAssertThrowsError(try TerminalAutomationPlaybookSummaryParser.parse("   \n  ")) { error in
+            XCTAssertEqual(error as? PlaybookDraftError, .empty)
+        }
+        XCTAssertThrowsError(try TerminalAutomationPlaybookSummaryParser.parse("Use key sk-1234567890abcdef1234567890")) { error in
+            XCTAssertEqual(error as? PlaybookDraftError, .sensitive)
+        }
+    }
+
+    func testPlaybookAssistantGeneratesSummaryFromStepsAndSwitchesModels() async throws {
+        let suite = "PlaybookAssistantTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        preferences.aiProvider = .ollama
+        preferences.aiModel = "qwen2.5"
+
+        let assistant = TerminalAutomationPlaybookAssistant()
+        assistant.configureModel(preferences: preferences) { provider, _, _ in
+            switch provider {
+            case .ollama: return ["llama3.1", "qwen2.5"]
+            case .magpie: return ["magpie-pro", "magpie-fast"]
+            default: return []
+            }
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(assistant.modelChoice, AICommandModelChoice(provider: .ollama, model: "qwen2.5"))
+        XCTAssertEqual(assistant.discoveredModels, ["llama3.1", "qwen2.5"])
+
+        assistant.selectModel("llama3.1")
+        XCTAssertEqual(assistant.modelChoice.model, "llama3.1")
+
+        assistant.selectProvider(.magpie, preferences: preferences) { provider, _, _ in
+            provider == .magpie ? ["magpie-pro", "magpie-fast"] : []
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(assistant.modelChoice, AICommandModelChoice(provider: .magpie, model: "magpie-pro"))
+
+        assistant.selectProvider(.ollama, preferences: preferences) { _, _, _ in ["llama3.1", "qwen2.5"] }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(assistant.modelChoice, AICommandModelChoice(provider: .ollama, model: "llama3.1"))
+
+        // Empty steps should report an error instead of invoking AI.
+        assistant.generateSummary(title: "空剧本", steps: [.init(command: "   ")], variables: [:]) { _ in
+            XCTFail("Should not invoke AI without step commands")
+            return ""
+        }
+        XCTAssertFalse(assistant.errorMessage.isEmpty)
+
+        // Valid steps should include commands in prompt and publish distinct summary events even for identical output.
+        var capturedPrompts: [String] = []
+        let steps = [
+            TerminalAutomationPlaybookStep(name: "检查磁盘", command: "df -h '{{mount}}'"),
+            TerminalAutomationPlaybookStep(name: "", command: "du -sh /var/log")
+        ]
+        assistant.generateSummary(title: "磁盘巡检", steps: steps, variables: ["mount": "/home"]) { prompt in
+            capturedPrompts.append(prompt)
+            return "\"检查目标主机 /home 磁盘空间及日志目录大小。\""
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let firstSummary = try XCTUnwrap(assistant.generatedSummary)
+        XCTAssertEqual(firstSummary.text, "检查目标主机 /home 磁盘空间及日志目录大小。")
+        XCTAssertTrue(capturedPrompts.first?.contains("df -h '{{mount}}'") == true)
+        XCTAssertTrue(capturedPrompts.first?.contains("mount=/home") == true)
+
+        assistant.generateSummary(title: "磁盘巡检", steps: steps, variables: ["mount": "/home"]) { _ in
+            "检查目标主机 /home 磁盘空间及日志目录大小。"
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let secondSummary = try XCTUnwrap(assistant.generatedSummary)
+        XCTAssertEqual(secondSummary.text, firstSummary.text)
+        XCTAssertNotEqual(secondSummary.id, firstSummary.id)
+    }
 }
 
 private final class PlaybookStreamFixture: URLProtocol, @unchecked Sendable {

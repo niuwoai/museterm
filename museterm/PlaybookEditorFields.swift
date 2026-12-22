@@ -32,6 +32,290 @@ struct PlaybookEditorShortcuts: NSViewRepresentable {
     }
 }
 
+enum PlaybookPlaceholderCompletion {
+    private static let examplePrefixes = [
+        "例如：",
+        "例如:",
+        "For example: ",
+        "For example:",
+        "e.g. ",
+        "e.g., "
+    ]
+
+    static func exampleText(from placeholder: String) -> String {
+        let trimmed = placeholder.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in examplePrefixes {
+            if trimmed.hasPrefix(prefix) {
+                let stripped = String(trimmed.dropFirst(prefix.count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !stripped.isEmpty {
+                    return stripped
+                }
+            }
+        }
+        return trimmed
+    }
+}
+
+nonisolated enum PlaybookTabCompletionResolver {
+    private static let tabKeyCode: UInt16 = 48
+
+    static func shouldComplete(
+        keyCode: UInt16,
+        modifierFlags: NSEvent.ModifierFlags,
+        isFocused: Bool,
+        isEmpty: Bool,
+        hasMarkedText: Bool,
+        isEnabled: Bool
+    ) -> Bool {
+        guard isEnabled, isFocused, isEmpty, !hasMarkedText, keyCode == tabKeyCode else {
+            return false
+        }
+        let modifiers = modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting(.capsLock)
+        return modifiers.isEmpty
+    }
+}
+
+struct PlaybookTabCompletionMonitor: NSViewRepresentable {
+    let isFocused: Bool
+    let isEmpty: Bool
+    let isEnabled: Bool
+    let onComplete: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isFocused: isFocused, isEmpty: isEmpty, isEnabled: isEnabled, onComplete: onComplete)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        context.coordinator.installMonitor()
+        DispatchQueue.main.async { context.coordinator.window = view.window }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.isFocused = isFocused
+        context.coordinator.isEmpty = isEmpty
+        context.coordinator.isEnabled = isEnabled
+        context.coordinator.onComplete = onComplete
+        DispatchQueue.main.async { context.coordinator.window = nsView.window }
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.removeMonitor()
+    }
+
+    @MainActor
+    final class Coordinator {
+        weak var window: NSWindow?
+        var isFocused: Bool
+        var isEmpty: Bool
+        var isEnabled: Bool
+        var onComplete: () -> Void
+        private var monitor: Any?
+
+        init(isFocused: Bool, isEmpty: Bool, isEnabled: Bool, onComplete: @escaping () -> Void) {
+            self.isFocused = isFocused
+            self.isEmpty = isEmpty
+            self.isEnabled = isEnabled
+            self.onComplete = onComplete
+        }
+
+        func installMonitor() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, event.window === window else { return event }
+                let textView = event.window?.firstResponder as? NSTextView
+                let hasMarkedText = textView?.hasMarkedText() ?? false
+                guard PlaybookTabCompletionResolver.shouldComplete(
+                    keyCode: event.keyCode,
+                    modifierFlags: event.modifierFlags,
+                    isFocused: isFocused,
+                    isEmpty: isEmpty,
+                    hasMarkedText: hasMarkedText,
+                    isEnabled: isEnabled
+                ) else {
+                    return event
+                }
+                onComplete()
+                DispatchQueue.main.async { [weak window] in
+                    guard let editor = window?.firstResponder as? NSTextView else { return }
+                    let end = (editor.string as NSString).length
+                    editor.setSelectedRange(NSRange(location: end, length: 0))
+                }
+                return nil
+            }
+        }
+
+        func removeMonitor() {
+            guard let monitor else { return }
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
+    }
+}
+
+struct PlaybookAIModelPickers: View {
+    @ObservedObject var assistant: TerminalAutomationPlaybookAssistant
+    let preferences: TerminalPreferences?
+    let skin: TerminalVisualSkin
+
+    var body: some View {
+        let models = assistant.modelChoice.models(discovered: assistant.discoveredModels)
+        HStack(spacing: 10) {
+            labeledMenu(
+                title: L10n.string("ai_command.provider"),
+                value: providerDisplayName(assistant.modelChoice.provider),
+                width: 140,
+                enabled: true,
+                isLoading: false,
+                menu: providerMenu
+            )
+
+            labeledMenu(
+                title: L10n.string("ai_command.model"),
+                value: assistant.isLoadingModels && assistant.modelChoice.model.isEmpty
+                    ? L10n.string("ai_command.model.loading")
+                    : assistant.modelChoice.model,
+                width: 196,
+                enabled: !models.isEmpty,
+                isLoading: assistant.isLoadingModels,
+                menu: { modelMenu(models: models) }
+            )
+        }
+    }
+
+    private func providerDisplayName(_ provider: AIProviderKind) -> String {
+        if provider == .custom, let preferences, preferences.aiProvider == .custom {
+            return preferences.aiDisplayProviderName
+        }
+        return provider.name
+    }
+
+    private func providerMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for provider in AIProviderKind.allCases {
+            let item = NSMenuItem(title: providerDisplayName(provider), action: nil, keyEquivalent: "")
+            item.state = provider == assistant.modelChoice.provider ? .on : .off
+            installAICommandMenuPick(item) { [assistant, preferences] in
+                assistant.selectProvider(provider, preferences: preferences)
+            }
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    private func modelMenu(models: [String]) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for name in models {
+            let item = NSMenuItem(title: name, action: nil, keyEquivalent: "")
+            item.state = name == assistant.modelChoice.model ? .on : .off
+            installAICommandMenuPick(item) { [assistant] in
+                assistant.selectModel(name)
+            }
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    private func labeledMenu(
+        title: String,
+        value: String,
+        width: CGFloat,
+        enabled: Bool,
+        isLoading: Bool,
+        menu: @escaping () -> NSMenu
+    ) -> some View {
+        HStack(spacing: 5) {
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            HStack(spacing: 5) {
+                Text(value.isEmpty ? L10n.string("ai_command.model.none") : value)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+                if isLoading {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3)
+            .frame(width: width, alignment: .leading)
+            .background(skin.controlFill, in: Capsule())
+            .overlay(Capsule().strokeBorder(skin.hairline, lineWidth: 1))
+            .overlay {
+                PlaybookPopupMenuButton(enabled: enabled, title: title, value: value, menu: menu)
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .opacity(enabled ? 1 : 0.55)
+        .help(title)
+    }
+}
+
+private struct PlaybookPopupMenuButton: NSViewRepresentable {
+    let enabled: Bool
+    let title: String
+    let value: String
+    let menu: () -> NSMenu
+
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        nsView: PlaybookPopupMenuButtonView,
+        context: Context
+    ) -> CGSize? {
+        guard let width = proposal.width, let height = proposal.height else { return nil }
+        return CGSize(width: width, height: height)
+    }
+
+    func makeNSView(context: Context) -> PlaybookPopupMenuButtonView {
+        let view = PlaybookPopupMenuButtonView()
+        view.setAccessibilityElement(true)
+        view.setAccessibilityRole(.popUpButton)
+        return view
+    }
+
+    func updateNSView(_ view: PlaybookPopupMenuButtonView, context: Context) {
+        view.isEnabled = enabled && context.environment.isEnabled
+        view.menuProvider = menu
+        view.setAccessibilityLabel(title)
+        view.setAccessibilityValue(value)
+    }
+}
+
+private final class PlaybookPopupMenuButtonView: NSView {
+    var isEnabled = true
+    var menuProvider: (() -> NSMenu)?
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled, let menu = menuProvider?(), menu.numberOfItems > 0 else { return }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: self)
+    }
+}
+
 extension View {
     func playbookField(_ skin: TerminalVisualSkin) -> some View {
         textFieldStyle(.plain)

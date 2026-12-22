@@ -1165,6 +1165,40 @@ enum TerminalAutomationPlaybookStore {
 }
 
 enum TerminalAutomationPlaybookAnsibleCodec {
+    static func suggestedFilename(for playbook: TerminalAutomationPlaybook) -> String {
+        let rawTitle = playbook.normalized.title
+        let sanitizedScalars = rawTitle.unicodeScalars.map { scalar -> Character in
+            if scalar == "/" || scalar == ":" || scalar == "\\" {
+                return "-"
+            }
+            if scalar.value < 32 || scalar.value == 127 {
+                return " "
+            }
+            return Character(scalar)
+        }
+        var name = String(sanitizedScalars)
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: "-")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".-"))
+        while name.contains("--") {
+            name = name.replacingOccurrences(of: "--", with: "-")
+        }
+        if name.isEmpty {
+            name = "playbook"
+        }
+        let lower = name.lowercased()
+        if lower.hasSuffix(".yml") || lower.hasSuffix(".yaml") {
+            return name
+        }
+        return "\(name).yml"
+    }
+
+    static func exportYAMLFile(_ playbook: TerminalAutomationPlaybook, to url: URL) throws {
+        let yaml = try exportYAML(playbook)
+        try yaml.write(to: url, atomically: true, encoding: .utf8)
+    }
+
     static func exportYAML(_ playbook: TerminalAutomationPlaybook) throws -> String {
         try playbook.validate()
         let candidate = playbook.normalized
