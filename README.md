@@ -4,7 +4,7 @@
 
 MuseTerm 是一个轻快的 macOS 多标签终端应用，使用 SwiftUI 构建，SwiftTerm 提供终端内核。它不只是另一个终端模拟器：当你在多个 AI Agent 之间切换、在多台服务器之间跳转、在重复操作和临时命令之间反复横跳时，MuseTerm 把那些真正卡你的环节逐个解决掉。
 
-> A lightweight macOS multi-tab terminal built for the AI era. Quick-record shortcuts, multi-agent sidebar with live status, double-Control AI command assist, session tunneling through nested SSH hops, rz/sz file transfer, and MCP-based AI takeover — all in one native app.
+> A lightweight macOS multi-tab terminal built for the AI era. Decoupled UI and background runtime for zero-disruption upgrades that keep all tabs and sessions alive, quick-record shortcuts, multi-agent sidebar with live status, double-Control AI command assist, session tunneling through nested SSH hops, rz/sz file transfer, and MCP-based AI takeover — all in one native app.
 
 ## 视频介绍
 
@@ -81,6 +81,16 @@ MuseTerm 内置密钥管理，**模型永远接触不到受管密钥的明文**�
 
 [密钥读写边界](docs/MUSETERM_SECRET_BOUNDARY.md)
 
+### 7. 界面与 Runtime 分离：升级不断线，标签与会话全保留
+
+普通终端一升级就要重启整个应用，跑了一半的构建、开了半天的 SSH 跳板、正在干活的 AI Agent 全得重来。MuseTerm 把**前端界面（UI）**和**后台终端 Runtime（守护进程）**彻底拆开：
+
+- **独立 Runtime 托管会话**：终端的 PTY、本地 Shell、SSH 连接和运行中的任务全部由独立的后台 `museterm-runtime` 持有，不随界面窗口一起生灭。
+- **只升界面、不动内核**：升级 MuseTerm 时只替换前端界面应用，不为对齐版本号而强杀或重启正在运行的后台 Runtime。
+- **重开界面即无缝接回**：退出并重新打开新版界面后，所有标签页、分屏布局、输出上下文、SSH 会话和正在跑的 Agent 全都原封不动在现场；只有你明确关闭标签或分屏时，才会结束对应进程。
+
+[升级与终端会话保留说明](docs/UPGRADING_QTERM_RUNTIME.md)
+
 ## 与 AI 共用一个终端
 
 通过 MCP 连接 Claude Code 等 AI 工具，读取终端内容、接管指定标签并执行命令。执行过程在 MuseTerm 中可见，你也可以随时点击「解锁并接管输入」，收回键盘控制权。
@@ -119,7 +129,7 @@ MCP 的基本调用顺序是 `help` → `list_tabs` → `read_screen` → `takeo
 
 - **多标签终端**：快捷键新建、切换和关闭标签；`Cmd+1` 到 `Cmd+9` 直达，`Cmd+Shift+[` / `]` 前后切换。
 - **项目分组与分屏**：水平/垂直分屏，独立焦点、比例调整、移动及恢复；侧栏宽度 220–420pt 可拖动保存。
-- **独立后台保活**：退出界面后原进程继续；WillDeep 原生状态、待处理与 CLI/MCP 等待共享同一会话身份。
+- **界面与 Runtime 分离（无感升级保活）**：终端 PTY 由独立后台 Runtime 托管，只升级前端界面不重启内核，退出并重开新版界面后所有标签、分屏与会话原样保留；WillDeep 原生状态、待处理与 CLI/MCP 等待共享同一会话身份。
 - **原生内联图片**：Kitty Graphics Protocol、iTerm2 Inline Images 与 Sixel，每标签缓存预算可配。
 - **图片与 Markdown 侧栏预览**：独立窗口、缩放、源码切换，提供 `museterm preview` / MCP 入口。[使用说明](docs/MEDIA_PREVIEW.md)
 - **SSH 主机管理**：多跳、独立密钥、连接后启动命令；从 `~/.ssh/config` 导入 Host 条目，支持 Include 展开和 glob 匹配。
