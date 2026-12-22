@@ -338,6 +338,17 @@ struct CommandPaletteView: View {
                 )
             }
         }
+        items += pluginStore.enabledSidecarPanels().map { entry in
+            CommandPaletteItem(
+                id: "plugin-sidecar:\(TerminalPluginStore.directoryName(for: entry.plugin.id)):\(entry.panel.id)",
+                title: entry.panel.title,
+                subtitle: "\(entry.plugin.displayName) · Sidecar",
+                kindTitle: L10n.string("plugin.kind"),
+                systemImage: entry.panel.symbol,
+                priority: min(entry.panel.priority, TerminalPluginCommand.maximumPriority),
+                action: .pluginSidecar(pluginID: entry.plugin.id, panelID: entry.panel.id)
+            )
+        }
         items += workspace.tabs.map { tab in
             CommandPaletteItem(
                 id: "tab:\(tab.id.uuidString)",
@@ -467,6 +478,12 @@ struct CommandPaletteView: View {
                 try workspace.executeLearnedCommand(record, sshProfiles: sshStore.profiles)
             case let .plugin(pluginID, commandID):
                 try runPlugin(pluginID: pluginID, commandID: commandID)
+            case let .pluginSidecar(pluginID, panelID):
+                NotificationCenter.default.post(
+                    name: .openPluginSidecar,
+                    object: nil,
+                    userInfo: ["pluginID": pluginID, "panelID": panelID]
+                )
             }
             close()
         } catch {
@@ -496,10 +513,10 @@ struct CommandPaletteView: View {
             shell: nil
         )
         let selectedID = tab?.id
-        let node = URL(fileURLWithPath: UserDefaults.standard.string(forKey: TerminalPluginSettings.nodePathKey) ?? "")
+        let runtime = TerminalPluginRuntime.preferredExecutableURL(for: plugin)
         let result = try TerminalPluginRunner.run(
             .command(plugin: plugin, exportName: command.exportName, commandID: command.id, tab: context),
-            nodeExecutable: node
+            nodeExecutable: runtime
         )
         switch result {
         case let .message(title, body):
@@ -598,6 +615,7 @@ private struct CommandPaletteItem: Identifiable {
         case shortcut(UUID)
         case learned(String)
         case plugin(pluginID: String, commandID: String)
+        case pluginSidecar(pluginID: String, panelID: String)
     }
 }
 

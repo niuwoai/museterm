@@ -286,8 +286,25 @@ P0 的校验已经能拒绝：缺字段、缺 `en` 或 `zh-Hans`、四项之外�
 
 ## 不做
 
-- 不把 Node 放进 SwiftUI 进程。
+- 不把 Node / Bun 放进 SwiftUI 进程。
 - 不用插件钩子取代风险确认、Touch ID 或接管租约。
 - 不让插件写回车、发按键、发鼠标、建隧道、打开 SSH、回放录制。
-- 不让插件换 Provider 或读应用里的模型密钥。
-- 不在 v1 做商店、热重载和仓库级自动加载。
+- 不让插件读取应用里的模型 API Key 或密钥库明文。
+- 不做项目仓库级 `.museterm/` 自动加载。
+
+## v2 扩展：Bun + TypeScript 引擎、插件中心与 Sidecar 面板
+
+在 P0–P4 沙箱基线上新增了以下能力（全部保持 API Key 零暴露、Seatbelt 沙箱隔离与用户显式权限确认）：
+
+- **Bun 原生 TypeScript 运行时**（`TerminalPluginRuntime.swift`）：自动探测本机 `bun`（支持 `plugin.bun.path` 自定义配置），可直接执行 `.ts` / `.tsx` 插件入口，无需手动 `tsc` 编译；同时向后兼容既有 Node.js 插件。依赖安装优先使用 `bun install --production --ignore-scripts --no-save`。
+- **多源插件中心**（`PluginCenterView.swift`、`TerminalPluginRegistryClient.swift`、`TerminalPluginArchiveInstaller.swift`）：
+  - **服务端 / GitHub 索引源**：默认指向 `https://raw.githubusercontent.com/niuwoai/museterm-plugins-manifest/main/index.json`，支持添加多个自定义 HTTPS（或本地开发 `http://localhost`）索引 URL，支持 `downloadUrl` + `sha256` 校验与 GitHub 仓库归档拉取。
+  - **本地 ZIP 包安装**：支持文件选择或拖拽 `.zip` 安装，解压前严格阻断 Zip Slip 路径穿越、符号链接与超大包，自动兼容 GitHub 单层包装目录。
+  - **本地开发目录**：保留原有目录安装与一键重载工作流。
+- **Sidecar 侧边面板与双向 Host Capabilities Bridge**（`TerminalPluginSidecarSession.swift`、`TerminalPluginHostBridge.swift`、`PluginSidecarView.swift`）：
+  - 新增权限：`sidecar.panel`、`ai.chat`、`terminal.read_context`、`playbook.draft`、`storage`。
+  - 支持两种面板形态：
+    - `kind: "chat"`：原生 SwiftUI 侧边聊天宿主（直接联动 40 款皮肤、MuseTerm 已配置 Provider/Model 选择器、流式输出、终端上下文开关和一键安全填入按钮）。
+    - `kind: "webview"`：非持久化 `WKWebView` 沙箱，仅允许加载插件目录内声明的本地 HTML，通过 `window.museterm` 与后台 Bun 进程双向通信。
+  - 宿主通过反向 JSON-RPC 2.0 代理 `host.ai.streamChat`（使用 `AIExplainClient`，绝不向插件暴露 API Key）、脱敏后的 `host.terminal.getContext`、经确认门禁的 `host.terminal.fill`、`host.playbook.submitDraft` 以及每插件独立隔离的 `PluginData/<id>/kv.json`。
+- **参考插件**：[examples/museterm-sidecar-chat](../examples/museterm-sidecar-chat) 提供纯 TypeScript + Bun 编写的 Sidecar AI 聊天栏与 WebView 上下文检查器示例。

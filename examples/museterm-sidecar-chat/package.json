@@ -1,0 +1,67 @@
+{
+  "name": "@niuwoai/museterm-sidecar-chat",
+  "version": "0.1.0",
+  "description": "TypeScript + Bun Sidecar AI Chat plugin using MuseTerm's configured AI provider & model, redacted terminal context, and safe command fill.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "museterm": {
+    "schemaVersion": 1,
+    "runtime": "bun",
+    "engines": {
+      "museterm": ">=1.274.0"
+    },
+    "entry": "src/index.ts",
+    "displayName": {
+      "en": "AI Sidecar Chat",
+      "zh-Hans": "AI 侧边聊天栏"
+    },
+    "description": {
+      "en": "AI chat sidecar powered by MuseTerm's configured models and Bun.",
+      "zh-Hans": "由 MuseTerm 已配置模型与 Bun 驱动的终端侧边 AI 聊天栏。"
+    },
+    "permissions": [
+      "sidecar.panel",
+      "ai.chat",
+      "terminal.read_context",
+      "terminal.fill",
+      "storage"
+    ],
+    "preferences": [
+      {
+        "name": "system-prompt",
+        "type": "text",
+        "title": {
+          "en": "Custom System Prompt",
+          "zh-Hans": "自定义系统提示词"
+        },
+        "default": "You are MuseTerm Sidecar AI, a concise terminal & DevOps assistant. Suggest safe single-line shell commands inside ```bash fenced blocks when helpful."
+      }
+    ],
+    "sidecarPanels": [
+      {
+        "id": "chat",
+        "title": {
+          "en": "AI Chat",
+          "zh-Hans": "AI 聊天栏"
+        },
+        "symbol": "bubble.left.and.text.bubble.right",
+        "kind": "chat",
+        "export": "createChatSidecar",
+        "priority": 180
+      },
+      {
+        "id": "web-inspector",
+        "title": {
+          "en": "Context Inspector (WebView)",
+          "zh-Hans": "上下文视图（WebView）"
+        },
+        "symbol": "sparkles.rectangle.stack",
+        "kind": "webview",
+        "export": "createWebInspectorSidecar",
+        "webEntry": "web/index.html",
+        "priority": 120
+      }
+    ]
+  }
+}

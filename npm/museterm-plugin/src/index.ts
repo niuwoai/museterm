@@ -23,5 +23,12 @@ export type {
   PluginPermission,
   PluginPreference,
   PluginPreferenceChoice,
+  PluginRuntimePreference,
   PluginScreenProvider,
+  PluginSidecarPanel,
+  PluginSidecarPanelKind,
+  SidecarChatAction,
+  SidecarController,
+  SidecarHostAPI,
+  SidecarTerminalContext,
 } from "./manifest.js"

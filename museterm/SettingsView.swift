@@ -1408,53 +1408,7 @@ struct SettingsView: View {
     }
 
     private var pluginsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.string("plugin.section"))
-                .font(.headline)
-            Text(L10n.string("plugin.install.summary"))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            TextField(L10n.string("plugin.node.path"), text: $pluginNodePath)
-                .textFieldStyle(.roundedBorder)
-                .font(.caption.monospaced())
-                .onChange(of: pluginNodePath) { value in
-                    UserDefaults.standard.set(value, forKey: TerminalPluginSettings.nodePathKey)
-                }
-
-            HStack(spacing: 8) {
-                TextField(L10n.string("plugin.install.package"), text: $pluginPackageName)
-                    .textFieldStyle(.roundedBorder)
-                Button(L10n.string("plugin.install")) {
-                    installCatalogPlugin()
-                }
-                .disabled(pluginPackageName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button(L10n.string("plugin.install.choose")) {
-                    chooseLocalPlugin()
-                }
-                Button(L10n.string("plugin.reload")) {
-                    pluginStore.reload()
-                }
-            }
-
-            if pluginStore.plugins.isEmpty {
-                Text(L10n.string("plugin.empty"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(pluginStore.plugins) { plugin in
-                    pluginRow(plugin)
-                }
-            }
-
-            if !pluginStatusMessage.isEmpty {
-                Text(pluginStatusMessage)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-            }
-        }
+        PluginCenterView(pluginStore: pluginStore, preferences: preferences)
     }
 
     private func pluginRow(_ plugin: TerminalPlugin) -> some View {

@@ -74,6 +74,16 @@ struct ContentView: View {
                         preferences: preferences,
                         isVisible: rightPanelBinding(.tasks)
                     )
+                } else if case let .pluginSidecar(pluginID, panelID) = rightPanel,
+                          let plugin = TerminalPluginStore.shared.enabledPlugins(with: "sidecar.panel").first(where: { $0.id == pluginID }),
+                          let panel = plugin.sidecarPanels.first(where: { $0.id == panelID }) {
+                    PluginSidecarPanelView(
+                        plugin: plugin,
+                        panel: panel,
+                        workspace: workspace,
+                        preferences: preferences,
+                        onDismiss: { rightPanel = nil }
+                    )
                 }
                 if rightPanel == nil {
                     TerminalPreviewSidebar(sourceID: workspace.selectedID)
@@ -170,6 +180,11 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .toggleTaskPortPanel)) { _ in
             toggleRightPanel(.tasks)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .openPluginSidecar)) { notification in
+            guard let pluginID = notification.userInfo?["pluginID"] as? String,
+                  let panelID = notification.userInfo?["panelID"] as? String else { return }
+            toggleRightPanel(.pluginSidecar(pluginID: pluginID, panelID: panelID))
+        }
         .onReceive(NotificationCenter.default.publisher(for: .showCommandPalette)) { _ in
             aiCommandAssistant.dismiss(showNotice: false)
             withAnimation(.easeOut(duration: 0.12)) {
@@ -237,10 +252,11 @@ struct ContentView: View {
     }
 }
 
-private enum TerminalRightPanel {
+private enum TerminalRightPanel: Equatable {
     case sessionTunnel
     case commandInspector
     case tasks
+    case pluginSidecar(pluginID: String, panelID: String)
 }
 
 private struct SidebarView: View {
@@ -421,6 +437,7 @@ private struct SidebarView: View {
                         action: onOpenPreview
                     )
                     .accessibilityIdentifier("terminal-preview-open")
+                    PluginSidecarToolbarButton()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }

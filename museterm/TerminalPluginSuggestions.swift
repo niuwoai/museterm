@@ -6,7 +6,6 @@ enum TerminalPluginSuggestions {
     static let maximumPlugins = 4
 
     static func collect(request: String, context: AICommandContext) -> [AICommandSuggestion] {
-        let node = URL(fileURLWithPath: UserDefaults.standard.string(forKey: TerminalPluginSettings.nodePathKey) ?? "")
         let plugins = Array(TerminalPluginStore.shared.enabledPlugins(with: "ai.suggest").prefix(maximumPlugins))
         let tab = TerminalPluginTabContext(
             id: context.tabID.uuidString,
@@ -19,10 +18,11 @@ enum TerminalPluginSuggestions {
             shell: context.shell
         )
         return plugins.flatMap { plugin -> [AICommandSuggestion] in
-            guard let export = plugin.suggestExport else { return [] }
+            guard plugin.suggestExport != nil else { return [] }
+            let runtime = TerminalPluginRuntime.preferredExecutableURL(for: plugin)
             let result = try? TerminalPluginRunner.run(
                 .suggest(plugin: plugin, request: request, context: tab),
-                nodeExecutable: node
+                nodeExecutable: runtime
             )
             guard case let .suggestions(pairs) = result else { return [] }
             return pairs.map { pair in

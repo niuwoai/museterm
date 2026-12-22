@@ -60,18 +60,38 @@ nonisolated struct TerminalPluginScreenProvider: Equatable, Sendable {
     let priority: Int
 }
 
+/// A sidecar panel declared by a plugin manifest. Can render either via MuseTerm's
+/// native SwiftUI chat UI (`chat`) or a sandboxed local WebView (`webview`).
+nonisolated struct TerminalPluginSidecarPanel: Identifiable, Equatable, Sendable {
+    nonisolated enum Kind: String, Codable, Equatable, Sendable {
+        case chat
+        case webview
+    }
+
+    let id: String
+    let title: String
+    let symbol: String
+    let kind: Kind
+    let exportName: String
+    let webEntry: String?
+    let priority: Int
+}
+
 /// One installed plugin, read from its package.json. `enabled` is the user's switch and defaults to off.
 nonisolated struct TerminalPlugin: Identifiable, Equatable, Sendable {
     let id: String
     let directory: URL
     let displayName: String
+    let description: String
     let version: String
+    let runtime: TerminalPluginRuntimePreference
     let permissions: [String]
     let commands: [TerminalPluginCommand]
     let preferences: [TerminalPluginPreference]
     let screenProviders: [TerminalPluginScreenProvider]
     let autoRespondProviders: [TerminalPluginAutoRespondProvider]
     let keyRemaps: [TerminalPluginKeyRemap]
+    let sidecarPanels: [TerminalPluginSidecarPanel]
     let suggestExport: String?
     let recordingExport: String?
     var enabled: Bool
@@ -94,13 +114,16 @@ nonisolated struct TerminalPlugin: Identifiable, Equatable, Sendable {
         id: String,
         directory: URL,
         displayName: String,
+        description: String = "",
         version: String,
+        runtime: TerminalPluginRuntimePreference = .auto,
         permissions: [String],
         commands: [TerminalPluginCommand],
         preferences: [TerminalPluginPreference],
         screenProviders: [TerminalPluginScreenProvider],
         autoRespondProviders: [TerminalPluginAutoRespondProvider],
         keyRemaps: [TerminalPluginKeyRemap] = [],
+        sidecarPanels: [TerminalPluginSidecarPanel] = [],
         suggestExport: String?,
         recordingExport: String?,
         enabled: Bool,
@@ -111,13 +134,16 @@ nonisolated struct TerminalPlugin: Identifiable, Equatable, Sendable {
         self.id = id
         self.directory = directory
         self.displayName = displayName
+        self.description = description
         self.version = version
+        self.runtime = runtime
         self.permissions = permissions
         self.commands = commands
         self.preferences = preferences
         self.screenProviders = screenProviders
         self.autoRespondProviders = autoRespondProviders
         self.keyRemaps = keyRemaps
+        self.sidecarPanels = sidecarPanels
         self.suggestExport = suggestExport
         self.recordingExport = recordingExport
         self.enabled = enabled

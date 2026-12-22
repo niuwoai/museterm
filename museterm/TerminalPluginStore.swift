@@ -21,6 +21,10 @@ final class TerminalPluginStore: ObservableObject {
         "agent.screen.read",
         "agent.auto_respond",
         "agent.key_remap",
+        "sidecar.panel",
+        "ai.chat",
+        "terminal.read_context",
+        "playbook.draft",
     ]
 
     init(directory: URL? = nil, bundledDirectory: URL? = nil) {
@@ -42,6 +46,27 @@ final class TerminalPluginStore: ObservableObject {
             ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
         return base.appendingPathComponent("MuseTerm", isDirectory: true)
             .appendingPathComponent("Plugins", isDirectory: true)
+    }
+
+    var dataRootDirectory: URL {
+        directory.deletingLastPathComponent().appendingPathComponent("PluginData", isDirectory: true)
+    }
+
+    func pluginDataDirectory(for id: String) -> URL {
+        let dir = dataRootDirectory.appendingPathComponent(Self.directoryName(for: id), isDirectory: true)
+        try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return dir
+    }
+
+    func enabledSidecarPanels() -> [(plugin: TerminalPlugin, panel: TerminalPluginSidecarPanel)] {
+        enabledPlugins(with: "sidecar.panel")
+            .flatMap { plugin in
+                plugin.sidecarPanels.map { (plugin: plugin, panel: $0) }
+            }
+            .sorted { lhs, rhs in
+                if lhs.panel.priority != rhs.panel.priority { return lhs.panel.priority > rhs.panel.priority }
+                return lhs.panel.title.localizedStandardCompare(rhs.panel.title) == .orderedAscending
+            }
     }
 
     func reload() {
@@ -109,12 +134,108 @@ final class TerminalPluginStore: ObservableObject {
         reload()
     }
 
+    /// Safely validates and installs a plugin from a local `.zip` archive (or downloaded GitHub/server archive).
+    @discardableResult
+    func installZip(
+        from zipURL: URL,
+        source: String = "zip",
+        subpath: String? = nil,
+        allowReplace: Bool = false,
+        runtimeExecutable: URL? = nil
+    ) throws -> TerminalPlugin {
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let staging = directory.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fileManager.removeItem(at: staging) }
+        let extracted = try TerminalPluginArchiveInstaller.extractAndValidate(
+            zipURL: zipURL,
+            into: staging,
+            subpath: subpath
+        )
+        let draft = extracted.draft
+        let destination = directory.appendingPathComponent(Self.directoryName(for: draft.id), isDirectory: true)
+        let existed = fileManager.fileExists(atPath: destination.path)
+        if existed && !allowReplace {
+            throw TerminalPluginError.failed(L10n.format("plugin.error.already_installed", draft.displayName))
+        }
+        if extracted.hasDependencies {
+            let exe = runtimeExecutable ?? TerminalPluginRuntime.preferredExecutableURL()
+            try TerminalPluginInstaller.installDependencies(in: extracted.rootDirectory, nodeExecutable: exe)
+            // Re-validate manifest after dependency install.
+            let installedPkg = try Data(contentsOf: extracted.rootDirectory.appendingPathComponent("package.json"))
+            _ = try Self.draft(from: installedPkg)
+        }
+        let existingState = readState()?[draft.id]
+        if existed {
+            try fileManager.removeItem(at: destination)
+        }
+        try fileManager.moveItem(at: extracted.rootDirectory, to: destination)
+        try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: destination.path)
+        var state = readState() ?? [:]
+        if existed, var prev = existingState {
+            prev.source = source
+            // Keep enabled only if permissions did not grow; otherwise require re-confirmation.
+            let confirmed = Set(prev.confirmedPermissions ?? [])
+            if prev.enabled && !Set(draft.permissions).isSubset(of: confirmed) {
+                prev.enabled = false
+                prev.requiresPermissionReview = true
+            }
+            state[draft.id] = prev
+            try write(state)
+        } else {
+            try writeState(id: draft.id, enabled: false, source: source)
+        }
+        reload()
+        guard let installed = plugins.first(where: { $0.id == draft.id }) else {
+            throw TerminalPluginError.failed(L10n.format("plugin.error.failed", draft.displayName))
+        }
+        return installed
+    }
+
+    /// Downloads and installs a plugin entry from a remote server or GitHub repository registry.
+    @MainActor
+    @discardableResult
+    func installFromRegistryEntry(
+        _ entry: TerminalPluginRegistryEntry,
+        allowReplace: Bool = false
+    ) async throws -> TerminalPlugin {
+        if let localDir = entry.localCatalogDirectory {
+            let runtime = TerminalPluginRuntime.preferredExecutableURL()
+            if allowReplace { remove(id: entry.id) }
+            try installFromCatalog(
+                packageName: entry.id,
+                version: entry.version,
+                catalogDirectory: localDir,
+                nodeExecutable: runtime
+            )
+            guard let installed = plugins.first(where: { $0.id == entry.id }) else {
+                throw TerminalPluginError.failed(L10n.format("plugin.error.failed", entry.displayName))
+            }
+            return installed
+        }
+        guard let zipRemoteURL = entry.resolvedZipURL else {
+            throw TerminalPluginError.failed(L10n.string("plugin.registry.error.missing_download"))
+        }
+        let downloaded = try await TerminalPluginRegistryClient.downloadZip(
+            from: zipRemoteURL,
+            expectedSHA256: entry.sha256
+        )
+        defer { try? FileManager.default.removeItem(at: downloaded) }
+        return try installZip(
+            from: downloaded,
+            source: "registry:\(entry.registryName):\(entry.version)",
+            subpath: entry.resolvedSubpath,
+            allowReplace: allowReplace
+        )
+    }
+
     func remove(id: String) {
         if let plugin = plugins.first(where: { $0.id == id }), plugin.isBundled {
             return
         }
         let destination = directory.appendingPathComponent(Self.directoryName(for: id), isDirectory: true)
         try? fileManager.removeItem(at: destination)
+        let dataDir = dataRootDirectory.appendingPathComponent(Self.directoryName(for: id), isDirectory: true)
+        try? fileManager.removeItem(at: dataDir)
         if var state = readState() {
             state.removeValue(forKey: id)
             try? write(state)
@@ -200,13 +321,16 @@ final class TerminalPluginStore: ObservableObject {
                 id: draft.id,
                 directory: entry,
                 displayName: draft.displayName,
+                description: draft.description,
                 version: draft.version,
+                runtime: draft.runtime,
                 permissions: draft.permissions,
                 commands: draft.commands,
                 preferences: draft.preferences,
                 screenProviders: draft.screenProviders,
                 autoRespondProviders: draft.autoRespondProviders,
                 keyRemaps: draft.keyRemaps,
+                sidecarPanels: draft.sidecarPanels,
                 suggestExport: draft.suggestExport.isEmpty ? nil : draft.suggestExport,
                 recordingExport: draft.recordingExport.isEmpty ? nil : draft.recordingExport,
                 enabled: enabled,

@@ -87,6 +87,7 @@ nonisolated enum TerminalPluginRunner {
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: temporary) }
 
+        let runtimeKind = TerminalPluginRuntime.kind(for: nodeExecutable)
         let profile = temporary.appendingPathComponent("plugin.sb")
         if sandbox {
             guard let sandboxContext else {
@@ -95,16 +96,18 @@ nonisolated enum TerminalPluginRunner {
             let paths = TerminalPluginSandbox.paths(
                 pluginDirectory: plugin.directory,
                 temporaryDirectory: temporary,
-                context: sandboxContext
+                context: sandboxContext,
+                runtimeExecutable: nodeExecutable
             )
             try TerminalPluginSandbox.profile(for: paths).write(to: profile, atomically: true, encoding: .utf8)
         }
 
+        let runtimeArgs = TerminalPluginRuntime.inlineArguments(kind: runtimeKind, script: bootstrap)
         let process = Process()
         process.executableURL = sandbox ? URL(fileURLWithPath: "/usr/bin/sandbox-exec") : nodeExecutable
         process.arguments = sandbox
-            ? ["-f", profile.path, nodeExecutable.path, "--input-type=module", "-e", bootstrap]
-            : ["--input-type=module", "-e", bootstrap]
+            ? ["-f", profile.path, nodeExecutable.path] + runtimeArgs
+            : runtimeArgs
         process.currentDirectoryURL = plugin.directory
         process.environment = [
             "PATH": "/usr/bin:/bin",

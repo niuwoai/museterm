@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 
 import { Ajv2020, type ErrorObject, type ValidateFunction } from "ajv/dist/2020.js"
 
-/** Permissions a plugin may declare. There is no network, keychain, or PTY-history permission. */
+/** Permissions a plugin may declare. There is no network, keychain, or raw-secret permission. */
 export const pluginPermissions = [
   "palette",
   "terminal.fill",
@@ -11,9 +11,110 @@ export const pluginPermissions = [
   "agent.screen.read",
   "agent.auto_respond",
   "agent.key_remap",
+  "sidecar.panel",
+  "ai.chat",
+  "terminal.read_context",
+  "playbook.draft",
+  "storage",
 ] as const
 
 export type PluginPermission = (typeof pluginPermissions)[number]
+
+export type PluginRuntimePreference = "auto" | "bun" | "node"
+
+export type PluginSidecarPanelKind = "chat" | "webview"
+
+export interface PluginSidecarPanel {
+  id: string
+  title: LocalizedText
+  symbol?: string
+  kind: PluginSidecarPanelKind
+  export: string
+  /** Relative path to a local HTML file inside the plugin directory (required when kind === "webview"). */
+  webEntry?: string
+  priority?: number
+}
+
+export interface SidecarChatAction {
+  id: string
+  label: string
+  kind: "fill" | "playbook" | "custom"
+  command?: string
+  payload?: unknown
+}
+
+export interface SidecarTerminalContext {
+  tabID: string
+  title: string
+  targetKind: "local" | "ssh"
+  environment: string
+  workingDirectory: string | null
+  shell: string | null
+  screenTail: string
+  recentCommands: Array<{ command: string; exitCode: number | null; outputTail: string }>
+}
+
+export interface SidecarHostAPI {
+  preferences: Record<string, string | number | boolean>
+  ai: {
+    listProviders(): Promise<{
+      current: { provider: string; model: string }
+      providers: Array<{ id: string; name: string; defaultModel: string; isLocal: boolean; configured: boolean }>
+    }>
+    streamChat(
+      req: {
+        messages: Array<{ role: "system" | "user" | "assistant"; content: string }>
+        systemPrompt?: string
+        provider?: string
+        model?: string
+      },
+      onChunk?: (delta: string) => void
+    ): Promise<{ text: string; provider: string; model: string }>
+  }
+  terminal: {
+    getContext(): Promise<SidecarTerminalContext | null>
+    fill(command: string): Promise<{ ok: boolean }>
+  }
+  playbook: {
+    submitDraft(draft: {
+      title: string
+      summary?: string
+      steps: Array<{ title: string; command: string; notes?: string }>
+    }): Promise<{ ok: boolean }>
+  }
+  storage: {
+    get<T = unknown>(key: string): Promise<T | null>
+    set(key: string, value: unknown): Promise<void>
+    delete(key: string): Promise<void>
+  }
+  ui: {
+    postMessage(msg: {
+      id?: string
+      role: "assistant" | "system"
+      text: string
+      streaming?: boolean
+      actions?: SidecarChatAction[]
+    }): void
+    appendDelta(messageId: string, delta: string): void
+    finishMessage(messageId: string, actions?: SidecarChatAction[]): void
+    setStatus(status: string | null): void
+    postWebMessage(payload: unknown): void
+  }
+}
+
+export interface SidecarController {
+  onInit?(): Promise<void> | void
+  onMessage?(input: {
+    text: string
+    includeTerminalContext?: boolean
+    provider?: string
+    model?: string
+  }): Promise<void> | void
+  onAction?(input: { actionId: string; command?: string; payload?: unknown }): Promise<void> | void
+  onWebMessage?(payload: unknown): Promise<void> | void
+  onCancel?(): Promise<void> | void
+  onDispose?(): Promise<void> | void
+}
 
 export type AgentScreenKind = "claude" | "codex" | "agy" | "willdeep"
 
@@ -102,10 +203,12 @@ export interface PluginManifest {
   engines: {
     museterm: string
   }
+  runtime?: PluginRuntimePreference
   entry: string
   displayName: LocalizedText
+  description?: LocalizedText
   permissions: PluginPermission[]
-  commands: PluginCommand[]
+  commands?: PluginCommand[]
   preferences?: PluginPreference[]
   ai?: {
     suggest: string
@@ -116,6 +219,7 @@ export interface PluginManifest {
   screenProviders?: readonly PluginScreenProvider[]
   autoRespondProviders?: readonly PluginAutoRespondProvider[]
   keyRemaps?: readonly PluginKeyRemap[]
+  sidecarPanels?: readonly PluginSidecarPanel[]
 }
 
 export interface PluginPackage {
@@ -244,11 +348,37 @@ function permissionIssues(manifest: PluginManifest): ManifestIssue[] {
   if (manifest.permissions.length === 0) {
     issues.push({ path: "/museterm/permissions", message: "至少声明一项权限" })
   }
-  if (!granted.has("palette")) {
+  const commands = manifest.commands ?? []
+  const sidecars = manifest.sidecarPanels ?? []
+  if (commands.length === 0 && sidecars.length === 0) {
+    issues.push({
+      path: "/museterm/commands",
+      message: "命令数量必须在 1 到 24 之间（或声明 sidecarPanels）",
+    })
+  }
+  if (commands.length > 0 && !granted.has("palette")) {
     issues.push({
       path: "/museterm/permissions",
       message: "声明了命令就必须有 palette 权限",
     })
+  }
+  if (sidecars.length > 0 && !granted.has("sidecar.panel")) {
+    issues.push({
+      path: "/museterm/permissions",
+      message: "声明了侧边面板就必须有 sidecar.panel 权限",
+    })
+  }
+  for (const [index, panel] of sidecars.entries()) {
+    if (panel.kind === "webview") {
+      const webEntry = panel.webEntry ?? ""
+      const lower = webEntry.toLowerCase()
+      if (!webEntry || webEntry.includes("..") || webEntry.startsWith("/") || (!lower.endsWith(".html") && !lower.endsWith(".htm"))) {
+        issues.push({
+          path: `/museterm/sidecarPanels/${index}/webEntry`,
+          message: "webview 面板必须声明插件目录内的相对 .html 文件路径",
+        })
+      }
+    }
   }
   if (manifest.ai !== undefined && !granted.has("ai.suggest")) {
     issues.push({
@@ -285,18 +415,26 @@ function permissionIssues(manifest: PluginManifest): ManifestIssue[] {
 
 function duplicateIssues(manifest: PluginManifest): ManifestIssue[] {
   const issues: ManifestIssue[] = []
+  const commands = manifest.commands ?? []
   issues.push(
     ...duplicates(
-      manifest.commands.map((command) => command.id),
+      commands.map((command) => command.id),
       "/museterm/commands",
       "命令 id 重复",
     ),
   )
   issues.push(
     ...duplicates(
-      manifest.commands.map((command) => command.export),
+      commands.map((command) => command.export),
       "/museterm/commands",
       "命令导出函数名重复",
+    ),
+  )
+  issues.push(
+    ...duplicates(
+      manifest.sidecarPanels?.map((panel) => panel.id) ?? [],
+      "/museterm/sidecarPanels",
+      "侧边面板 id 重复",
     ),
   )
   const preferenceNames = manifest.preferences?.map((preference) => preference.name) ?? []

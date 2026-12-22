@@ -20,10 +20,23 @@ nonisolated enum TerminalPluginSandbox {
         var secretDirectory: String
         var toolBridgeDirectory: String
         var homeDirectory: String
+        var runtimeDirectory: String? = nil
+        var storageDirectory: String? = nil
     }
 
     static func profile(for paths: Paths) -> String {
         let home = paths.homeDirectory
+        var extraWriteRules = ""
+        if let storage = paths.storageDirectory, !storage.isEmpty {
+            extraWriteRules += "\n            (subpath \(quoted(storage)))"
+        }
+        var extraReadRules = ""
+        if let runtime = paths.runtimeDirectory, !runtime.isEmpty {
+            extraReadRules += "\n            (subpath \(quoted(runtime)))"
+        }
+        if let storage = paths.storageDirectory, !storage.isEmpty {
+            extraReadRules += "\n            (subpath \(quoted(storage)))"
+        }
         return """
         (version 1)
         (deny default)
@@ -31,7 +44,7 @@ nonisolated enum TerminalPluginSandbox {
         (allow file-read-metadata)
         (allow file-write*
             (subpath \(quoted(paths.pluginDirectory)))
-            (subpath \(quoted(paths.temporaryDirectory))))
+            (subpath \(quoted(paths.temporaryDirectory)))\(extraWriteRules))
         (allow process-exec)
         (allow process-fork)
         (allow signal (target same-sandbox))
@@ -48,7 +61,7 @@ nonisolated enum TerminalPluginSandbox {
             (regex "^\(escaped(home))($|/.*)$"))
         (allow file-read*
             (subpath \(quoted(paths.pluginDirectory)))
-            (subpath \(quoted(paths.temporaryDirectory))))
+            (subpath \(quoted(paths.temporaryDirectory)))\(extraReadRules))
         (deny file-read* file-write* (subpath \(quoted(paths.secretDirectory))))
 
         (deny network*)
@@ -57,14 +70,18 @@ nonisolated enum TerminalPluginSandbox {
     }
 
     nonisolated static func paths(pluginDirectory: URL, temporaryDirectory: URL,
-                                  context: Context) -> Paths {
+                                  context: Context,
+                                  runtimeExecutable: URL? = nil,
+                                  storageDirectory: URL? = nil) -> Paths {
         Paths(
             pluginDirectory: pluginDirectory.path,
             temporaryDirectory: temporaryDirectory.path,
             shortcutDirectory: context.shortcutDirectory,
             secretDirectory: context.secretDirectory,
             toolBridgeDirectory: context.toolBridgeDirectory,
-            homeDirectory: context.homeDirectory
+            homeDirectory: context.homeDirectory,
+            runtimeDirectory: runtimeExecutable?.deletingLastPathComponent().path,
+            storageDirectory: storageDirectory?.path
         )
     }
 

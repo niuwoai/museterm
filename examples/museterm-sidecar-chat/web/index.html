@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+  <title>MuseTerm Sidecar WebView</title>
+  <style>
+    :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+    body { margin: 0; padding: 14px; font-size: 13px; background: transparent; color: inherit; }
+    .card { border-radius: 10px; padding: 12px; background: rgba(128, 128, 128, 0.14); margin-bottom: 10px; }
+    h3 { margin: 0 0 8px 0; font-size: 13px; }
+    pre { white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; margin: 0; max-height: 220px; overflow: auto; }
+    button { padding: 6px 10px; border-radius: 6px; border: 1px solid rgba(128,128,128,0.35); background: rgba(128,128,128,0.18); color: inherit; cursor: pointer; font-size: 12px; }
+    button:hover { background: rgba(128,128,128,0.3); }
+    .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+  </style>
+</head>
+<body>
+  <div class="row">
+    <strong>MuseTerm WebView Sidecar</strong>
+    <button id="refresh">Refresh Context</button>
+  </div>
+  <div class="card">
+    <h3>Active Provider</h3>
+    <pre id="provider">Loading…</pre>
+  </div>
+  <div class="card">
+    <h3>Redacted Terminal Context</h3>
+    <pre id="context">Click Refresh Context…</pre>
+  </div>
+  <script>
+    window.museterm?.onMessage((msg) => {
+      if (msg && msg.type === "snapshot") {
+        document.getElementById("provider").textContent = JSON.stringify(msg.providers?.current ?? {}, null, 2);
+        document.getElementById("context").textContent = JSON.stringify(msg.context ?? {}, null, 2);
+      }
+    });
+    document.getElementById("refresh").addEventListener("click", () => {
+      window.museterm?.postMessage({ type: "refresh" });
+    });
+    window.museterm?.postMessage({ type: "refresh" });
+  </script>
+</body>
+</html>

@@ -10,12 +10,14 @@
     "engines",
     "entry",
     "displayName",
-    "permissions",
-    "commands"
+    "permissions"
   ],
   "properties": {
     "schemaVersion": {
       "const": 1
+    },
+    "runtime": {
+      "enum": ["auto", "bun", "node"]
     },
     "engines": {
       "type": "object",
@@ -37,10 +39,13 @@
     "displayName": {
       "$ref": "#/$defs/localizedText"
     },
+    "description": {
+      "$ref": "#/$defs/localizedText"
+    },
     "permissions": {
       "type": "array",
       "uniqueItems": true,
-      "maxItems": 7,
+      "maxItems": 12,
       "items": {
         "enum": [
           "palette",
@@ -49,13 +54,18 @@
           "recording.observe",
           "agent.screen.read",
           "agent.auto_respond",
-          "agent.key_remap"
+          "agent.key_remap",
+          "sidecar.panel",
+          "ai.chat",
+          "terminal.read_context",
+          "playbook.draft",
+          "storage"
         ]
       }
     },
     "commands": {
       "type": "array",
-      "minItems": 1,
+      "minItems": 0,
       "maxItems": 24,
       "items": {
         "$ref": "#/$defs/command"
@@ -110,6 +120,25 @@
       "maxItems": 8,
       "items": {
         "$ref": "#/$defs/keyRemap"
+      }
+    },
+    "sidecarPanels": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "kind", "export"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "title": { "$ref": "#/$defs/localizedText" },
+          "symbol": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "kind": { "enum": ["chat", "webview"] },
+          "export": { "$ref": "#/$defs/exportName" },
+          "webEntry": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "priority": { "type": "integer", "minimum": 0, "maximum": 380 }
+        }
       }
     }
   },

@@ -13,12 +13,12 @@ enum TerminalPluginRecording {
             requiresUserAuthentication: shortcut.requiresUserAuthentication,
             allowsAutomationPlayback: shortcut.allowsAutomationPlayback
         )
-        let node = URL(fileURLWithPath: UserDefaults.standard.string(forKey: TerminalPluginSettings.nodePathKey) ?? "")
         for plugin in TerminalPluginStore.shared.enabledPlugins(with: "recording.observe") {
             guard plugin.recordingExport != nil else { continue }
+            let runtime = TerminalPluginRuntime.preferredExecutableURL(for: plugin)
             _ = try? TerminalPluginRunner.run(
                 .recording(plugin: plugin, event: event),
-                nodeExecutable: node
+                nodeExecutable: runtime
             )
         }
     }

@@ -47,6 +47,11 @@ final class PlaybookDraftInbox: ObservableObject {
 
     func remove(_ id: UUID) { drafts.removeAll { $0.id == id } }
 
+    func enqueue(_ draft: TerminalAutomationPlaybook) throws {
+        guard drafts.count < Self.capacity else { throw PlaybookDraftError.busy }
+        drafts.append(draft)
+    }
+
     func submit(_ request: TerminalToolRequest, snapshotSequence: Int) -> TerminalToolResponse {
         func response(_ error: String? = nil) -> TerminalToolResponse {
             TerminalToolResponse(id: request.id, ok: error == nil, snapshotSequence: snapshotSequence,

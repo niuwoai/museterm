@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.276.0] - 2026-12-23
+
+### Added
+- **Harness 密钥协同闭环（`secret_list` / `secret_request` / `secret_run_in_tab`）**：
+  - stdio 与 Streamable HTTP MCP 新增 `secret_list`（只返回名称与匿名引用 `muse-secret-ref:<uuid>`）、`secret_request`（原生弹窗供用户在 MuseTerm 内选择已有密钥、粘贴录入外部密钥或随机生成，Touch ID 入库且只回传引用）与 `secret_run_in_tab`（支持本地与 SSH 标签的 `{{SLOT}}` 占位符命令模板、`raw`/`json_string`/`base64`/`shell_single` 编码、风险提示告警、原样审阅弹窗与 Touch ID 授权）。
+  - 新增进程内动态精确值脱敏表（覆盖原文、Base64、URL 编码、JSON 转义与终端折行换行），在字节写入 PTY 前即生效并联动刷新屏幕/历史脱敏缓存；增强下划线前缀密钥键识别，并在 `secret_plaintext_rejected` 时给出直指密钥协同工具的下一步指引。
+- **Bun + TypeScript 插件中心与 Sidecar 面板平台**：
+  - 新增 `TerminalPluginRuntime`：自动探测本机 Bun（支持自定义路径并向后兼容 Node.js），在 Seatbelt 沙箱内原生直接运行 `.ts` / `.tsx` 插件入口，依赖安装优先使用 `bun install --production --ignore-scripts --no-save`。
+  - 重构「设置 › 插件」为完整 **插件中心**（已安装 / 发现市场 / 索引源三页签）：支持远端服务端与 GitHub 仓库索引（默认指向官方 `museterm-plugins-manifest`，可添加多个自定义源并校验 SHA-256）、支持点击选择或拖拽 `.zip` 包安全安装（阻断 Zip Slip 路径穿越、符号链接与超大包，自动识别 GitHub 单层目录）以及本地开发目录安装。
+  - 开放 **Sidecar 侧边面板扩展点**（`sidecar.panel`、`ai.chat`、`terminal.read_context`、`playbook.draft`、`storage`）与双向 Host Capabilities Bridge，首期同时支持原生 SwiftUI Sidecar 聊天宿主（复用 MuseTerm 全部 Provider/Model 与 40 款皮肤、流式输出、终端脱敏上下文开关与一键安全填入，绝不向插件暴露 API Key）以及非持久化沙箱 `WKWebView` 面板。
+  - 升级 `@niuwoai/museterm-plugin` TypeScript SDK 与 JSON Schema，并随仓库提供纯 TypeScript + Bun 参考插件 `examples/museterm-sidecar-chat`（含 Chat 与 WebView 双面板示例）。
+
+### Changed
+- 正式发布版本 **1.276.0**（Build **456**），整合 `1.275.0-rc1` 至 `1.276.0-rc2` 的自动化剧本、MCP 剧本草稿审阅、多语言 README 与本次新增能力。
+
 ## [1.276.0-rc2] - 2026-12-22
 
 ### Added

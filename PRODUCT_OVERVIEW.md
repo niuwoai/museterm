@@ -1,6 +1,6 @@
 # Product Overview
 
-> 最后更新：2026-12-22 | 当前版本：v1.276.0-rc2（Build 455）
+> 最后更新：2026-12-23 | 当前版本：v1.276.0（Build 456）
 
 设置中的[移动端接入](docs/MOBILE_LAN_CONTINUATION.md)可让已配对的兼容版 WillDeep Android 在公网或局域网连接 Mac 上的 MuseTerm。默认选择“通过互联网”但不自动开启，开启后会持久化接入意图并支持防闲置休眠与后台驻留。公网扫码进入独立的 MuseTerm 专属空间，按「1 个标签 = 1 个会话」查看各终端标签及 Agent 状态；在 Mac 设备卡片按设备独立开启「允许新建终端标签」和「允许对话操控终端标签」后，手机端可通过 Mac 侧 WillDeep 中枢大脑新建本地 Shell 标签并用自然语言操控对应标签（如切换目录、启动 `agy` / `codex` / `claude` / `willdeep` 并持续对话）。终端输入与新建均不随扫码自动授予，密钥库、快捷方式、SSH 配置启动与鼠标事件保持隔离。旧局域网模式的查看、发送与新建仍由 Mac 按设备独立授权。配对码默认只携带证书指纹，五分钟内有效并按剩余时间倒计时；公网配对只显示 `MTR1:` 码，旧版 Android 可切换到局域网兼容码。
 
@@ -22,7 +22,9 @@ MuseTerm 是一个轻快的 macOS 多标签终端应用，使用 SwiftUI 构建�
 
 - MCP 扩展：独立访问 token 可按有效期、工具权限、录制 UUID 与终端执行上下文授权；stdio 可用环境 bearer，HTTP 为默认关闭、仅本机 loopback 的 Streamable HTTP（`2025-11-25`），支持 JSON 与单事件 SSE。受限 token 不能在标记为 production 或上下文未知的标签上接管、输入或播放；标记来自录制显式设置与实际 SSH 目标 hook，先于首字节持久化，重连不清除。
 
-- 受控密钥操作：Agent 只能提交注册模板 UUID 与密钥引用；MuseTerm 在本机确认后读取明文，经 runtime 受保护 stdin 通道交给模板，不回传原始输出。Kubernetes 单字段捕获当前 fail-closed，需等受控 tab 集群通道完成。
+- 受控密钥操作与 Harness 协同：stdio/HTTP MCP 提供 `secret_list`、`secret_request` 与 `secret_run_in_tab`，AI 仅持有匿名引用 `muse-secret-ref:<uuid>`，由用户在 MuseTerm 原生弹窗选择/录入/审批并经 Touch ID 注入本地或 SSH 标签；注入前启用进程内动态精确值脱敏（覆盖原文与常见编码/折行变形），防止回显泄露。保留模板化 `secret_use` 与 fail-closed 的 `secret_capture_kubernetes`。
+
+- Bun + TypeScript 插件中心与 Sidecar 面板：设置页提供多源插件中心（远端服务端 / GitHub 索引源、本地 `.zip` 安全安装与本地开发目录），由 Seatbelt 沙箱内的 Bun 直接驱动 TypeScript 插件并向后兼容 Node；支持原生 SwiftUI Sidecar 聊天栏与沙箱 `WKWebView` 两种侧边面板形态，通过宿主能力桥安全代理 MuseTerm 已配置的 Provider/Model 与脱敏终端上下文，绝不暴露 API Key。
 
 - 侧栏 Agent 徽标识别 Claude Code、Codex、WillDeep 与 `agy`；`agy` 使用 Antigravity 官方品牌字形（取自本机安装的 Antigravity 资源），未知屏幕状态不猜测完成或空闲。随应用内置「AGY 优化器」插件（`@niuwoai/museterm-agy-optimizer`，默认关闭），同时提供本机 `agy` 审批自动应答提议（宿主黑名单通过后发送肯定编号）与剪贴板含图片时的 `Option+V → Ctrl+V` 贴图快捷键优化（`agent.key_remap`，零进程开销，兼容 Kitty 键盘协议）；详见 [Agent 审批自动应答](docs/AGENT_AUTO_RESPOND.md)。本地 CLI 写入配对采用 `0600` 私有令牌文件并兼容旧 Keychain 自动迁移，原地升级不破坏既有配对；磁盘 App 更新与后台 Runtime 版本不一致时在画布与设置页给出清晰提示。
 

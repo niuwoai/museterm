@@ -6,6 +6,7 @@ enum TerminalPluginManifest {
     static let permissions = [
         "palette", "terminal.fill", "ai.suggest", "recording.observe",
         "agent.screen.read", "agent.auto_respond", "agent.key_remap",
+        "sidecar.panel", "ai.chat", "terminal.read_context", "playbook.draft", "storage",
     ]
     private static let lifecycleScripts = ["preinstall", "install", "postinstall", "prepare"]
     private static let dependencyFields = ["dependencies", "devDependencies", "optionalDependencies"]
@@ -64,18 +65,29 @@ enum TerminalPluginManifest {
             .compactMap(autoRespondProvider)
         let keyRemaps = ((manifest["keyRemaps"] as? [[String: Any]]) ?? [])
             .compactMap(keyRemap)
+        let sidecarPanels = ((manifest["sidecarPanels"] as? [[String: Any]]) ?? [])
+            .compactMap(sidecarPanel)
+        let runtime = TerminalPluginRuntimePreference(
+            rawValue: string(manifest["runtime"]).lowercased()
+        ) ?? .auto
+        let description = localized(manifest["description"])
+            ?? (value["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? ""
         let ai = manifest["ai"] as? [String: Any]
         let recording = manifest["recording"] as? [String: Any]
         return .success(PluginDraft(
             id: name,
             version: version,
             displayName: localized(manifest["displayName"]) ?? name,
+            description: description,
+            runtime: runtime,
             permissions: (manifest["permissions"] as? [String]) ?? [],
             commands: commands,
             preferences: preferences,
             screenProviders: screenProviders,
             autoRespondProviders: autoRespondProviders,
             keyRemaps: keyRemaps,
+            sidecarPanels: sidecarPanels,
             suggestExport: string(ai?["suggest"]),
             recordingExport: string(recording?["onFinished"]),
             entry: string(manifest["entry"])
@@ -89,11 +101,19 @@ enum TerminalPluginManifest {
             issues.append(issue("\(root)/schemaVersion", "schemaVersion \u{5fc5}\u{987b}\u{662f} 1"))
         }
         let allowed = Set([
-            "schemaVersion", "engines", "entry", "displayName", "permissions", "commands",
-            "preferences", "ai", "recording", "screenProviders", "autoRespondProviders", "keyRemaps",
+            "schemaVersion", "engines", "entry", "runtime", "displayName", "description", "permissions",
+            "commands", "preferences", "ai", "recording", "screenProviders", "autoRespondProviders",
+            "keyRemaps", "sidecarPanels",
         ])
         for key in manifest.keys where !allowed.contains(key) {
             issues.append(issue(root, "\u{4e0d}\u{80fd}\u{6709}\u{989d}\u{5916}\u{5b57}\u{6bb5} \(key)"))
+        }
+        if let rawRuntime = manifest["runtime"] {
+            guard let text = rawRuntime as? String,
+                  TerminalPluginRuntimePreference(rawValue: text.lowercased()) != nil else {
+                issues.append(issue("\(root)/runtime", "runtime 必须是 auto、bun 或 node"))
+                return issues
+            }
         }
 
         let engines = manifest["engines"] as? [String: Any]
@@ -126,7 +146,8 @@ enum TerminalPluginManifest {
         }
 
         let commands = manifest["commands"] as? [[String: Any]] ?? []
-        if commands.isEmpty || commands.count > 24 {
+        let hasSidecars = (manifest["sidecarPanels"] as? [[String: Any]])?.isEmpty == false
+        if (commands.isEmpty && !hasSidecars) || commands.count > 24 {
             issues.append(issue("\(root)/commands", "\u{547d}\u{4ee4}\u{6570}\u{91cf}\u{5fc5}\u{987b}\u{5728} 1 \u{5230} 24 \u{4e4b}\u{95f4}"))
         }
         if !declared.contains("palette") && !commands.isEmpty {
@@ -157,9 +178,13 @@ enum TerminalPluginManifest {
         if manifest["keyRemaps"] != nil && !declared.contains("agent.key_remap") {
             issues.append(issue("\(root)/permissions", "声明了按键映射就必须有 agent.key_remap 权限"))
         }
+        if manifest["sidecarPanels"] != nil && !declared.contains("sidecar.panel") {
+            issues.append(issue("\(root)/permissions", "声明了侧边面板就必须有 sidecar.panel 权限"))
+        }
         issues.append(contentsOf: screenProviderIssues(manifest["screenProviders"]))
         issues.append(contentsOf: autoRespondProviderIssues(manifest["autoRespondProviders"]))
         issues.append(contentsOf: keyRemapIssues(manifest["keyRemaps"], preferencesValue: manifest["preferences"]))
+        issues.append(contentsOf: sidecarPanelIssues(manifest["sidecarPanels"]))
         return issues
     }
 
@@ -178,15 +203,90 @@ enum TerminalPluginManifest {
         let id: String
         let version: String
         let displayName: String
+        var description: String = ""
+        var runtime: TerminalPluginRuntimePreference = .auto
         let permissions: [String]
         let commands: [TerminalPluginCommand]
         let preferences: [TerminalPluginPreference]
         let screenProviders: [TerminalPluginScreenProvider]
         let autoRespondProviders: [TerminalPluginAutoRespondProvider]
         let keyRemaps: [TerminalPluginKeyRemap]
+        var sidecarPanels: [TerminalPluginSidecarPanel] = []
         let suggestExport: String
         let recordingExport: String
         let entry: String
+    }
+
+    private static func sidecarPanelIssues(_ value: Any?) -> [TerminalPluginIssue] {
+        guard let value else { return [] }
+        guard let panels = value as? [[String: Any]] else {
+            return [issue("/museterm/sidecarPanels", "侧边面板必须是数组")]
+        }
+        if panels.isEmpty || panels.count > 4 {
+            return [issue("/museterm/sidecarPanels", "侧边面板数量必须在 1 到 4 之间")]
+        }
+        var issues: [TerminalPluginIssue] = []
+        var ids = Set<String>()
+        let allowed = Set(["id", "title", "symbol", "kind", "export", "webEntry", "priority"])
+        for (offset, panel) in panels.enumerated() {
+            let path = "/museterm/sidecarPanels/\(offset)"
+            for key in panel.keys where !allowed.contains(key) {
+                issues.append(issue(path, "不能有额外字段 \(key)"))
+            }
+            let id = string(panel["id"])
+            if !matches(commandID, id) {
+                issues.append(issue("\(path)/id", "侧边面板 id 格式不对"))
+            } else if !ids.insert(id).inserted {
+                issues.append(issue(path, "侧边面板 id 重复：\(id)"))
+            }
+            if localized(panel["title"]) == nil {
+                issues.append(issue("\(path)/title", "标题必须同时有 en 和 zh-Hans"))
+            }
+            let rawKind = string(panel["kind"])
+            guard let kind = TerminalPluginSidecarPanel.Kind(rawValue: rawKind) else {
+                issues.append(issue("\(path)/kind", "kind 必须是 chat 或 webview"))
+                continue
+            }
+            if !matches(exportName, string(panel["export"])) {
+                issues.append(issue("\(path)/export", "导出函数名格式不对"))
+            }
+            if kind == .webview {
+                let webEntry = string(panel["webEntry"])
+                let lower = webEntry.lowercased()
+                if webEntry.isEmpty || webEntry.count > 200 || webEntry.contains("..") || webEntry.hasPrefix("/")
+                    || (!lower.hasSuffix(".html") && !lower.hasSuffix(".htm")) {
+                    issues.append(issue("\(path)/webEntry", "webview 面板必须声明插件目录内的相对 .html 文件路径"))
+                }
+            }
+            if let priority = panel["priority"] {
+                guard let number = priority as? Int, (0...TerminalPluginCommand.maximumPriority).contains(number) else {
+                    issues.append(issue("\(path)/priority", "优先级必须在 0 到 \(TerminalPluginCommand.maximumPriority)"))
+                    continue
+                }
+            }
+        }
+        return issues
+    }
+
+    private static func sidecarPanel(_ value: [String: Any]) -> TerminalPluginSidecarPanel? {
+        guard let id = value["id"] as? String,
+              let title = localized(value["title"]),
+              let rawKind = value["kind"] as? String,
+              let kind = TerminalPluginSidecarPanel.Kind(rawValue: rawKind),
+              let export = value["export"] as? String else { return nil }
+        let symbol = (value["symbol"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedSymbol = (symbol?.isEmpty == false) ? symbol! : "sidebar.right"
+        let webEntry = (value["webEntry"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let priority = min(max(value["priority"] as? Int ?? 100, 0), TerminalPluginCommand.maximumPriority)
+        return TerminalPluginSidecarPanel(
+            id: id,
+            title: title,
+            symbol: resolvedSymbol,
+            kind: kind,
+            exportName: export,
+            webEntry: (webEntry?.isEmpty == false) ? webEntry : nil,
+            priority: priority
+        )
     }
 
     private static func screenProviderIssues(_ value: Any?) -> [TerminalPluginIssue] {
