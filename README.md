@@ -1,166 +1,166 @@
 # MuseTerm
 
-**专为 AI 时代打造的 macOS 终端——快捷录制、多 Harness 管理、连按 Ctrl 出命令、会话隧道，一个都不少。**
+**English** | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Español](README.es.md)
 
-MuseTerm 是一个轻快的 macOS 多标签终端应用，使用 SwiftUI 构建，SwiftTerm 提供终端内核。它不只是另一个终端模拟器：当你在多个 AI Agent 之间切换、在多台服务器之间跳转、在重复操作和临时命令之间反复横跳时，MuseTerm 把那些真正卡你的环节逐个解决掉。
+**A macOS terminal built for the AI era — quick-record shortcuts, multi-harness management, double-Control AI command assist, session tunneling, and decoupled runtime upgrades, all in one native app.**
 
-> A lightweight macOS multi-tab terminal built for the AI era. Decoupled UI and background runtime for zero-disruption upgrades that keep all tabs and sessions alive, quick-record shortcuts, multi-agent sidebar with live status, double-Control AI command assist, session tunneling through nested SSH hops, rz/sz file transfer, and MCP-based AI takeover — all in one native app.
+MuseTerm is a lightweight, fast macOS multi-tab terminal built with SwiftUI and powered by SwiftTerm. It is more than just another terminal emulator: when you juggle multiple AI agents, hop across servers, and jump back and forth between repetitive ops tasks and one-off commands, MuseTerm removes the exact points of friction that slow you down.
 
-## 视频介绍
+## Video Overview
 
-[![MuseTerm 视频介绍：你和 AI 的共生终端](https://img.niuwoai.com/mac-apps/media/MuseTerm-MCP-poster.jpg)](https://img.niuwoai.com/mac-apps/media/MuseTerm-MCP.mp4)
+[![MuseTerm Video Overview: Your Symbiotic Terminal with AI](https://img.niuwoai.com/mac-apps/media/MuseTerm-MCP-poster.jpg)](https://img.niuwoai.com/mac-apps/media/MuseTerm-MCP.mp4)
 
-点击上方封面图或直接播放：**[观看 MuseTerm 1 分钟高清介绍视频（1080p MP4）](https://img.niuwoai.com/mac-apps/media/MuseTerm-MCP.mp4)**
+Click the thumbnail above or play directly: **[Watch the 1-minute HD intro video (1080p MP4)](https://img.niuwoai.com/mac-apps/media/MuseTerm-MCP.mp4)**
 
-- `00:00` 开场：MuseTerm · 你和 AI 的共生终端
-- `00:09` **01 MCP 调度**：把已登录的终端标签交给 AI 操作，输入锁与一键解锁接管
-- `00:37` **02 手机接续**：Mac 扫码配对 Android WillDeep，手机端查看与操控终端
-- `00:54` **03 运维工具**：侧栏 `rz/sz` 文件传输与会话运维能力
-- `01:04` 获取 MuseTerm
+- `00:00` Intro: MuseTerm · Your Symbiotic Terminal with AI
+- `00:09` **01 MCP Orchestration**: Hand an authenticated terminal tab over to AI with an input lock and one-click manual takeover
+- `00:37` **02 Mobile Continuity**: Pair Android WillDeep with your Mac via QR code to view and control terminals from your phone
+- `00:54` **03 Ops Toolkit**: Built-in sidebar `rz/sz` file transfers and session operations
+- `01:04` Get MuseTerm
 
-## 杀手锏
+## Killer Features
 
-### 1. 快捷录制 + rz/sz 传输 + 会话隧道
+### 1. Quick-Record Shortcuts + rz/sz File Transfer + Session Tunneling
 
-运维和开发日常有三件事最烦：重复操作要一遍遍敲、文件传不上去、深层内网服务够不着。
+Three things constantly slow down daily development and operations: retyping repetitive commands, struggling to move files, and reaching services buried deep inside private networks.
 
-- **终端录制捷径**：录制当前终端输入，一键回放，保留原始延迟。支持触控 ID 验证、禁止 AI 回放、JSON 编辑和标签分组。敏感输入用 AES-GCM 保护，JSON 只保存引用。
-- **rz/sz 文件传输**：侧栏直接上传/下载，自动检查远端 lrzsz 依赖，传输进度实时显示。不再因为忘装 lrzsz 而中断工作流。
-- **会话隧道**：手工 SSH 跳到二跳、三跳服务器后，一键把本机 `127.0.0.1` 端口转发到最深层内网的 MySQL、PostgreSQL、Redis 或任意 TCP 服务。优先自动上传 Go 静态助手，Python 3 回退。右侧检查器实时显示路由、流量和连接明细。
+- **Recorded Terminal Shortcuts**: Record input directly from your current terminal and replay it with one click while preserving original timing. Supports Touch ID verification, disallowing AI replay, JSON editing, and tag grouping. Sensitive input is encrypted with AES-GCM, and JSON files only store references.
+- **rz/sz File Transfer**: Upload and download directly from the sidebar, with automatic remote `lrzsz` dependency checks and live transfer progress. Never break your flow again because `lrzsz` wasn't installed.
+- **Session Tunneling**: After manually SSH-hopping through two or three bastion hosts, forward a local `127.0.0.1` port to MySQL, PostgreSQL, Redis, or any TCP service in the deepest internal network with one click. Automatically uploads a static Go helper first, falling back to Python 3. The right-side inspector shows live routes, traffic, and active connections.
 
-![MuseTerm 新版主界面：项目侧栏与终端](docs/media/museterm-overview.png)
+![MuseTerm main interface: project sidebar and terminal](docs/media/museterm-overview.png)
 
-### 2. 多 Harness / Coding Agent 统一管理
+### 2. Unified Multi-Harness / Coding Agent Management
 
-你同时在跑 Claude Code、Codex、WillDeep——它们各自在哪个标签、什么状态、有没有在等你回复？MuseTerm 的侧栏就是这个问题的答案。
+When you're running Claude Code, Codex, and WillDeep at the same time, which tab is running what, what state is each agent in, and who is waiting for your input? MuseTerm's sidebar answers all of that at a glance.
 
-- **左侧标签栏实时显示当前 Agent 身份**：品牌图标 + 运行/等待/退出状态标记，悬停可见完整名称和识别依据。标签行显示 shell 短标（zsh/bash/fish），环境标记区分 DEV/STG/PROD。
-- **会话标题一眼看清**：本地显示当前目录名，SSH 保留 `user@host`，Agent 任务名可悬停查看。
-- **待处理提醒不遗漏**：Agent 需要你回答或审批时，侧栏红点 + 通知联动。已查看的问题保留到明确继续工作，不会因为你瞥了一眼就消失。普通命令失败、长任务完成、进程退出也在同一列表聚合。[会话事件与 Agent 集成](docs/AGENT_STATE_EVENTS.md)
+- **Live Agent Identity in the Left Sidebar**: Brand icons plus running/waiting/exited status badges, with full names and detection details on hover. Tab rows also display short shell badges (`zsh`/`bash`/`fish`) and environment tags (`DEV`/`STG`/`PROD`).
+- **Clear Session Titles at a Glance**: Local tabs show the current directory name, SSH tabs preserve `user@host`, and agent task names appear on hover.
+- **Never Miss Pending Alerts**: When an agent needs an answer or approval, sidebar red dots sync with notifications. Viewed prompts stay visible until you explicitly resume work instead of disappearing after a quick glance. Command failures, completed long-running tasks, and process exits are aggregated in the same list. [Session Events & Agent Integration](docs/AGENT_STATE_EVENTS.md)
 
-### 3. 手机端控制终端，跨标签分配会话
+### 3. Mobile Terminal Control & Cross-Tab Session Continuity
 
-用已配对的兼容版 WillDeep Android，通过公网或局域网连接 Mac 上的 MuseTerm，按「1 个标签 = 1 个会话」查看各终端及 Agent 状态。
+Connect a paired compatible WillDeep Android app to MuseTerm on your Mac over the internet or LAN, viewing each terminal and agent state with a clean "1 tab = 1 session" model.
 
-- **跨标签查看与切换**：手机上决定当前盯哪个标签、跟哪个会话继续聊，不必守在电脑前。
-- **自然语言操控**：在 Mac 设备卡片开启「允许新建终端标签」和「允许对话操控终端标签」后，手机端可通过 WillDeep 中枢新建本地 Shell 标签，并用自然语言操控对应标签（切换目录、启动 `agy` / `codex` / `claude` / `willdeep` 并持续对话）。
-- **权限按设备隔离**：终端输入与新建均不随扫码自动授予；密钥库、快捷方式、SSH 配置启动与鼠标事件保持隔离。旧局域网模式的查看、发送与新建仍由 Mac 按设备独立授权。
+- **Cross-Tab Viewing & Switching**: Choose which tab to watch and which session to keep chatting with right from your phone—no need to stay glued to your desk.
+- **Natural-Language Control**: After enabling **Allow creating terminal tabs** and **Allow controlling terminal tabs** on your Mac device card, your phone can open new local shell tabs through the WillDeep hub and control them with natural language (change directories, launch `agy` / `codex` / `claude` / `willdeep`, and keep the conversation going).
+- **Per-Device Permission Isolation**: Terminal input and tab creation are never granted automatically by scanning a QR code; the secret vault, shortcuts, SSH profile launchers, and mouse events stay isolated. Legacy LAN view, send, and create permissions remain independently authorized per device on the Mac.
 
-Mac 本机也支持把运行中的标签分离为**无边框悬浮面板**，进程保活，可置顶、收回主窗口或关闭——一边盯编译输出，一边跟 Agent 对话，不必挤在同一个窗口里。
+Locally on your Mac, you can also detach any running tab into a **borderless floating panel** while keeping the process alive—pin it on top, dock it back into the main window, or close it. Watch build output in one corner while chatting with an agent without crowding a single window.
 
-[移动端接入说明](docs/MOBILE_LAN_CONTINUATION.md)
+[Mobile Access Guide](docs/MOBILE_LAN_CONTINUATION.md)
 
-### 4. 连按两次 Ctrl：下方浮出 AI 命令辅助
+### 4. Double-Tap Control: Instant AI Command Assist
 
-终端里连按两次 `Control`，下方浮出 AI 辅助输入条。用自然语言说需求，MuseTerm 会结合当前目录、SSH 目标、用户和 shell 环境，生成最多两条可直接填入的命令候选。
+Double-tap `Control` inside any terminal to pop up the AI assist bar at the bottom. Describe what you want in plain language, and MuseTerm uses your current directory, SSH target, user, and shell context to suggest up to two ready-to-insert commands.
 
-例如输入「查找大于 20M 的文件」，就会得到对应的 `find` 命令，并附带解释与风险等级；点「填入当前终端」只写入文本、不自动回车，执行权始终在你手里。可在设置 › 行为改为双击 `Shift`，或关闭该快捷键。
+For example, type "find files larger than 20MB" and get the corresponding `find` command complete with an explanation and risk level. Clicking **Fill current terminal** only writes the text without pressing Enter—execution always stays in your hands. You can switch the shortcut to double-tap `Shift` or disable it in **Settings › Behavior**.
 
-### 5. AI 操作终端：你登服务器，AI 执行操作
+### 5. AI Terminal Control: You Log In, AI Executes
 
-通过 MCP 协议，AI Agent 可以读取终端内容、接管指定标签并执行命令——而整个过程在 MuseTerm 中**全程可见**。
+Via MCP, AI agents can read terminal output, take over a specific tab, and run commands—while everything stays **100% visible** inside MuseTerm.
 
-典型场景：你 SSH 登录到服务器，AI Agent 在同一个标签里执行部署、跑测试、查日志；遇到需要输入密码、确认高危命令等敏感操作时，AI 把控制权交回给你，你点一下「解锁并接管输入」就能接手。解锁只收回输入权，不会终止已经运行的命令。
+Typical workflow: you SSH into a server, and an AI agent deploys, runs tests, or inspects logs in that exact same tab. Whenever a password prompt or high-risk confirmation comes up, the AI hands control back—or you click **Unlock and take control** at any time. Unlocking only reclaims keyboard input and never kills running commands.
 
-- **接管期间显示输入锁**，避免人工按键与 AI 输入混在一起
-- **AI 可主动释放控制权**，也可以由人工随时解锁
-- **120 秒无输入自动释放**，长任务可续租
-- **写入默认关闭**，需逐客户端 Keychain 授权，授权可随时撤销
-- **所有操作写入本地审计日志**，权限 0600
+- **Visible input lock during takeover**, preventing human keystrokes and AI input from colliding
+- **AI can voluntarily release control**, and you can unlock manually at any time
+- **120-second idle auto-release**, with lease renewal for long-running tasks
+- **Write access is off by default**, requiring per-client Keychain pairing that can be revoked anytime
+- **All operations are logged locally** with `0600` file permissions
 
-详见下方 [与 AI 共用一个终端](#与-ai-共用一个终端) 章节。
+See [Sharing a Terminal with AI](#sharing-a-terminal-with-ai) below for setup details.
 
-### 6. 密钥管理：AI 拿不到明文
+### 6. Built-in Secret Management: AI Never Sees Plaintext
 
-MuseTerm 内置密钥管理，**模型永远接触不到受管密钥的明文**。
+MuseTerm includes built-in secret management so **models never receive managed secrets in plaintext**.
 
-- **生成与存储**：在「设置 › 自动化 › 密钥」生成或导入密钥，保存在独立的 macOS Data Protection Keychain，禁止同步，仅本机设备可访问。
-- **引用隔离**：密钥以 `muse-secret-ref:<uuid>` 引用，CLI/MCP 只能获得引用，没有任何工具可将引用兑换成明文。AI 拿到的永远是一个定位符，不是凭据。
-- **写入拦截**：普通终端工具和 MCP 的写入入口在落盘前检查明文，检测到疑似凭据时拒绝请求，不回显原值。
-- **读取脱敏**：屏幕快照、命令输出在交给 AI 工具层之前先做脱敏投影，常见的 token、API Key、URL 凭据和私钥块都会被遮蔽。
+- **Generate & Store**: Generate or import secrets in **Settings › Automation › Secrets**. Values are stored in an isolated macOS Data Protection Keychain with syncing disabled, accessible only on this device.
+- **Reference Isolation**: Secrets are referenced as `muse-secret-ref:<uuid>`. CLI and MCP tools can only obtain references, and no tool can exchange a reference for plaintext. AI only ever receives a handle, never the credential itself.
+- **Write Interception**: Standard terminal and MCP write entry points inspect payloads before committing; suspected plaintext credentials are rejected without echoing the original value.
+- **Redacted Reads**: Screen snapshots and command outputs are passed through a redaction projection before reaching the AI tool layer, masking common tokens, API keys, URL credentials, and private key blocks.
 
-[密钥读写边界](docs/MUSETERM_SECRET_BOUNDARY.md)
+[Secret Read/Write Boundary](docs/MUSETERM_SECRET_BOUNDARY.md)
 
-### 7. 界面与 Runtime 分离：升级不断线，标签与会话全保留
+### 7. Decoupled UI & Runtime: Zero-Disruption Upgrades That Keep Every Tab Alive
 
-普通终端一升级就要重启整个应用，跑了一半的构建、开了半天的 SSH 跳板、正在干活的 AI Agent 全得重来。MuseTerm 把**前端界面（UI）**和**后台终端 Runtime（守护进程）**彻底拆开：
+Upgrading an ordinary terminal forces a full app restart—wiping out half-finished builds, long-lived SSH jump chains, and active AI agents. MuseTerm cleanly separates the **frontend UI** from the **background terminal runtime daemon**:
 
-- **独立 Runtime 托管会话**：终端的 PTY、本地 Shell、SSH 连接和运行中的任务全部由独立的后台 `museterm-runtime` 持有，不随界面窗口一起生灭。
-- **只升界面、不动内核**：升级 MuseTerm 时只替换前端界面应用，不为对齐版本号而强杀或重启正在运行的后台 Runtime。
-- **重开界面即无缝接回**：退出并重新打开新版界面后，所有标签页、分屏布局、输出上下文、SSH 会话和正在跑的 Agent 全都原封不动在现场；只有你明确关闭标签或分屏时，才会结束对应进程。
+- **Independent Runtime Hosts Sessions**: Terminal PTYs, local shells, SSH connections, and running jobs are all owned by the standalone background `museterm-runtime` process, independent of the UI window lifecycle.
+- **Upgrade the UI Without Touching the Core**: Upgrading MuseTerm replaces only the frontend app without force-killing or restarting the active background runtime just to align versions.
+- **Relaunch and Reattach Seamlessly**: Quit and reopen the updated app, and every tab, split layout, scrollback context, SSH session, and active agent is right where you left it. Processes only terminate when you explicitly close a tab or split pane.
 
-[升级与终端会话保留说明](docs/UPGRADING_QTERM_RUNTIME.md)
+[Upgrading & Session Persistence Guide](docs/UPGRADING_QTERM_RUNTIME.md)
 
-## 与 AI 共用一个终端
+## Sharing a Terminal with AI
 
-通过 MCP 连接 Claude Code 等 AI 工具，读取终端内容、接管指定标签并执行命令。执行过程在 MuseTerm 中可见，你也可以随时点击「解锁并接管输入」，收回键盘控制权。
+Connect AI tools like Claude Code over MCP to read terminal content, take over a designated tab, and execute commands. Every action is visible in MuseTerm, and you can click **Unlock and take control** at any time to reclaim the keyboard.
 
-![MCP 接管终端、运行测试，再由人工解锁恢复输入](docs/media/mcp-ai-takeover.gif)
+![MCP takes over a terminal, runs tests, and yields control back after manual unlock](docs/media/mcp-ai-takeover.gif)
 
-演示顺序：**接管指定终端 → 运行 Ruby 示例测试 → 人工解锁 → 继续键盘输入**。GIF 由真实应用窗口录屏转换而来，使用脚本驱动产品自带的 MCP 工具桥；未调用模型，也未模拟 Claude Code 的回答。[观看 MP4](docs/media/mcp-ai-takeover.mp4) · [素材说明](docs/media/README.md)
+Demo sequence: **Take over target terminal → Run sample Ruby tests → Manual unlock → Resume typing**. This GIF was converted from a real app window recording driven by a script via the built-in MCP tool bridge; no model was invoked and no Claude Code response was simulated. [Watch MP4](docs/media/mcp-ai-takeover.mp4) · [Media Notes](docs/media/README.md)
 
-![AI 接管状态及人工解锁按钮](docs/media/ai-input-lock.png)
+![AI takeover state and manual unlock button](docs/media/ai-input-lock.png)
 
-接管期间，目标终端显示输入锁，避免人工按键与 AI 输入混在一起。解锁只收回输入权，不会终止已经运行的命令；AI 也可以主动释放控制权。
+While controlled by AI, the target terminal displays an input lock so human keystrokes and AI input never collide. Unlocking only reclaims input control without interrupting running commands, and the AI can also release control on its own.
 
-### 接入 Claude Code
+### Connecting Claude Code
 
-1. 打开 MuseTerm 的「设置 → MCP 与命令行」，点击「安装 CLI」。
-2. 在终端注册 MCP 服务：
+1. Open **Settings → MCP & command line** in MuseTerm and click **Install CLI**.
+2. Register the MCP server in your terminal:
 
    ```bash
    claude mcp add --transport stdio --scope user museterm -- "$HOME/.local/bin/museterm" mcp
    ```
 
-3. 在 Claude Code 中执行 `/mcp`，确认 `museterm` 已连接。`--scope user` 让当前用户的所有项目都能使用这个连接。
-4. 如需 AI 输入命令，在 MuseTerm 同一设置页开启「允许已配对客户端写入」，再点击「配对 museterm CLI」。
+3. Run `/mcp` in Claude Code to verify that `museterm` is connected. `--scope user` makes the server available across all projects for your user account.
+4. To allow AI to send terminal input, enable **Allow paired clients to write** on the same MuseTerm settings page, then click **Pair museterm CLI**.
 
-可以给 Claude Code 这样的任务：
+Example prompt you can give Claude Code:
 
-> 使用 MuseTerm MCP，先查看标签列表并读取演示终端，确认目标后接管它；运行 `pwd` 和 `git status --short`，读取结果，最后释放控制权。不要操作其他标签。
+> Using the MuseTerm MCP, first list the tabs and read the demo terminal. Once confirmed, take over that tab, run `pwd` and `git status --short`, read the output, and release control. Do not touch any other tabs.
 
-MCP 的基本调用顺序是 `help` → `list_tabs` → `read_screen` → `takeover_tab` → `send_text` / `send_key` → `release_tab`。接管及后续操作须使用同一个明确的标签 UUID，并保持在同一个 MCP 连接中。长任务可调用 `renew_tab_control` 续租；120 秒没有成功输入或续租会自动释放。
+The standard MCP workflow is `help` → `list_tabs` → `read_screen` → `takeover_tab` → `send_text` / `send_key` → `release_tab`. Takeover and subsequent operations must reference the same explicit tab UUID within the same MCP connection. For long-running tasks, call `renew_tab_control` to extend the lease; control releases automatically after 120 seconds without successful input or renewal.
 
-需要操作支持鼠标的 TUI 时，可在接管后调用 `send_mouse(tab, column, row, button)`；`column` 和 `row` 是从 1 开始的终端单元格坐标，`button` 可选 `left`、`middle` 或 `right`，默认为 `left`。目标 TUI 必须已启用鼠标跟踪，并且 MuseTerm「设置 → 行为 → 转发鼠标报告」已开启。X10 编码最多表示第 223 列/行，超出时工具会明确报错；SGR-pixel 模式按目标单元格中心发送像素坐标。此工具发送终端鼠标报告，不移动或点击 macOS 系统指针。
+To interact with mouse-enabled TUIs, call `send_mouse(tab, column, row, button)` after taking over a tab. `column` and `row` are 1-based terminal cell coordinates, and `button` can be `left`, `middle`, or `right` (defaults to `left`). The target TUI must have mouse tracking enabled, and **Settings → Behavior → Forward mouse reporting** must be turned on in MuseTerm. X10 encoding supports up to column/row 223 and returns an explicit error if exceeded; SGR-pixel mode sends pixel coordinates centered on the target cell. This tool sends terminal mouse reports and does not move or click the macOS system cursor.
 
-其他支持 stdio MCP 的客户端也可以将 `$HOME/.local/bin/museterm` 配置为命令、`mcp` 配置为参数。Agent 状态与待处理事项的说明见 [会话事件与 Agent 集成](docs/AGENT_STATE_EVENTS.md)。
+Other stdio-compatible MCP clients can also configure `$HOME/.local/bin/museterm` as the command with `mcp` as the argument. For agent status and pending attention details, see [Session Events & Agent Integration](docs/AGENT_STATE_EVENTS.md).
 
-## 核心能力
+## Core Capabilities
 
-- **多标签终端**：快捷键新建、切换和关闭标签；`Cmd+1` 到 `Cmd+9` 直达，`Cmd+Shift+[` / `]` 前后切换。
-- **项目分组与分屏**：水平/垂直分屏，独立焦点、比例调整、移动及恢复；侧栏宽度 220–420pt 可拖动保存。
-- **界面与 Runtime 分离（无感升级保活）**：终端 PTY 由独立后台 Runtime 托管，只升级前端界面不重启内核，退出并重开新版界面后所有标签、分屏与会话原样保留；WillDeep 原生状态、待处理与 CLI/MCP 等待共享同一会话身份。
-- **原生内联图片**：Kitty Graphics Protocol、iTerm2 Inline Images 与 Sixel，每标签缓存预算可配。
-- **图片与 Markdown 侧栏预览**：独立窗口、缩放、源码切换，提供 `museterm preview` / MCP 入口。[使用说明](docs/MEDIA_PREVIEW.md)
-- **SSH 主机管理**：多跳、独立密钥、连接后启动命令；从 `~/.ssh/config` 导入 Host 条目，支持 Include 展开和 glob 匹配。
-- **悬浮终端面板**：运行中标签可分离为无边框悬浮面板，进程保活，置顶/收回/关闭。
-- **命令搜索与诊断**：结构化命令块、失败命令首条诊断行、`risk:dangerous` 等过滤 token，支持 AI Explain。
-- **任务与端口面板**：本机监听端口扫描、进程搜索、PID 详情、端口扫描/进程列表/SIGTERM/SIGKILL 填入终端。
-- **AI 自然语言命令辅助**：终端内连按两次 `Control`，下方浮出输入条；用自然语言描述目标（如「查找大于 20M 的文件」）生成命令候选，展示上下文、解释与风险等级，仅填入不自动执行。
-- **Runbook 导出与回放**：命令块生成 Markdown，参数化回放脚本，脱敏输出，逐步确认。
-- **40 款皮肤**：Catppuccin、Tokyo Night、Rosé Pine、Gruvbox 等，ANSI 16 色随皮肤联动。
-- **安全确认**：多行粘贴确认、高危命令规则、右键选区菜单（复制/转义/AI 解释）。
-- **CLI/MCP 工具桥**：默认只读，写入需逐客户端 Keychain 授权；AppleScript 支持标签操作与同步执行。
-- **自动更新**：Sparkle 2 签名 appcast。
+- **Multi-Tab Terminal**: Keyboard shortcuts to create, switch, and close tabs; jump directly with `Cmd+1` through `Cmd+9`, or cycle with `Cmd+Shift+[` / `]`.
+- **Project Grouping & Split Panes**: Horizontal/vertical splits with independent focus, resizable ratios, moving, and restoration; resizable sidebar width (`220–420pt`) saved automatically.
+- **Decoupled UI & Runtime (Zero-Disruption Upgrades)**: Terminal PTYs are hosted by an independent background runtime; upgrading the UI does not restart the core, preserving all tabs, splits, and sessions across relaunches. WillDeep native status, pending attention, and CLI/MCP waits share the same session identity.
+- **Native Inline Images**: Kitty Graphics Protocol, iTerm2 Inline Images, and Sixel, with configurable per-tab cache budgets.
+- **Image & Markdown Sidebar Preview**: Standalone preview window, zoom, source toggle, and `museterm preview` / MCP entry points. [Preview Guide](docs/MEDIA_PREVIEW.md)
+- **SSH Host Manager**: Multi-hop jump hosts, per-host keys, and post-connect startup commands; imports `Host` entries from `~/.ssh/config` with `Include` expansion and `glob` matching.
+- **Floating Terminal Panels**: Detach any running tab into a borderless floating panel with live process persistence—pin on top, return to main window, or close.
+- **Command Search & Diagnostics**: Structured command blocks, first diagnostic line for failed commands, filter tokens like `risk:dangerous`, and AI Explain.
+- **Tasks & Ports Panel**: Local listening port scanner, process search, PID inspection, and quick-insert actions for port scans, process lists, `SIGTERM`, and `SIGKILL`.
+- **AI Natural-Language Command Assist**: Double-tap `Control` inside any terminal to bring up the bottom input bar; describe goals in plain language (e.g., "find files larger than 20MB") to generate command candidates with context, explanations, and risk levels—filled without auto-executing.
+- **Runbook Export & Replay**: Turn command blocks into Markdown, generate parameterized replay scripts, redact sensitive output, and confirm step by step.
+- **40 Themes**: Catppuccin, Tokyo Night, Rosé Pine, Gruvbox, and more, with synchronized ANSI 16-color palettes.
+- **Safety Guards**: Multi-line paste confirmation, dangerous-command rules, and right-click selection menu (Copy / Escape / AI Explain).
+- **CLI / MCP Tool Bridge**: Read-only by default; writes require per-client Keychain pairing. AppleScript support for tab operations and synchronous execution.
+- **Automatic Updates**: Sparkle 2 signed appcast.
 
-## 运行
+## Running Locally
 
-1. 打开 `museterm.xcodeproj`
-2. 选择 `museterm` scheme
-3. 在 Xcode 中运行
+1. Open `museterm.xcodeproj`
+2. Select the `museterm` scheme
+3. Run in Xcode
 
-## 常见操作
+## Common Operations
 
-如果关闭运行中标签时勾选过「以后不再询问」，本机偏好会保留这个选择。要恢复关闭确认弹窗，可以运行：
+If you checked **Do not ask again** when closing a running tab, macOS saves that preference locally. To restore the close confirmation dialog, run:
 
 ```bash
 defaults delete im.some.museterm terminal.skipRunningTabCloseConfirmation
 ```
 
-## 版本
+## Version
 
-当前版本：`v1.274.4`
+Current version: `v1.274.4`
 
-从旧版升级及现有会话保留方式见 [升级说明](docs/UPGRADING_QTERM_RUNTIME.md)。
+For upgrading from older versions and preserving live sessions, see the [Upgrade Guide](docs/UPGRADING_QTERM_RUNTIME.md).
 
-会话事件、Agent 状态、待处理聚合与 CLI/MCP 条件等待见 [使用说明](docs/AGENT_STATE_EVENTS.md)。
+For session events, agent status, pending-item aggregation, and CLI/MCP conditional waits, see [Session Events & Agent Integration](docs/AGENT_STATE_EVENTS.md).
