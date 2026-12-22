@@ -15,9 +15,13 @@ final class MCPHTTPManager: ObservableObject {
 
     private var server: MCPStreamableHTTPServer?
     private let defaults: UserDefaults
-    private var store: MCPPrincipalStore { TerminalToolBridge.shared.principalRegistry }
+    private let bridge: TerminalToolBridge
+    private var store: MCPPrincipalStore { bridge.principalRegistry }
 
-    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    init(defaults: UserDefaults = .standard, bridge: TerminalToolBridge? = nil) {
+        self.defaults = defaults
+        self.bridge = bridge ?? .shared
+    }
 
     var isEnabled: Bool { defaults.bool(forKey: Self.enabledKey) }
     var configuredPort: Int {
@@ -36,16 +40,16 @@ final class MCPHTTPManager: ObservableObject {
         if isRunning { Task { await stop(); await start() } }
     }
 
-    func start() async {
+    func start(port: UInt16? = nil) async {
         guard server == nil else { return }
         var configuration = MCPStreamableHTTPServer.Configuration()
-        configuration.port = UInt16(configuredPort)
+        configuration.port = port ?? UInt16(configuredPort)
         do {
             let server = try MCPStreamableHTTPServer(configuration: configuration,
                 authenticate: { [weak self] token in
-                    await MainActor.run { self?.identity(for: token) ?? nil }
+                    await self?.identity(for: token)
                 }, tools: { [weak self] identity in
-                    await MainActor.run { self?.catalog(for: identity) ?? .object(["tools": .array([])]) }
+                    await self?.catalog(for: identity) ?? .object(["tools": .array([])])
                 }, dispatch: { [weak self] name, arguments, context in
                     guard let self else { throw MCPHTTPDispatchFailure.unavailable }
                     return try await self.dispatch(name, arguments: arguments, context: context)
@@ -94,6 +98,7 @@ final class MCPHTTPManager: ObservableObject {
             ("send_text", "Send text to a tab under an owned lease. Set submit=true to atomically append a single Enter (CR) in one PTY write; pass idempotency_key for retry deduplication."),
             ("send_key", "Send a named control or navigation key (e.g. ctrl-c, tab, escape, arrows, or standalone enter) to a tab under an owned lease. Prefer send_text(submit: true) for executing commands."),
             ("list_shortcuts", "List recordings this token may discover."),
+            (PlaybookDraftTool.action, PlaybookDraftTool.description),
             ("play_shortcut", "Play a permitted recording in a tab."),
             ("takeover_tab", "Take the AI lease of a tab."),
             ("renew_tab_control", "Renew the AI lease."),
@@ -112,6 +117,7 @@ final class MCPHTTPManager: ObservableObject {
 
     private func inputSchema(for name: String) -> MCPHTTPJSON {
         switch name {
+        case PlaybookDraftTool.action: return PlaybookDraftTool.schema
         case "send_text":
             return .object([
                 "type": .string("object"),
@@ -153,11 +159,29 @@ final class MCPHTTPManager: ObservableObject {
               let record = store.record(id: context.identity.id) else {
             throw MCPHTTPDispatchFailure.denied
         }
-        let bridge = TerminalToolBridge.shared
         let requestID = UUID()
         var body: [String: Any] = ["id": requestID.uuidString, "action": name,
             "scopedTokenID": record.id.uuidString, "transport": "http"]
         func string(_ key: String) -> String? { arguments[key]?.string }
+        if name == PlaybookDraftTool.action {
+            func rejected(_ code: String) -> MCPHTTPJSON {
+                .object(["isError": .bool(true), "content": .array([
+                    .object(["type": .string("text"), "text": .string(code)])
+                ])])
+            }
+            let data = try JSONEncoder().encode(arguments)
+            guard data.count <= PlaybookDraft.maxBytes else { return rejected("playbook_too_large") }
+            // This object is external content. Never exempt an argument named authToken from validation.
+            do {
+                _ = try PlaybookDraft.make(arguments, source: .mcp)
+            } catch PlaybookDraftError.sensitive {
+                return rejected(TerminalSecretBoundary.rejectionCode)
+            } catch {
+                return rejected("invalid_playbook_draft")
+            }
+            body["playbookRequest"] = try JSONSerialization.jsonObject(with: data)
+            body["expiresAt"] = Date().addingTimeInterval(30).timeIntervalSince1970
+        }
         body["tab"] = string("tab")
         body["text"] = string("text")
         body["key"] = string("key")
@@ -173,16 +197,24 @@ final class MCPHTTPManager: ObservableObject {
         }
         let requestFile = bridge.rootDirectory.appendingPathComponent("requests/\(requestID.uuidString).json")
         let responseFile = bridge.rootDirectory.appendingPathComponent("responses/\(requestID.uuidString).json")
+        try Task.checkCancellation()
         do {
             try TerminalToolPrivateWriter.write(JSONSerialization.data(withJSONObject: body), to: requestFile)
         } catch { throw MCPHTTPDispatchFailure.unavailable }
+        // Cancellation during the polling sleep must also withdraw any unconsumed request.
+        defer {
+            for file in [requestFile, responseFile] where FileManager.default.fileExists(atPath: file.path) {
+                do { try FileManager.default.removeItem(at: file) }
+                catch let error as CocoaError where error.code == .fileNoSuchFile { continue }
+                catch { NSLog("MuseTerm HTTP request cleanup failed (%ld)", (error as NSError).code) }
+            }
+        }
         let deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < deadline {
-            if Task.isCancelled { try? FileManager.default.removeItem(at: requestFile); throw CancellationError() }
+            try Task.checkCancellation()
             if let data = try? Data(contentsOf: responseFile) {
                 let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
                 if let response = try? decoder.decode(TerminalToolResponse.self, from: data) {
-                    try? FileManager.default.removeItem(at: responseFile)
                     var payload: [String: MCPHTTPJSON] = ["action": .string(name), "ok": .bool(response.ok)]
                     if let message = response.message { payload["text"] = .string(message) }
                     if let error = response.error { payload["error"] = .string(error) }
@@ -226,7 +258,6 @@ final class MCPHTTPManager: ObservableObject {
             }
             try await Task.sleep(for: .milliseconds(40))
         }
-        try? FileManager.default.removeItem(at: requestFile)
         throw MCPHTTPDispatchFailure.timedOut
     }
 }

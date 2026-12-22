@@ -45,6 +45,7 @@
 "permission.recording.steps" = "Raw recording steps";
 "permission.recording.playback" = "Recording playback";
 "permission.recording.edit" = "Recording editing";
+"permission.playbook.draft" = "Submit playbook drafts";
 "permission.secret.generate" = "Generate secret references";
 "permission.secret.list" = "List secret references";
 "permission.secret.use" = "Controlled secret use";

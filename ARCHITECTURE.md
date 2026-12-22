@@ -1,6 +1,6 @@
 # MuseTerm 架构
 
-> 当前版本：v1.275.0-rc1（Build 453）
+> 当前版本：v1.276.0-rc1（Build 454）
 
 MuseTerm 是 macOS SwiftUI/AppKit 应用。SwiftTerm 负责终端渲染；独立 Runtime 可以持有 PTY、会话和回放，让关闭界面不必终止终端进程。Runtime 的升级与兼容边界见 [运行时升级](docs/UPGRADING_QTERM_RUNTIME.md) 和 [事件与等待契约](docs/RUNTIME_EVENTS_WAIT.md)。产品功能及 CLI 分发见 [产品概览](PRODUCT_OVERVIEW.md)。
 
@@ -11,6 +11,14 @@ Issue #118 的首版自动化剧本复用录制捷径区域的 SwiftUI 入口，
 编辑器支持自然语言生成草稿、手动调整步骤、风险预览、格式/目标校验、显式运行和受限 Ansible YAML 导入/导出。生成结果先经过 JSON 解码与本地校验，不直接执行。运行器将剧本转换为短期 `TerminalShortcut`，通过 `TerminalSession.playShortcut` 向当前终端或多个 SSH Profile 会话发送步骤，并复用既有终端输入队列和命令风险分析。风险等级为会修改状态、高风险或影响未知的步骤，以及 production 环境目标，必须先经过用户确认。
 
 当前契约明确不等待每个远端命令的真实退出码，不产生运行历史，不提供取消/重试/滚动发布，也不执行 Ansible 子进程。后续若扩展这些能力，应增加独立运行状态、每目标/每步骤结果、取消信号、等待协调和统一的 CLI/MCP/UI 执行入口，不能把 `SessionTunnel` 或 SSH `ProxyJump` 误当作多主机编排。
+
+### 剧本草稿的来源和权限
+
+- 编辑器独立持有 `TerminalAutomationPlaybookAssistant`。它使用设置里的服务及模型发现逻辑，只附加当前目标适用的 shell 类型。多目标或未知终端使用通用 POSIX 提示。流式客户端检查剧本回复的结束原因，取消或关闭编辑器后丢弃迟到的结果。模型不能改动选中的目标。
+- stdio 和 HTTP 的 `submit_playbook_draft` 共用 `PlaybookDraftTool` 的 JSON Schema。两者都走工具桥写入开关、身份验证、请求有效期及敏感内容检查。受限令牌需 `playbook.draft`，移动控制客户端无此入口。工具不读取终端或枚举 SSH 主机，也不需要终端控制租约。
+- 两种传输在写入工具桥请求文件前都会检查敏感变量名和嵌套字段。stdio 按共享 Schema 检查字段和类型，HTTP 用 `PlaybookDraft` 校验外部参数，校验失败返回 `isError` 工具结果。HTTP 请求结束、取消或超时时清理尚未处理的请求和响应文件。
+- `PlaybookDraft` 在本地校验两类输入。内置 AI 只转换安全整数范围内的数字和布尔值，MCP 的变量值只接受字符串。仅接受新草稿，不允许调用方指定本地文档 ID。单份输入上限 256 KiB，MCP 最多 64 个目标。主机名在审阅时按唯一匹配解析，缺失或歧义会阻止运行。运行器先记录原选中的终端，再按配置 ID 去重并打开 SSH 标签，避免切换标签改变本次执行目标。
+- `TerminalToolBridge` 持有内存中的 `PlaybookDraftInbox`，最多 8 份。侧栏折叠期间仍可接收，满时拒绝新增，退出时清空。响应不回传草稿内容。审阅窗口只允许测试和保存，保存成功才移出待审阅列表，之后由用户显式发起运行。
 
 ## 移动接入生命周期与标签目录
 

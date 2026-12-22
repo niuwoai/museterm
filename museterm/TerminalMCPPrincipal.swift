@@ -50,6 +50,7 @@ nonisolated enum MCPToolPermission: String, Codable, CaseIterable, Sendable {
     case recordingSteps = "recording.steps"
     case recordingPlayback = "recording.playback"
     case recordingEdit = "recording.edit"
+    case playbookDraft = "playbook.draft"
     case secretGenerate = "secret.generate"
     case secretList = "secret.list"
     case secretUse = "secret.use"
@@ -86,6 +87,8 @@ nonisolated enum MCPToolPermission: String, Codable, CaseIterable, Sendable {
             return [.recordingPlayback]
         case "save_shortcut":
             return [.recordingEdit]
+        case PlaybookDraftTool.action:
+            return [.playbookDraft]
         case "secret_generate":
             return [.secretGenerate]
         case "secret_use":

@@ -943,13 +943,33 @@ struct TerminalAutomationPlaybook: Codable, Equatable, Identifiable {
         self.tags = tags
     }
 
-    static func blank(now: Date = Date()) -> TerminalAutomationPlaybook {
-        TerminalAutomationPlaybook(
-            title: "",
+    static func blank(now: Date = Date(), existingTitles: Set<String> = []) -> TerminalAutomationPlaybook {
+        var number = 1
+        while existingTitles.contains(L10n.format("automation.playbook.default_title", number)) { number += 1 }
+        return TerminalAutomationPlaybook(
+            title: L10n.format("automation.playbook.default_title", number),
             createdAt: now,
             updatedAt: now,
-            steps: [TerminalAutomationPlaybookStep(name: "", command: "")]
+            steps: [TerminalAutomationPlaybookStep()]
         )
+    }
+
+    func withDefaultStepNames() -> Self {
+        var copy = self
+        for index in steps.indices where steps[index].name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            copy.steps[index].name = L10n.format("automation.playbook.test.step", index + 1)
+        }
+        return copy
+    }
+
+    func resolvingTargets(in profiles: [SSHConnectionProfile]) -> Self {
+        var copy = self
+        copy.targets = targets.map { target in
+            guard case .sshProfileName(let name) = target,
+                  let profile = TerminalAutomationPlaybookRunner.uniquelyMatchingProfile(for: name, in: profiles) else { return target }
+            return .sshProfile(profile.id)
+        }
+        return copy.normalized
     }
 
     var normalized: TerminalAutomationPlaybook {
@@ -960,15 +980,14 @@ struct TerminalAutomationPlaybook: Codable, Equatable, Identifiable {
         copy.targets = targets.filter { seenTargets.insert($0).inserted }
         copy.variables = variables.reduce(into: [:]) { result, entry in
             let key = entry.key.trimmingCharacters(in: .whitespacesAndNewlines)
-            let value = entry.value.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !key.isEmpty { result[key] = value }
+            if !key.isEmpty { result[key] = entry.value }
         }
         copy.steps = steps.map(\.normalized)
         copy.tags = TerminalShortcutTag.normalized(tags)
         return copy
     }
 
-    func validate(availableProfileIDs: Set<UUID> = []) throws {
+    func validate(availableProfileIDs: Set<UUID>? = nil) throws {
         let candidate = normalized
         guard !candidate.title.isEmpty else { throw TerminalAutomationPlaybookError.emptyTitle }
         guard title.trimmingCharacters(in: .whitespacesAndNewlines).count <= 80 else {
@@ -976,7 +995,7 @@ struct TerminalAutomationPlaybook: Codable, Equatable, Identifiable {
         }
         guard !candidate.targets.isEmpty else { throw TerminalAutomationPlaybookError.noTargets }
         for target in candidate.targets {
-            if case .sshProfile(let id) = target, !availableProfileIDs.isEmpty, !availableProfileIDs.contains(id) {
+            if case .sshProfile(let id) = target, let availableProfileIDs, !availableProfileIDs.contains(id) {
                 throw TerminalAutomationPlaybookError.missingTarget(id.uuidString)
             }
             if case .sshProfileName(let name) = target, name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -989,7 +1008,8 @@ struct TerminalAutomationPlaybook: Codable, Equatable, Identifiable {
         }
         for (offset, step) in candidate.steps.enumerated() {
             guard !step.command.isEmpty else { throw TerminalAutomationPlaybookError.emptyCommand(offset + 1) }
-            guard step.command.utf8.count <= Self.maxCommandBytes else {
+            guard step.command.utf8.count <= Self.maxCommandBytes,
+                  candidate.renderedByteCount(step.command) <= Self.maxCommandBytes else {
                 throw TerminalAutomationPlaybookError.commandTooLarge(offset + 1)
             }
         }
@@ -1003,11 +1023,22 @@ struct TerminalAutomationPlaybook: Codable, Equatable, Identifiable {
         }
     }
 
+    // Replace only placeholders in the template. Values must never become a second template
+    // whose expansion would depend on dictionary iteration order.
+    private static let variablePattern = #/\{\{( ?)([A-Za-z_][A-Za-z0-9_]*)\1\}\}/#
+
     func renderedCommand(_ command: String) -> String {
-        variables.reduce(command) { result, entry in
-            result
-                .replacingOccurrences(of: "{{\(entry.key)}}", with: entry.value)
-                .replacingOccurrences(of: "{{ \(entry.key) }}", with: entry.value)
+        guard !variables.isEmpty else { return command }
+        return command.replacing(Self.variablePattern) { match in
+            variables[String(match.2)] ?? String(match.0)
+        }
+    }
+
+    func renderedByteCount(_ command: String) -> Int {
+        guard !variables.isEmpty else { return command.utf8.count }
+        return command.matches(of: Self.variablePattern).reduce(command.utf8.count) { count, match in
+            guard let value = variables[String(match.2)] else { return count }
+            return count + value.utf8.count - match.0.utf8.count
         }
     }
 
@@ -1293,7 +1324,7 @@ enum TerminalAutomationPlaybookRunner {
         do {
             try playbook.validate(availableProfileIDs: Set(sshProfiles.map(\.id)))
         } catch {
-            errors.append(error.localizedDescription)
+            return TerminalAutomationPlaybookTestReport(commands: [], risks: [], errors: [error.localizedDescription])
         }
         let candidate = playbook.normalized
         let commands = candidate.steps.map { candidate.renderedCommand($0.command) }
@@ -1319,7 +1350,7 @@ enum TerminalAutomationPlaybookRunner {
         }
     }
 
-    private static func uniquelyMatchingProfile(
+    fileprivate static func uniquelyMatchingProfile(
         for name: String,
         in sshProfiles: [SSHConnectionProfile]
     ) -> SSHConnectionProfile? {
@@ -1376,6 +1407,34 @@ enum TerminalAutomationPlaybookRunner {
     }
 
     @MainActor
+    static func openTargets(
+        for playbook: TerminalAutomationPlaybook,
+        in workspace: TerminalWorkspace,
+        sshProfiles: [SSHConnectionProfile]
+    ) -> (sessions: [TerminalSession], failures: [String]) {
+        // Opening an SSH profile selects its tab. Capture the original selection before any opens.
+        let selectedTab = workspace.selectedTab
+        var sessions: [TerminalSession] = []
+        var failures: [String] = []
+        for target in playbook.resolvingTargets(in: sshProfiles).targets {
+            switch target {
+            case .selectedTab:
+                if let selectedTab { sessions.append(selectedTab) }
+                else { failures.append(L10n.string("automation.playbook.test.no_selected_tab")) }
+            case .sshProfile(let id):
+                if let profile = sshProfiles.first(where: { $0.id == id }) {
+                    sessions.append(workspace.openSSH(profile: profile))
+                } else {
+                    failures.append(L10n.format("automation.playbook.error.missing_target", id.uuidString))
+                }
+            case .sshProfileName(let name):
+                failures.append(L10n.format("automation.playbook.error.missing_target", name))
+            }
+        }
+        return (sessions, failures)
+    }
+
+    @MainActor
     static func run(
         _ playbook: TerminalAutomationPlaybook,
         in workspace: TerminalWorkspace,
@@ -1400,27 +1459,7 @@ enum TerminalAutomationPlaybookRunner {
             customRulesText: workspace.preferences?.customDangerousCommandRules ?? ""
         )
 
-        var targets: [TerminalSession] = []
-        var resolutionFailures: [String] = []
-        for target in playbook.normalized.targets {
-            switch target {
-            case .selectedTab:
-                if let tab = workspace.selectedTab { targets.append(tab) }
-                else { resolutionFailures.append(L10n.string("automation.playbook.test.no_selected_tab")) }
-            case .sshProfile(let id):
-                if let profile = sshProfiles.first(where: { $0.id == id }) {
-                    targets.append(workspace.openSSH(profile: profile))
-                } else {
-                    resolutionFailures.append(L10n.format("automation.playbook.error.missing_target", id.uuidString))
-                }
-            case .sshProfileName(let name):
-                if let profile = uniquelyMatchingProfile(for: name, in: sshProfiles) {
-                    targets.append(workspace.openSSH(profile: profile))
-                } else {
-                    resolutionFailures.append(L10n.format("automation.playbook.error.missing_target", name))
-                }
-            }
-        }
+        let (targets, resolutionFailures) = openTargets(for: candidate, in: workspace, sshProfiles: sshProfiles)
         guard !targets.isEmpty else {
             completion(TerminalAutomationPlaybookRunReport(targetCount: 0, succeeded: 0, failures: resolutionFailures))
             return

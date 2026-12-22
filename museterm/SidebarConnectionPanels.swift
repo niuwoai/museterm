@@ -317,16 +317,19 @@ struct TerminalShortcutSection: View {
     @State private var jsonInitialText = ""
     @State private var deletionCandidate: TerminalShortcut?
     @State private var shortcutMessage = ""
+    @ObservedObject private var draftInbox = TerminalToolBridge.shared.playbookInbox
     @State private var playbooks: [TerminalAutomationPlaybook] = TerminalAutomationPlaybookStore.load()
     @State private var editingPlaybook: TerminalAutomationPlaybook?
+    @State private var reviewingDraft: TerminalAutomationPlaybook?
+    @State private var discardedDraft: TerminalAutomationPlaybook?
     @State private var playbookDeletionCandidate: TerminalAutomationPlaybook?
     @State private var playbookRunCandidate: TerminalAutomationPlaybook?
     @State private var playbookMessage = ""
-    @StateObject private var playbookAssistant = TerminalAutomationPlaybookAssistant()
 
     var body: some View {
         SidebarSection(
-            title: L10n.string("shortcut.section"),
+            title: draftInbox.drafts.isEmpty ? L10n.string("shortcut.section") :
+                L10n.format("automation.playbook.mcp.pending", L10n.string("shortcut.section"), draftInbox.drafts.count),
             systemImage: "record.circle",
             skin: skin,
             initiallyExpanded: false,
@@ -461,11 +464,31 @@ struct TerminalShortcutSection: View {
                 workspace: workspace,
                 sshStore: sshStore,
                 skin: skin,
-                assistant: playbookAssistant,
                 onCancel: { editingPlaybook = nil },
-                onSave: { savePlaybook($0) },
+                onSave: { try savePlaybook($0) },
                 onRun: { requestRunPlaybook($0) }
             )
+        }
+        .sheet(item: $reviewingDraft) { pending in
+            TerminalAutomationPlaybookEditor(
+                initialPlaybook: pending, workspace: workspace, sshStore: sshStore, skin: skin,
+                onCancel: { reviewingDraft = nil },
+                onSave: { reviewed in
+                    // Two windows can review the same pending item. Never upsert another window's saved copy.
+                    var copy = reviewed
+                    copy.id = UUID()
+                    try savePlaybook(copy, pendingID: pending.id)
+                },
+                onRun: nil
+            )
+        }
+        .alert(L10n.string("automation.playbook.mcp.discard"), isPresented: Binding(
+            get: { discardedDraft != nil }, set: { if !$0 { discardedDraft = nil } }
+        ), presenting: discardedDraft) { draft in
+            Button(L10n.string("automation.playbook.mcp.discard"), role: .destructive) { draftInbox.remove(draft.id) }
+            Button(L10n.string("action.cancel"), role: .cancel) {}
+        } message: { draft in
+            Text(draft.title)
         }
         .alert(
             L10n.string("shortcut.delete_confirm.title"),
@@ -586,7 +609,7 @@ struct TerminalShortcutSection: View {
                 .font(.caption.weight(.semibold))
             Spacer()
             Button {
-                editingPlaybook = TerminalAutomationPlaybook.blank()
+                editingPlaybook = TerminalAutomationPlaybook.blank(existingTitles: Set(playbooks.map(\.title)))
                 playbookMessage = ""
             } label: {
                 Image(systemName: "plus")
@@ -614,7 +637,30 @@ struct TerminalShortcutSection: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
 
-        if playbooks.isEmpty {
+        ForEach(draftInbox.drafts) { pending in
+            HStack {
+                Button {
+                    reviewingDraft = pending
+                    playbookMessage = ""
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label(L10n.string("automation.playbook.mcp.review"), systemImage: "tray")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Text(pending.title).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                Button(role: .destructive) { discardedDraft = pending } label: {
+                    Image(systemName: "trash")
+                }
+                .help(L10n.string("automation.playbook.mcp.discard"))
+                .accessibilityLabel(L10n.string("automation.playbook.mcp.discard"))
+            }
+            .buttonStyle(.plain)
+        }
+
+        if playbooks.isEmpty && draftInbox.drafts.isEmpty {
             Text(L10n.string("automation.playbook.empty"))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
@@ -694,16 +740,17 @@ struct TerminalShortcutSection: View {
         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 
-    private func savePlaybook(_ playbook: TerminalAutomationPlaybook) {
-        do {
-            var candidate = playbook.normalized
-            candidate.updatedAt = Date()
-            try candidate.validate(availableProfileIDs: Set(sshStore.profiles.map(\.id)))
-            playbooks = try TerminalAutomationPlaybookStore.upsert(candidate)
-            playbookMessage = L10n.string("automation.playbook.saved")
+    private func savePlaybook(_ playbook: TerminalAutomationPlaybook, pendingID: UUID? = nil) throws {
+        var candidate = playbook.normalized
+        candidate.updatedAt = Date()
+        try candidate.validate(availableProfileIDs: Set(sshStore.profiles.map(\.id)))
+        playbooks = try TerminalAutomationPlaybookStore.upsert(candidate)
+        playbookMessage = L10n.string("automation.playbook.saved")
+        if let pendingID {
+            draftInbox.remove(pendingID)
+            reviewingDraft = nil
+        } else {
             editingPlaybook = nil
-        } catch {
-            playbookMessage = error.localizedDescription
         }
     }
 
@@ -979,16 +1026,16 @@ struct TerminalAutomationPlaybookEditor: View {
     @ObservedObject var workspace: TerminalWorkspace
     @ObservedObject var sshStore: SSHConnectionStore
     let skin: TerminalVisualSkin
-    @ObservedObject var assistant: TerminalAutomationPlaybookAssistant
     let onCancel: () -> Void
-    let onSave: (TerminalAutomationPlaybook) -> Void
-    let onRun: (TerminalAutomationPlaybook) -> Void
+    let onSave: (TerminalAutomationPlaybook) throws -> Void
+    let onRun: ((TerminalAutomationPlaybook) -> Void)?
 
+    @StateObject private var assistant = TerminalAutomationPlaybookAssistant()
     @State private var draft: TerminalAutomationPlaybook
+    @State private var generatedMetadata: PlaybookGeneratedMetadata
     @State private var naturalLanguageRequest = ""
-    @State private var variableText = ""
-    @State private var includeSelectedTab = true
-    @State private var selectedProfileIDs: Set<UUID> = []
+    @State private var variableText: String
+    @State private var showVariables: Bool
     @State private var testReport: TerminalAutomationPlaybookTestReport?
     @State private var editorMessage = ""
 
@@ -997,26 +1044,21 @@ struct TerminalAutomationPlaybookEditor: View {
         workspace: TerminalWorkspace,
         sshStore: SSHConnectionStore,
         skin: TerminalVisualSkin,
-        assistant: TerminalAutomationPlaybookAssistant,
         onCancel: @escaping () -> Void,
-        onSave: @escaping (TerminalAutomationPlaybook) -> Void,
-        onRun: @escaping (TerminalAutomationPlaybook) -> Void
+        onSave: @escaping (TerminalAutomationPlaybook) throws -> Void,
+        onRun: ((TerminalAutomationPlaybook) -> Void)?
     ) {
         self.initialPlaybook = initialPlaybook
         self.workspace = workspace
         self.sshStore = sshStore
         self.skin = skin
-        self.assistant = assistant
         self.onCancel = onCancel
         self.onSave = onSave
         self.onRun = onRun
-        _draft = State(initialValue: initialPlaybook)
-        _includeSelectedTab = State(initialValue: initialPlaybook.targets.contains(.selectedTab))
-        _selectedProfileIDs = State(initialValue: Set(initialPlaybook.targets.compactMap { target in
-            if case .sshProfile(let id) = target { return id }
-            return nil
-        }))
+        _draft = State(initialValue: initialPlaybook.resolvingTargets(in: sshStore.profiles))
+        _generatedMetadata = State(initialValue: PlaybookGeneratedMetadata(initial: initialPlaybook))
         _variableText = State(initialValue: Self.variableText(for: initialPlaybook.variables))
+        _showVariables = State(initialValue: !initialPlaybook.variables.isEmpty)
     }
 
     var body: some View {
@@ -1025,7 +1067,7 @@ struct TerminalAutomationPlaybookEditor: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(L10n.string("automation.playbook.editor.title"))
                         .font(.headline)
-                    Text(L10n.string("automation.playbook.editor.subtitle"))
+                    Text(L10n.string(onRun == nil ? "automation.playbook.mcp.hint" : "automation.playbook.editor.subtitle"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -1037,207 +1079,139 @@ struct TerminalAutomationPlaybookEditor: View {
                         .frame(width: 28, height: 28)
                 }
                 .buttonStyle(.plain)
+                .focusable(false)
+                .accessibilityLabel(L10n.string("action.cancel"))
+                .accessibilityIdentifier("playbook-close")
                 .help(L10n.string("action.cancel"))
             }
             .padding(.horizontal, 18)
-            .padding(.vertical, 14)
+            .padding(.vertical, 10)
 
             Divider()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    GroupBox(L10n.string("automation.playbook.editor.basic")) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            TextField(L10n.string("automation.playbook.editor.name"), text: $draft.title)
-                                .textFieldStyle(.roundedBorder)
-                            TextEditor(text: $draft.summary)
-                                .frame(minHeight: 48, maxHeight: 80)
-                                .overlay(alignment: .topLeading) {
-                                    if draft.summary.isEmpty {
-                                        Text(L10n.string("automation.playbook.editor.summary.placeholder"))
-                                            .foregroundStyle(.secondary)
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 8)
-                                            .allowsHitTesting(false)
-                                    }
-                                }
-                                .overlay(RoundedRectangle(cornerRadius: 5).stroke(.quaternary))
-                        }
-                        .padding(.top, 4)
-                    }
-
-                    GroupBox(L10n.string("automation.playbook.editor.ai")) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            TextEditor(text: $naturalLanguageRequest)
-                                .frame(minHeight: 64, maxHeight: 110)
-                                .overlay(alignment: .topLeading) {
-                                    if naturalLanguageRequest.isEmpty {
-                                        Text(L10n.string("automation.playbook.editor.ai.placeholder"))
-                                            .foregroundStyle(.secondary)
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 8)
-                                            .allowsHitTesting(false)
-                                    }
-                                }
-                                .overlay(RoundedRectangle(cornerRadius: 5).stroke(.quaternary))
-                            HStack {
-                                if assistant.isGenerating {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                    Text(L10n.string("automation.playbook.ai.generating"))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                if !assistant.errorMessage.isEmpty {
-                                    Text(assistant.errorMessage)
-                                        .font(.caption)
-                                        .foregroundStyle(.red)
-                                        .lineLimit(2)
-                                }
-                                Spacer()
-                                Button(L10n.string("automation.playbook.ai.generate")) {
-                                    guard let tab = workspace.selectedTab else {
-                                        editorMessage = L10n.string("automation.playbook.test.no_selected_tab")
-                                        return
-                                    }
-                                    guard let preferences = workspace.preferences else {
-                                        editorMessage = L10n.string("automation.playbook.error.preferences")
-                                        return
-                                    }
-                                    assistant.generate(
-                                        request: naturalLanguageRequest,
-                                        context: AICommandContext(tab: tab),
-                                        preferences: preferences
-                                    )
-                                }
-                                .disabled(assistant.isGenerating || naturalLanguageRequest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(L10n.string("automation.playbook.editor.ai"), systemImage: "sparkles")
+                            .font(.headline)
+                        HStack {
+                            TextField(L10n.string("automation.playbook.editor.ai.placeholder"), text: $naturalLanguageRequest, axis: .vertical)
+                                .lineLimit(2...4)
+                                .playbookField(skin)
+                                .disabled(assistant.isGenerating)
+                            if assistant.isGenerating {
+                                ProgressView().controlSize(.small)
+                                Button(L10n.string("action.cancel")) { assistant.cancel() }
+                            } else {
+                                Button(L10n.string("automation.playbook.ai.generate"), action: generateDraft)
+                                    .disabled(naturalLanguageRequest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             }
                         }
-                        .padding(.top, 4)
-                    }
-
-                    GroupBox(L10n.string("automation.playbook.editor.targets")) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Toggle(L10n.string("automation.playbook.target.selected"), isOn: $includeSelectedTab)
-                                .toggleStyle(.checkbox)
-                            ForEach(sshStore.profiles) { profile in
-                                Toggle(isOn: profileBinding(profile.id)) {
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(profile.name.isEmpty ? profile.host : profile.name)
-                                        Text(profile.host)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                .toggleStyle(.checkbox)
-                            }
+                        if !assistant.errorMessage.isEmpty {
+                            Text(assistant.errorMessage).foregroundStyle(.red).font(.caption)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else if assistant.generatedPlaybook != nil {
+                            Text(L10n.string("automation.playbook.ai.generated")).font(.caption).foregroundStyle(.secondary)
                         }
-                        .padding(.top, 4)
                     }
-
-                    GroupBox(L10n.string("automation.playbook.editor.variables")) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            TextEditor(text: $variableText)
-                                .font(.system(.body, design: .monospaced))
-                                .frame(minHeight: 54, maxHeight: 90)
-                                .overlay(RoundedRectangle(cornerRadius: 5).stroke(.quaternary))
-                            Text(L10n.string("automation.playbook.editor.variables.help"))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.top, 4)
+                    HStack(alignment: .top, spacing: 10) {
+                        TextField(L10n.string("automation.playbook.editor.name"), text: $draft.title)
+                            .playbookField(skin).frame(width: 240)
+                        TextField(L10n.string("automation.playbook.editor.summary.placeholder"), text: $draft.summary, axis: .vertical)
+                            .lineLimit(1...3).playbookField(skin)
                     }
-
-                    GroupBox(L10n.string("automation.playbook.editor.steps")) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            ForEach($draft.steps) { $step in
-                                playbookStepEditor(step: $step)
-                            }
+                    .disabled(assistant.isGenerating)
+                    if !draft.tags.isEmpty {
+                        Text(draft.tags.joined(separator: "  ·  ")).font(.caption).foregroundStyle(.secondary)
+                    }
+                    PlaybookTargetGrid(profiles: sshStore.profiles, targets: $draft.targets, skin: skin)
+                    DisclosureGroup(L10n.string("automation.playbook.editor.variables"), isExpanded: $showVariables) {
+                        PlaybookCodeField(text: $variableText, hint: L10n.string("automation.playbook.editor.variables.help"), skin: skin)
+                            .disabled(assistant.isGenerating)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(L10n.string("automation.playbook.editor.steps")).font(.headline)
+                            Spacer()
                             Button {
                                 draft.steps.append(TerminalAutomationPlaybookStep())
                             } label: {
                                 Label(L10n.string("automation.playbook.editor.add_step"), systemImage: "plus.circle")
                             }
                             .buttonStyle(.borderless)
+                            .disabled(draft.steps.count >= TerminalAutomationPlaybook.maxSteps)
                         }
-                        .padding(.top, 4)
+                        ForEach($draft.steps) { $step in
+                            let id = step.id
+                            PlaybookStepFields(step: $step, number: (draft.steps.firstIndex { $0.id == id } ?? 0) + 1, skin: skin) {
+                                draft.steps.removeAll { $0.id == id }
+                            }
+                        }
                     }
+                    .disabled(assistant.isGenerating)
 
                     if let testReport {
                         playbookTestReport(testReport)
                     }
-                    if !editorMessage.isEmpty {
-                        Text(editorMessage)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                 }
-                .padding(18)
+                .padding(.horizontal, 18).padding(.vertical, 12)
             }
 
             Divider()
-            HStack {
-                Button(L10n.string("action.cancel"), role: .cancel) { onCancel() }
-                Spacer()
-                Button(L10n.string("automation.playbook.test")) { testPlaybook() }
-                Button(L10n.string("automation.playbook.run")) { runPlaybook() }
-                    .keyboardShortcut(.return, modifiers: [.command, .shift])
-                Button(L10n.string("action.save")) { savePlaybook() }
-                    .keyboardShortcut(.return, modifiers: [.command])
-                    .buttonStyle(.borderedProminent)
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
+            editorFooter
         }
-        .frame(width: 720, height: 760)
+        .frame(width: 720, height: min(570, (NSScreen.main?.visibleFrame.height ?? 720) - 100))
         .background(skin.windowBackground)
+        .onDisappear { assistant.cancel() }
+        .onChange(of: draft) { _ in clearPreview() }
+        .onChange(of: variableText) { _ in clearPreview() }
+        .onChange(of: sshStore.profiles) { _ in clearPreview() }
         .onChange(of: assistant.generatedPlaybook) { generated in
             guard let generated else { return }
-            draft.title = generated.title
-            draft.summary = generated.summary
-            draft.variables = generated.variables
+            generatedMetadata.apply(generated, to: &draft)
             draft.steps = generated.steps
             variableText = Self.variableText(for: generated.variables)
-            editorMessage = L10n.string("automation.playbook.ai.generated")
+            showVariables = !generated.variables.isEmpty
         }
     }
 
-    private func playbookStepEditor(step: Binding<TerminalAutomationPlaybookStep>) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                TextField(L10n.string("automation.playbook.editor.step_name"), text: step.name)
-                    .textFieldStyle(.roundedBorder)
-                Button {
-                    draft.steps.removeAll { $0.id == step.wrappedValue.id }
-                } label: {
-                    Image(systemName: "trash")
-                        .foregroundStyle(.red)
-                }
-                .buttonStyle(.plain)
-                .help(L10n.string("automation.playbook.editor.delete_step"))
+    private var editorFooter: some View {
+        let run: (() -> Void)? = onRun == nil ? nil : { runPlaybook() }
+        return HStack {
+            Button(L10n.string("action.cancel"), role: .cancel, action: onCancel)
+                .keyboardShortcut(.cancelAction)
+            if !editorMessage.isEmpty {
+                Text(editorMessage).font(.caption).foregroundStyle(.red).lineLimit(2).help(editorMessage)
+            } else if let testReport {
+                Text(testReport.errors.first ?? L10n.string("automation.playbook.test.valid"))
+                    .font(.caption).foregroundStyle(testReport.isValid ? Color.secondary : Color.red).lineLimit(2)
             }
-            TextEditor(text: step.command)
-                .font(.system(.body, design: .monospaced))
-                .frame(minHeight: 58, maxHeight: 130)
-                .overlay(RoundedRectangle(cornerRadius: 5).stroke(.quaternary))
-            HStack {
-                TextField(
-                    L10n.string("automation.playbook.editor.delay"),
-                    value: step.delayMilliseconds,
-                    format: .number
-                )
-                .frame(width: 120)
-                .textFieldStyle(.roundedBorder)
-                Toggle(L10n.string("automation.playbook.editor.continue_on_error"), isOn: step.continueOnError)
-                    .toggleStyle(.checkbox)
-                Spacer()
+            Spacer()
+            Group {
+                Button(L10n.string("automation.playbook.test"), action: testPlaybook)
+                if let run { Button(L10n.string("automation.playbook.run"), action: run) }
+                Button(L10n.string("action.save"), action: savePlaybook)
+                    .buttonStyle(.borderedProminent)
             }
-            .font(.caption)
+            .disabled(assistant.isGenerating)
         }
-        .padding(8)
-        .background(skin.controlFill)
-        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .background(PlaybookEditorShortcuts(save: savePlaybook, run: run).disabled(assistant.isGenerating))
+        .padding(.horizontal, 18).padding(.vertical, 10)
+    }
+
+    private func clearPreview() {
+        testReport = nil
+        editorMessage = ""
+    }
+
+    private func generateDraft() {
+        clearPreview()
+        guard let preferences = workspace.preferences else {
+            editorMessage = L10n.string("automation.playbook.error.preferences")
+            return
+        }
+        let shell = draft.targets == [.selectedTab] ? workspace.selectedTab?.executionContext.normalizedShell : nil
+        assistant.generate(request: naturalLanguageRequest, shell: shell, preferences: preferences, defaultTitle: initialPlaybook.title)
     }
 
     private func playbookTestReport(_ report: TerminalAutomationPlaybookTestReport) -> some View {
@@ -1253,9 +1227,11 @@ struct TerminalAutomationPlaybookEditor: View {
                                 .font(.caption2.weight(.semibold))
                             Text(command)
                                 .font(.caption2.monospaced())
-                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
                             Spacer(minLength: 4)
-                            Text(L10n.format("automation.playbook.test.risk", report.risks[offset].level.rawValue))
+                            let risk = L10n.string("ai_command.risk.\(report.risks[offset].level.rawValue)")
+                            Text(L10n.format("automation.playbook.test.risk", risk))
                                 .font(.caption2)
                                 .foregroundStyle(report.risks[offset].level == .dangerous ? .red : .secondary)
                         }
@@ -1276,61 +1252,35 @@ struct TerminalAutomationPlaybookEditor: View {
         }
     }
 
-    private func profileBinding(_ id: UUID) -> Binding<Bool> {
-        Binding(
-            get: { selectedProfileIDs.contains(id) },
-            set: { enabled in
-                if enabled { selectedProfileIDs.insert(id) }
-                else { selectedProfileIDs.remove(id) }
-            }
-        )
-    }
-
-    private func currentPlaybook() -> TerminalAutomationPlaybook {
+    private func currentPlaybook() throws -> TerminalAutomationPlaybook {
         var candidate = draft
-        var targets: [TerminalAutomationPlaybookTarget] = includeSelectedTab ? [.selectedTab] : []
-        targets.append(contentsOf: selectedProfileIDs.sorted { $0.uuidString < $1.uuidString }.map { .sshProfile($0) })
-        targets.append(contentsOf: initialPlaybook.targets.compactMap { target in
-            guard case .sshProfileName(let name) = target else { return nil }
-            return resolveImportedProfileName(name)
-        })
-        candidate.targets = targets
-        candidate.variables = parseVariables(variableText)
-        return candidate.normalized
-    }
-
-    private func resolveImportedProfileName(_ name: String) -> TerminalAutomationPlaybookTarget {
-        let matches = sshStore.profiles.filter {
-            $0.name.caseInsensitiveCompare(name) == .orderedSame
-                || $0.host.caseInsensitiveCompare(name) == .orderedSame
-        }
-        guard matches.count == 1, let profile = matches.first else {
-            return .sshProfileName(name)
-        }
-        return .sshProfile(profile.id)
+        candidate.variables = try Self.parseVariables(variableText)
+        return candidate.withDefaultStepNames()
     }
 
     private func testPlaybook() {
-        let candidate = currentPlaybook()
-        testReport = TerminalAutomationPlaybookRunner.test(candidate, sshProfiles: sshStore.profiles)
-        editorMessage = ""
+        do {
+            testReport = TerminalAutomationPlaybookRunner.test(try currentPlaybook(), sshProfiles: sshStore.profiles)
+            editorMessage = ""
+        } catch { editorMessage = error.localizedDescription }
     }
 
     private func savePlaybook() {
-        let candidate = currentPlaybook()
         do {
+            let candidate = try currentPlaybook()
             try candidate.validate(availableProfileIDs: Set(sshStore.profiles.map(\.id)))
-            onSave(candidate)
+            try onSave(candidate)
         } catch {
             editorMessage = error.localizedDescription
         }
     }
 
     private func runPlaybook() {
-        let candidate = currentPlaybook()
         do {
-            try candidate.validate(availableProfileIDs: Set(sshStore.profiles.map(\.id)))
-            onRun(candidate)
+            let candidate = try currentPlaybook()
+            let report = TerminalAutomationPlaybookRunner.test(candidate, sshProfiles: sshStore.profiles)
+            guard report.isValid else { testReport = report; return }
+            onRun?(candidate)
         } catch {
             editorMessage = error.localizedDescription
         }
@@ -1343,14 +1293,17 @@ struct TerminalAutomationPlaybookEditor: View {
         }.joined(separator: "\n")
     }
 
-    private func parseVariables(_ text: String) -> [String: String] {
-        text.components(separatedBy: .newlines).reduce(into: [:]) { result, line in
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, let separator = trimmed.firstIndex(of: "=") else { return }
-            let key = String(trimmed[..<separator]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let value = String(trimmed[trimmed.index(after: separator)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !key.isEmpty { result[key] = value }
+    static func parseVariables(_ text: String) throws -> [String: String] {
+        var result: [String: String] = [:]
+        for (index, line) in text.components(separatedBy: .newlines).enumerated() {
+            if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
+            let invalid = PlaybookDraftError.field(L10n.format("automation.playbook.editor.variable_line", index + 1))
+            guard let separator = line.firstIndex(of: "=") else { throw invalid }
+            let key = String(line[..<separator]).trimmingCharacters(in: .whitespaces)
+            guard !key.isEmpty, result[key] == nil else { throw invalid }
+            result[key] = String(line[line.index(after: separator)...])
         }
+        return result
     }
 }
 
