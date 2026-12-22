@@ -288,19 +288,158 @@ enum TerminalAutomationPlaybookAIResponseParser {
     }
 }
 
+enum TerminalAutomationPlaybookSummaryParser {
+    static let maxLength = 600
+
+    static func parse(_ response: String) throws -> String {
+        var text = response.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw PlaybookDraftError.empty }
+        if text.hasPrefix("```") {
+            let lines = text.components(separatedBy: .newlines)
+            if lines.count >= 2 {
+                let inner = lines.dropFirst().prefix { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("```") }
+                text = inner.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        let quotePairs: [(Character, Character)] = [("\"", "\""), ("'", "'"), ("“", "”"), ("「", "」")]
+        for (open, close) in quotePairs {
+            if text.count >= 2, text.first == open, text.last == close {
+                text = String(text.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+                break
+            }
+        }
+        let cleaned = text
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard !cleaned.isEmpty else { throw PlaybookDraftError.empty }
+        guard !TerminalSecretBoundary.containsCredential(cleaned),
+              !cleaned.contains(TerminalSecretBoundary.marker) else {
+            throw PlaybookDraftError.sensitive
+        }
+        guard !cleaned.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) else {
+            throw PlaybookDraftError.field("summary")
+        }
+        return cleaned.count > maxLength ? String(cleaned.prefix(maxLength)) : cleaned
+    }
+}
+
 @MainActor
 final class TerminalAutomationPlaybookAssistant: ObservableObject {
+    struct GeneratedSummary: Equatable {
+        let id = UUID()
+        let text: String
+    }
+
     @Published private(set) var isGenerating = false
+    @Published private(set) var isGeneratingSummary = false
     @Published private(set) var generatedPlaybook: TerminalAutomationPlaybook?
+    @Published private(set) var generatedSummary: GeneratedSummary?
     @Published private(set) var errorMessage = ""
+    @Published var modelChoice = AICommandModelChoice(provider: .magpie, model: "")
+    @Published private(set) var discoveredModels: [String] = []
+    @Published private(set) var isLoadingModels = false
 
     private var generationTask: Task<Void, Never>?
+    private var summaryTask: Task<Void, Never>?
+    private var modelDiscoveryTask: Task<Void, Never>?
+    private var modelByProvider: [AIProviderKind: String] = [:]
+    private var hasConfiguredModel = false
 
-    deinit { generationTask?.cancel() }
+    var isBusy: Bool { isGenerating || isGeneratingSummary }
+
+    deinit {
+        generationTask?.cancel()
+        summaryTask?.cancel()
+        modelDiscoveryTask?.cancel()
+    }
+
+    func configureModel(
+        preferences: TerminalPreferences?,
+        modelFetcher: ((AIProviderKind, String, String) async throws -> [String])? = nil
+    ) {
+        guard !hasConfiguredModel || modelFetcher != nil else { return }
+        hasConfiguredModel = true
+        modelByProvider = [:]
+        modelChoice = preferences.map(AICommandModelChoice.preferred(preferences:))
+            ?? AICommandModelChoice(provider: .magpie, model: "")
+        loadModels(preferences: preferences, modelFetcher: modelFetcher)
+    }
+
+    func selectProvider(
+        _ provider: AIProviderKind,
+        preferences: TerminalPreferences?,
+        modelFetcher: ((AIProviderKind, String, String) async throws -> [String])? = nil
+    ) {
+        guard provider != modelChoice.provider else { return }
+        modelByProvider[modelChoice.provider] = modelChoice.model
+        var choice = modelChoice.switching(to: provider)
+        if let previousModel = modelByProvider[provider] {
+            choice.model = previousModel
+        } else if let preferences, provider == preferences.aiProvider {
+            choice = AICommandModelChoice.preferred(preferences: preferences)
+        }
+        modelChoice = choice
+        loadModels(preferences: preferences, modelFetcher: modelFetcher)
+    }
+
+    func selectModel(_ model: String) {
+        modelChoice.model = model
+        modelByProvider[modelChoice.provider] = model
+    }
+
+    private func loadModels(
+        preferences: TerminalPreferences?,
+        modelFetcher: ((AIProviderKind, String, String) async throws -> [String])? = nil
+    ) {
+        modelDiscoveryTask?.cancel()
+        let provider = modelChoice.provider
+        discoveredModels = []
+
+        if modelFetcher == nil && ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            isLoadingModels = false
+            return
+        }
+
+        let configuredBase = preferences?.aiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let baseURL = (preferences?.aiProvider == provider && !configuredBase.isEmpty)
+            ? configuredBase
+            : provider.defaultBaseURL
+        guard !baseURL.isEmpty else {
+            isLoadingModels = false
+            return
+        }
+
+        let savedKey = preferences?.loadAIAPIKey(for: provider) ?? ""
+        let apiKey = savedKey.isEmpty && provider == .magpie
+            ? AIProviderKind.magpieLocalGatewayAPIKey
+            : savedKey
+        guard provider.isLocalProvider || !apiKey.isEmpty else {
+            isLoadingModels = false
+            return
+        }
+
+        isLoadingModels = true
+        modelDiscoveryTask = Task { [weak self] in
+            let models: [String]
+            if let modelFetcher {
+                models = (try? await modelFetcher(provider, baseURL, apiKey)) ?? []
+            } else {
+                models = (try? await AIModelDiscovery(provider: provider, baseURL: baseURL, apiKey: apiKey).fetch()) ?? []
+            }
+            guard !Task.isCancelled, let self, self.modelChoice.provider == provider else { return }
+            self.discoveredModels = models
+            self.isLoadingModels = false
+            if !models.isEmpty, !models.contains(self.modelChoice.model) {
+                self.modelChoice.model = models[0]
+            }
+        }
+    }
 
     func generate(request rawRequest: String, shell: String?, preferences: TerminalPreferences, defaultTitle: String? = nil) {
+        let choice = modelChoice
         generate(request: rawRequest, defaultTitle: defaultTitle) { request in
-            let configuration = try await AIExplainClient.Configuration.resolving(preferences: preferences)
+            let configuration = try await AIExplainClient.Configuration.resolving(preferences: preferences, choice: choice)
             try Task.checkCancellation()
             let name = (shell as NSString?)?.lastPathComponent ?? ""
             let hint = ["bash", "zsh", "fish", "sh", "pwsh", "ksh"].contains(name) ? name : "POSIX sh"
@@ -338,21 +477,116 @@ final class TerminalAutomationPlaybookAssistant: ObservableObject {
                 self?.generatedPlaybook = playbook
             } catch {
                 guard !Task.isCancelled else { return }
-                switch error {
-                case AIExplainError.emptyResponse: self?.errorMessage = PlaybookDraftError.empty.localizedDescription
-                case AIExplainError.requestFailed(let status, _):
-                    self?.errorMessage = AIExplainError.requestFailed(status, "").localizedDescription
-                case is DecodingError: self?.errorMessage = AIExplainError.decodeFailed.localizedDescription
-                default: self?.errorMessage = TerminalSecretBoundary.redact(error.localizedDescription)
+                self?.setError(error)
+            }
+        }
+    }
+
+    static func summaryUserPrompt(
+        title: String,
+        steps: [TerminalAutomationPlaybookStep],
+        variables: [String: String]
+    ) -> String? {
+        let validSteps = steps.compactMap { step -> TerminalAutomationPlaybookStep? in
+            let command = step.command.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !command.isEmpty else { return nil }
+            return TerminalAutomationPlaybookStep(
+                id: step.id,
+                name: step.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                command: command,
+                delayMilliseconds: step.delayMilliseconds,
+                continueOnError: step.continueOnError
+            )
+        }
+        guard !validSteps.isEmpty else { return nil }
+
+        var sections: [String] = []
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTitle.isEmpty {
+            sections.append("title: \(trimmedTitle)")
+        }
+        if !variables.isEmpty {
+            let varLines = variables.keys.sorted().map { key in
+                "\(key)=\(variables[key] ?? "")"
+            }
+            sections.append("variables:\n" + varLines.joined(separator: "\n"))
+        }
+        let stepLines = validSteps.enumerated().map { index, step -> String in
+            let label = step.name.isEmpty ? step.command : "\(step.name): \(step.command)"
+            return "\(index + 1). \(label)"
+        }
+        sections.append("steps:\n" + stepLines.joined(separator: "\n"))
+        return L10n.format("automation.playbook.ai.summary_user_prompt", sections.joined(separator: "\n\n"))
+    }
+
+    func generateSummary(
+        title: String,
+        steps: [TerminalAutomationPlaybookStep],
+        variables: [String: String],
+        preferences: TerminalPreferences
+    ) {
+        let choice = modelChoice
+        generateSummary(title: title, steps: steps, variables: variables) { userPrompt in
+            let configuration = try await AIExplainClient.Configuration.resolving(preferences: preferences, choice: choice)
+            try Task.checkCancellation()
+            return try await AIExplainClient(configuration: configuration).stream(
+                systemPrompt: L10n.string("automation.playbook.ai.summary_system_prompt"),
+                userPrompt: userPrompt,
+                output: .text
+            ) { _ in }
+        }
+    }
+
+    func generateSummary(
+        title: String,
+        steps: [TerminalAutomationPlaybookStep],
+        variables: [String: String],
+        fetch: @escaping @MainActor (String) async throws -> String
+    ) {
+        cancel()
+        errorMessage = ""
+        guard let userPrompt = Self.summaryUserPrompt(title: title, steps: steps, variables: variables) else {
+            errorMessage = L10n.string("automation.playbook.error.empty_steps_for_summary")
+            return
+        }
+        isGeneratingSummary = true
+        summaryTask = Task { [weak self] in
+            defer {
+                if !Task.isCancelled {
+                    self?.isGeneratingSummary = false
+                    self?.summaryTask = nil
                 }
             }
+            do {
+                try Task.checkCancellation()
+                let response = try await fetch(userPrompt)
+                try Task.checkCancellation()
+                let summary = try TerminalAutomationPlaybookSummaryParser.parse(response)
+                self?.generatedSummary = GeneratedSummary(text: summary)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.setError(error)
+            }
+        }
+    }
+
+    private func setError(_ error: Error) {
+        switch error {
+        case AIExplainError.emptyResponse: errorMessage = PlaybookDraftError.empty.localizedDescription
+        case AIExplainError.requestFailed(let status, _):
+            errorMessage = AIExplainError.requestFailed(status, "").localizedDescription
+        case is DecodingError: errorMessage = AIExplainError.decodeFailed.localizedDescription
+        default: errorMessage = TerminalSecretBoundary.redact(error.localizedDescription)
         }
     }
 
     func cancel() {
         generationTask?.cancel()
         generationTask = nil
+        summaryTask?.cancel()
+        summaryTask = nil
         isGenerating = false
+        isGeneratingSummary = false
     }
 }
 

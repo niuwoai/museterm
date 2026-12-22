@@ -326,7 +326,10 @@
 "automation.playbook.row.detail" = "%d 步 · %d 个目标";
 "automation.playbook.run" = "运行剧本";
 "automation.playbook.export" = "导出为 Ansible YAML";
+"automation.playbook.export.copy" = "复制 YAML";
+"automation.playbook.export.download" = "下载 YAML";
 "automation.playbook.exported" = "Ansible YAML 已复制到剪贴板。";
+"automation.playbook.exported.saved" = "已保存 Ansible YAML：%@";
 "automation.playbook.actions" = "管理自动化剧本。";
 "automation.playbook.saved" = "自动化剧本已保存。";
 "automation.playbook.running" = "正在向目标终端发送剧本步骤…";
@@ -342,8 +345,11 @@
 "automation.playbook.editor.summary.placeholder" = "描述这个剧本的用途（可选）";
 "automation.playbook.editor.ai" = "让 AI 编写步骤";
 "automation.playbook.editor.ai.placeholder" = "例如：检查所有目标主机的磁盘空间，并把超过 80% 的主机列出来。";
+"automation.playbook.editor.ai.tab_hint" = "输入框为空时，按 Tab 可直接填入示例文本。";
 "automation.playbook.ai.generating" = "AI 正在生成草稿…";
 "automation.playbook.ai.generate" = "生成草稿";
+"automation.playbook.ai.generate_summary" = "生成用途";
+"automation.playbook.ai.generate_summary.help" = "根据已填写的步骤，让 AI 自动生成剧本用途。";
 "automation.playbook.mcp.received" = "草稿已送至侧栏「录制捷径」中的「自动化剧本」。请在退出应用前审阅并保存，尚未执行任何命令。";
 "automation.playbook.mcp.pending" = "%@ · %d 份待审阅";
 "automation.playbook.editor.variable_line" = "第 %d 行变量（请使用不重复的 NAME=value）";
@@ -387,6 +393,7 @@
 "automation.playbook.error.storage" = "剧本保存失败：%@";
 "automation.playbook.error.preferences" = "当前还没有可用的 AI Provider 配置。";
 "automation.playbook.error.empty_request" = "请先描述想让剧本完成的任务。";
+"automation.playbook.error.empty_steps_for_summary" = "请先至少填写一个步骤命令，再生成剧本用途。";
 "automation.playbook.error.empty_response" = "AI 没有返回剧本，请重试或换一个模型。";
 "automation.playbook.error.incomplete" = "剧本过长或回复不完整，请减少步骤后重试。";
 "automation.playbook.error.field" = "草稿中的 %@ 格式有误，请调整后重试。";
@@ -394,6 +401,8 @@
 "automation.playbook.error.inbox_full" = "待审阅的草稿已满，请先处理已有草稿。";
 "automation.playbook.ai.system_prompt" = "为终端生成可审阅的剧本，只返回一个完整 JSON 对象，不要 Markdown 或说明。示例：{\"title\":\"检查磁盘\",\"summary\":\"查看可用空间\",\"variables\":{\"path\":\"/\"},\"steps\":[{\"name\":\"查看容量\",\"command\":\"df -h '{{path}}'\",\"delayMilliseconds\":0,\"continueOnError\":false}]}。标题最多 80 字符，变量为最多 32 个单行字符串，用 {{name}} 引用，无变量时用 {}。生成 1 到 64 步，延迟为 0 到 300000 的整数，continueOnError 为布尔值。只写用户要求的 shell 命令，不选择主机，不包含密码、令牌或私钥。";
 "automation.playbook.ai.user_prompt" = "终端执行上下文：\n%@\n\n用户要完成的任务：\n%@\n\n请生成一个简洁、可审阅的剧本草稿。";
+"automation.playbook.ai.summary_system_prompt" = "根据用户提供的终端自动化剧本步骤，用 1 到 2 句简洁的中文总结这个剧本的用途。只返回纯文本摘要，不要 Markdown、引号、项目符号或额外解释，不超过 200 字，不要包含密码、令牌或私钥。";
+"automation.playbook.ai.summary_user_prompt" = "请根据以下剧本内容总结剧本用途：\n\n%@";
 "automation.playbook.confirm.title" = "确认运行自动化剧本？";
 "automation.playbook.confirm.message" = "此剧本包含 %d 个非只读步骤，目标中有 %d 个生产环境，会向 %d 个目标发送命令。请确认步骤和目标后再继续。";
 "automation.playbook.confirm.run" = "仍然运行";
