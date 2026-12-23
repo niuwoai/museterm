@@ -103,6 +103,32 @@ final class TerminalRuntimeInputQueue {
         return true
     }
 
+    /// Sends a human paste whose `${SECRET:<name>}` placeholders have been resolved locally:
+    /// `expandedBytes` are framed and sent to the PTY, while `redactedBytes` (preserving
+    /// `${SECRET:<name>}`) are used for approval, archive, and command-block recording.
+    @discardableResult
+    func enqueueSecretPaste(expandedBytes: [UInt8], redactedBytes: [UInt8], bracketed: Bool,
+                            completion: ((Result<Void, Error>) -> Void)? = nil) -> Bool {
+        guard !stopped, handle.connected, let info = handle.info, info.running,
+              !expandedBytes.isEmpty, !redactedBytes.isEmpty,
+              expandedBytes.count <= Self.maximumPasteBytes,
+              pending.count < Self.maximumRequests else { return false }
+        if expandedBytes.count > TerminalRuntimeLimits.maximumOutputBytes {
+            guard !pending.contains(where: \.isLargePaste) else { return false }
+        } else {
+            guard pendingBytes + expandedBytes.count <= TerminalRuntimeLimits.maximumFrameBytes else { return false }
+        }
+        var item = Pending(bytes: expandedBytes, validationBytes: redactedBytes, source: .human, owner: nil,
+                           generation: info.generation, controlEpoch: info.controlEpoch, deferControlEpoch: false,
+                           isMouseEvent: false, isBuiltInSSHTrackingHook: false, isApprovedSecretInjection: true,
+                           inputTimeout: nil, completion: completion)
+        item.bracketedPaste = bracketed
+        pendingBytes += item.ordinaryByteCount
+        pending.append(item)
+        drain()
+        return true
+    }
+
     @discardableResult
     func enqueue(_ bytes: [UInt8], source: TerminalRuntimeInputSource, owner: String?, validationBytes: [UInt8]? = nil,
                  isMouseEvent: Bool = false, placeAheadOfPending: Bool = false, isBuiltInSSHTrackingHook: Bool = false,
@@ -133,7 +159,7 @@ final class TerminalRuntimeInputQueue {
                     || TerminalGalleryProtocol.matchesRedactedValidation(bytes, validation: validation)
             )) else { return TerminalAIControlError.inputRejected }
         } else {
-            guard source == .ai, validationBytes != nil else { return TerminalAIControlError.inputRejected }
+            guard (source == .ai || source == .human), validationBytes != nil else { return TerminalAIControlError.inputRejected }
         }
         guard !placeAheadOfPending || (source == .human
             && TerminalGalleryProtocol.matchesRedactedValidation(bytes, validation: validation)) else { return TerminalAIControlError.inputRejected }

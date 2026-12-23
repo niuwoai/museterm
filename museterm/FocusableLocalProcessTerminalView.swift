@@ -11,6 +11,13 @@ final class FocusableLocalProcessTerminalView: LocalProcessTerminalView {
     /// Asked before a paste is written. Returning true means the paste was handled, so the text
     /// paste must not also run.
     var onPaste: (() -> Bool)?
+    /// Asked when pasted text contains `${SECRET:<name>}` placeholders. Returning true means
+    /// secret expansion will deliver the paste asynchronously.
+    var onSecretPaste: ((_ text: String, _ bracketed: Bool) -> Bool)?
+    /// Real-time streaming output masker that replaces plaintext secrets injected into this tab
+    /// with `${SECRET:<name>}` before bytes enter the terminal emulator.
+    let secretDisplayMasker = TerminalSecretDisplayMasker()
+    private var secretMaskFlushWorkItem: DispatchWorkItem?
     /// Asked before a terminal keyDown is encoded. Returning a chord rewrites the keyDown (and its
     /// matching keyUp) into a synthetic NSEvent so SwiftTerm preserves Kitty/legacy encoding.
     var remapKeyEvent: ((NSEvent) -> TerminalPluginKeyChord?)?
@@ -152,10 +159,14 @@ final class FocusableLocalProcessTerminalView: LocalProcessTerminalView {
         let bytes = Array(data)
         let historyCount = min(bytes.count, max(0, historicalBytes))
         if historyCount > 0 {
+            let historySlice = bytes[..<historyCount]
+            let maskedHistory: ArraySlice<UInt8> = secretDisplayMasker.isEmpty
+                ? historySlice
+                : secretDisplayMasker.maskComplete(historySlice)[...]
             let start = pendingFeedBytes.count
-            historicalFeedRanges.append(start..<(start + historyCount))
+            historicalFeedRanges.append(start..<(start + maskedHistory.count))
             isReplayingHistoricalOutput = true
-            acceptOutput(bytes[..<historyCount])
+            acceptOutput(maskedHistory)
             isReplayingHistoricalOutput = false
         }
         if historyCount < bytes.count { acceptOutput(bytes[historyCount...]) }
@@ -774,8 +785,15 @@ final class FocusableLocalProcessTerminalView: LocalProcessTerminalView {
     override func paste(_ sender: Any) {
         onNeedsFocus?()
         if onPaste?() == true { return }
+        let pastedText = NSPasteboard.general.string(forType: .string) ?? ""
+        if !isReplayingHistoricalOutput,
+           TerminalSecretPlaceholder.containsPlaceholder(pastedText),
+           let onSecretPaste,
+           onSecretPaste(pastedText, terminalInputStateSnapshot()?.bracketedPasteMode == true) {
+            return
+        }
         guard externalPaste != nil else { super.paste(sender); return }
-        _ = sendPaste(NSPasteboard.general.string(forType: .string) ?? "")
+        _ = sendPaste(pastedText)
     }
 
     /// Let the runtime queue validate the whole paste before framing any part of it.
@@ -1101,10 +1119,37 @@ final class FocusableLocalProcessTerminalView: LocalProcessTerminalView {
         if !isReplayingHistoricalOutput, shouldRecordInput?() == true, !isExpectedEcho(slice) {
             invalidateTerminalEchoCache()
         }
+        if !isReplayingHistoricalOutput, !secretDisplayMasker.isEmpty {
+            let masked = secretDisplayMasker.process(slice)
+            if secretDisplayMasker.hasPendingBytes {
+                scheduleSecretMaskFlush()
+            } else {
+                secretMaskFlushWorkItem?.cancel()
+                secretMaskFlushWorkItem = nil
+            }
+            guard !masked.isEmpty else { return }
+            pendingFeedBytes.append(contentsOf: masked)
+            scheduleFeedFlush()
+            return
+        }
         // 到达时的 echo 检测 / onReceivedProcessData 已同步跑完（顺序敏感，保持原样）；
         // 真正的 feed（解析+重绘）改为缓冲后合并限量 flush，见 flushPendingFeed()。
         pendingFeedBytes.append(contentsOf: slice)
         scheduleFeedFlush()
+    }
+
+    private func scheduleSecretMaskFlush() {
+        secretMaskFlushWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.secretMaskFlushWorkItem = nil
+            let flushed = self.secretDisplayMasker.flushPending()
+            guard !flushed.isEmpty else { return }
+            self.pendingFeedBytes.append(contentsOf: flushed)
+            self.scheduleFeedFlush()
+        }
+        secretMaskFlushWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(25), execute: workItem)
     }
 
     private func scheduleFeedFlush() {

@@ -95,7 +95,7 @@ final class MCPHTTPManager: ObservableObject {
             ("list_tabs", "List tab metadata visible to this token."),
             ("read_screen", "Read the visible screen of one tab."),
             ("read_history", "Read terminal history of one tab."),
-            ("send_text", "Send text to a tab under an owned lease. Set submit=true to atomically append a single Enter (CR) in one PTY write; pass idempotency_key for retry deduplication."),
+            ("send_text", "Send text to a tab under an owned lease. Set submit=true to atomically append a single Enter (CR) in one PTY write; pass idempotency_key for retry deduplication. Supports ${SECRET:<name>} (or :json/:base64/:shell) vault placeholders resolved locally after approval with live terminal screen masking and output redaction."),
             ("send_key", "Send a named control or navigation key (e.g. ctrl-c, tab, escape, arrows, or standalone enter) to a tab under an owned lease. Prefer send_text(submit: true) for executing commands."),
             ("list_shortcuts", "List recordings this token may discover."),
             (PlaybookDraftTool.action, PlaybookDraftTool.description),
@@ -249,8 +249,13 @@ final class MCPHTTPManager: ObservableObject {
             if body["submit"] == nil { body["submit"] = true }
             body["secretExpiresAt"] = Date().addingTimeInterval(120).timeIntervalSince1970
         }
+        let isSecretPlaceholderSend = (name == "send_text" || name == "input")
+            && (string("text")?.contains("${SECRET:") == true)
+        if isSecretPlaceholderSend {
+            body["secretExpiresAt"] = Date().addingTimeInterval(120).timeIntervalSince1970
+        }
         if ["input", "send_text", "send_key", "send_mouse", "takeover_tab", "renew_tab_control", "resume_tab_control", "release_tab"].contains(name) {
-            body["expiresAt"] = Date().addingTimeInterval(30).timeIntervalSince1970
+            body["expiresAt"] = Date().addingTimeInterval(isSecretPlaceholderSend ? 125 : 30).timeIntervalSince1970
         }
         let requestFile = bridge.rootDirectory.appendingPathComponent("requests/\(requestID.uuidString).json")
         let responseFile = bridge.rootDirectory.appendingPathComponent("responses/\(requestID.uuidString).json")
@@ -266,7 +271,7 @@ final class MCPHTTPManager: ObservableObject {
                 catch { NSLog("MuseTerm HTTP request cleanup failed (%ld)", (error as NSError).code) }
             }
         }
-        let waitDuration: Duration = ["secret_request", "secret_run_in_tab", "secret_use"].contains(name)
+        let waitDuration: Duration = (["secret_request", "secret_run_in_tab", "secret_use"].contains(name) || isSecretPlaceholderSend)
             ? .seconds(125)
             : .seconds(30)
         let deadline = ContinuousClock.now + waitDuration

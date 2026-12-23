@@ -852,6 +852,7 @@ final class TerminalToolBridge {
     var secretVaultOverride: MuseTermSecretVault?
     var requestSecretPromptOverride: ((String, String?, [MuseTermSecretEntry]) async -> MuseTermSecretRequestChoice)?
     var approveSecretRunPromptOverride: ((MuseTermSecretRunApprovalRequest) async -> Bool)?
+    var approveSecretRunWithDecisionOverride: ((MuseTermSecretRunApprovalRequest) async -> MuseTermSecretRunApprovalDecision)?
     private let inputIdempotency = TerminalToolInputIdempotencyStore()
     // 状态发布同时做脏检查与合并：内容没变时跳过；持续输出时最多每 2 秒生成一次
     // “快照 + JSON + 写盘”。请求仍可强制立即刷新，文件 IO 继续放在后台队列。
@@ -1440,7 +1441,9 @@ final class TerminalToolBridge {
                 let data = try Data(contentsOf: file)
                 let request = try decoder.decode(TerminalToolRequest.self, from: data)
                 suppressResponse = request.noResponse == true && ["cancel_wait", "cancel_all_waits"].contains(request.action)
-                if let expiresAt = request.expiresAt, !["secret_generate", "secret_request", "secret_run_in_tab"].contains(request.action), nowTimestamp > expiresAt {
+                let isSecretPlaceholderInput = ["input", "send_text"].contains(request.action)
+                    && (request.text.map(TerminalSecretPlaceholder.containsPlaceholder) == true)
+                if let expiresAt = request.expiresAt, !["secret_generate", "secret_request", "secret_run_in_tab"].contains(request.action), !isSecretPlaceholderInput, nowTimestamp > expiresAt {
                     response = TerminalToolResponse(
                         id: request.id,
                         ok: false,
@@ -1473,6 +1476,9 @@ final class TerminalToolBridge {
                     else { handledCount += 1; continue }
                 } else if request.action == "secret_run_in_tab" {
                     if let rejection = startSecretRunInTab(request, file: file) { response = rejection }
+                    else { handledCount += 1; continue }
+                } else if isSecretPlaceholderInput {
+                    if let rejection = startSecretPlaceholderSendText(request, file: file) { response = rejection }
                     else { handledCount += 1; continue }
                 } else if request.action == "secret_generate" {
                     if let rejection = startSecretGeneration(request, file: file, data: data) { response = rejection }
@@ -1922,11 +1928,24 @@ final class TerminalToolBridge {
                     secretsBySlot: secretsBySlot,
                     secretNamesBySlot: secretNamesBySlot
                 )
-                // Register all raw & encoded secret values for dynamic redaction BEFORE
-                // the first byte ever touches the PTY, so remote echo is never visible to MCP.
+                // Register all raw & encoded secret values for dynamic redaction AND terminal
+                // screen display masking BEFORE the first byte ever touches the PTY.
                 for secretValue in expansion.valuesToRedact {
                     TerminalSecretBoundary.registerDynamicSecret(secretValue)
                 }
+                var displayRules: [TerminalSecretDisplayRule] = []
+                for binding in spec.bindings {
+                    if let rawSecret = secretsBySlot[binding.slot],
+                       let secretName = secretNamesBySlot[binding.slot] {
+                        let label = TerminalSecretPlaceholder.displayLabel(forSecretName: secretName)
+                        displayRules.append(TerminalSecretDisplayRule(secret: rawSecret, placeholderLabel: label))
+                        let encoded = binding.encoding.encode(rawSecret)
+                        if encoded != rawSecret {
+                            displayRules.append(TerminalSecretDisplayRule(secret: encoded, placeholderLabel: label))
+                        }
+                    }
+                }
+                tab.controller.registerDisplaySecretMasks(displayRules)
 
                 let sendTimeout: TimeInterval = 15.0
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -1971,6 +1990,282 @@ final class TerminalToolBridge {
                 reply = result(tabID: rawTab, error: TerminalSecretTabError.cancelled.rawValue)
             } catch {
                 var failureReply = result(tabID: rawTab, error: error.localizedDescription)
+                if let tab {
+                    self.populateControlMetadata(on: &failureReply, tab: tab, owner: ownerValue, failure: error)
+                }
+                reply = failureReply
+            }
+            guard FileManager.default.fileExists(atPath: file.path) else { return }
+            try? FileManager.default.removeItem(at: file)
+            self.write(response: reply)
+        }
+        pendingSecretInteraction = (file, task)
+        return nil
+    }
+
+    /// Resolves `${SECRET:<name>}` (and optional `:json`/`:base64`/`:shell` encoding) inside
+    /// ordinary `send_text` / `input` tool calls after human approval (or per-tab session trust
+    /// for non-outbound commands), sends the real secret bytes to the PTY, masks the terminal
+    /// screen echo back to `${SECRET:<name>}`, and dynamically redacts all future MCP reads.
+    private func startSecretPlaceholderSendText(_ request: TerminalToolRequest, file: URL) -> TerminalToolResponse? {
+        let fileID = file.deletingPathExtension().lastPathComponent
+        let submit = request.submit == true
+        func result(
+            tabID: String? = request.tab,
+            status: String? = nil,
+            message: String? = nil,
+            redactedCommand: String? = nil,
+            bindingsUsed: [String]? = nil,
+            error: String? = nil
+        ) -> TerminalToolResponse {
+            var response = TerminalToolResponse(
+                id: fileID,
+                ok: error == nil && status == "sent",
+                snapshotSequence: snapshotSequence,
+                action: request.action,
+                tabID: tabID,
+                message: message ?? status,
+                error: error
+            )
+            if error == nil && submit { response.submitted = true }
+            response.secretOperationStatus = status
+            response.secretRedactedCommand = redactedCommand
+            response.secretBindingsUsed = bindingsUsed
+            return response
+        }
+
+        guard request.id == fileID, UUID(uuidString: fileID) != nil,
+              let workspace,
+              let text = request.text,
+              !text.isEmpty,
+              text.utf8.count <= TerminalSecretTabCommandSpec.maxCommandBytes,
+              !text.contains("\0") else {
+            return result(error: TerminalSecretTabError.invalidCommand.rawValue)
+        }
+        let tokens = TerminalSecretPlaceholder.parse(text)
+        guard !tokens.isEmpty, tokens.count <= 16 else {
+            return result(error: TerminalSecretTabError.invalidBindings.rawValue)
+        }
+        let tab: TerminalSession
+        do {
+            tab = try workspace.toolTab(matching: request.tab)
+            if request.controlID != nil, tab.aiLease != nil || tab.aiRequiresTakeover {
+                let trimmed = request.tab?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard UUID(uuidString: trimmed) != nil else {
+                    throw TerminalAIControlError.explicitUUIDRequired
+                }
+            }
+        } catch {
+            return result(error: error.localizedDescription)
+        }
+
+        let effectiveExpiresAt = request.secretExpiresAt
+            ?? request.expiresAt
+            ?? (Date().timeIntervalSince1970 + 120.0)
+        let remaining = min(Self.maximumSecretInteractionLifetime, effectiveExpiresAt - Date().timeIntervalSince1970)
+        guard remaining > 0 else {
+            return result(tabID: tab.id.uuidString, error: TerminalSecretTabError.expired.rawValue)
+        }
+        let deadline = ContinuousClock.now + .seconds(remaining)
+        let (ownerValue, _) = scopedOwner(request)
+        func authorized() -> Bool {
+            !isMobileControlClient(request)
+                && workspace.preferences?.toolBridgeWritesEnabled == true
+                && requestAuthorized(request)
+                && scopedTargetAllowed(tab, request)
+        }
+        let allowed = authorized()
+        TerminalToolAccess.recordAuthorization(clientID: request.clientID, action: request.action, allowed: allowed)
+        guard allowed else { return result(tabID: tab.id.uuidString, error: TerminalSecretTabError.denied.rawValue) }
+        guard pendingSecretInteraction == nil, pendingSecretGeneration == nil else {
+            return result(tabID: tab.id.uuidString, error: TerminalSecretTabError.busy.rawValue)
+        }
+        do {
+            try tab.authorizeAIInput(owner: ownerValue)
+        } catch {
+            var reply = result(tabID: tab.id.uuidString, error: error.localizedDescription)
+            populateControlMetadata(on: &reply, tab: tab, owner: ownerValue, failure: error)
+            return reply
+        }
+
+        let vault = activeSecretVault
+        let tabUUIDString = tab.id.uuidString
+        let approveDecisionPrompt: (MuseTermSecretRunApprovalRequest) async -> MuseTermSecretRunApprovalDecision
+        if let override = approveSecretRunWithDecisionOverride {
+            approveDecisionPrompt = override
+        } else if let boolOverride = approveSecretRunPromptOverride {
+            approveDecisionPrompt = { req in
+                let approved = await boolOverride(req)
+                return MuseTermSecretRunApprovalDecision(approved: approved, trustInTabSession: false)
+            }
+        } else {
+            approveDecisionPrompt = MuseTermSecretPrompts.approveSecretRunWithDecision
+        }
+
+        let task = Task { @MainActor [weak self, weak tab] in
+            guard let self else { return }
+            defer { self.pendingSecretInteraction = nil }
+            let reply: TerminalToolResponse
+            do {
+                guard let tab else { throw TerminalSecretTabError.tabUnavailable }
+                let entries = try await vault.list()
+                var resolvedEntriesByTokenIndex: [Int: MuseTermSecretEntry] = [:]
+                var uniqueEntries: [MuseTermSecretEntry] = []
+                var seenEntryIDs: Set<UUID> = []
+                var previewBindings: [MuseTermSecretRunPreviewBinding] = []
+                var seenPreviewKeys: Set<String> = []
+
+                for (index, token) in tokens.enumerated() {
+                    switch TerminalSecretPlaceholder.resolve(name: token.secretName, in: entries) {
+                    case .found(let entry):
+                        resolvedEntriesByTokenIndex[index] = entry
+                        if seenEntryIDs.insert(entry.id).inserted {
+                            uniqueEntries.append(entry)
+                        }
+                        let previewKey = "\(token.rawToken):\(entry.id.uuidString)"
+                        if seenPreviewKeys.insert(previewKey).inserted {
+                            previewBindings.append(MuseTermSecretRunPreviewBinding(
+                                slot: token.secretName,
+                                displayToken: token.rawToken,
+                                secretName: entry.name,
+                                reference: entry.reference,
+                                encoding: token.encoding
+                            ))
+                        }
+                    case .protectedInputUnsupported:
+                        throw TerminalSecretTabError.secretProtectedInput
+                    case .ambiguous(let matches):
+                        let message = TerminalSecretPlaceholder.ambiguousSecretErrorMessage(
+                            requestedName: token.secretName,
+                            matches: matches
+                        )
+                        throw NSError(domain: "MuseTermSecretPlaceholder", code: 2, userInfo: [NSLocalizedDescriptionKey: message])
+                    case .notFound:
+                        let message = TerminalSecretPlaceholder.missingSecretErrorMessage(
+                            requestedName: token.secretName,
+                            entries: entries
+                        )
+                        throw NSError(domain: "MuseTermSecretPlaceholder", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+                    }
+                }
+
+                let forcedReapproval = TerminalSecretPlaceholder.requiresForcedReapproval(for: text)
+                let allTrustedInTab = !forcedReapproval
+                    && uniqueEntries.allSatisfy { tab.trustedSessionSecretValue(for: $0.id) != nil }
+
+                var shouldTrustInTabSession = false
+                if !allTrustedInTab {
+                    let approvalRequest = MuseTermSecretRunApprovalRequest(
+                        tabTitle: tab.tabTitle,
+                        command: text,
+                        purpose: request.secretPurpose,
+                        bindings: previewBindings,
+                        riskWarnings: TerminalSecretTabCommandSpec.riskWarnings(for: text),
+                        allowsTrustInTabSession: !forcedReapproval,
+                        forcedReapprovalReason: forcedReapproval
+                            ? L10n.string("mcp.secret_run.forced_reapproval_network")
+                            : nil
+                    )
+                    let decision = await approveDecisionPrompt(approvalRequest)
+                    try Task.checkCancellation()
+                    guard ContinuousClock.now < deadline else { throw TerminalSecretTabError.expired }
+                    guard FileManager.default.fileExists(atPath: file.path) else { return }
+                    guard decision.approved else { throw TerminalSecretTabError.cancelled }
+                    guard authorized() else { throw TerminalSecretTabError.denied }
+                    try tab.authorizeAIInput(owner: ownerValue)
+                    shouldTrustInTabSession = !forcedReapproval && decision.trustInTabSession
+                }
+
+                var valuesByEntryID: [UUID: String] = [:]
+                for entry in uniqueEntries {
+                    if let cached = tab.trustedSessionSecretValue(for: entry.id) {
+                        valuesByEntryID[entry.id] = cached
+                    } else {
+                        let value = try await vault.read(
+                            entry,
+                            reason: L10n.format("secrets.auth.tool_run_in_tab", entry.name, tab.tabTitle)
+                        )
+                        try Task.checkCancellation()
+                        valuesByEntryID[entry.id] = value
+                        if shouldTrustInTabSession {
+                            tab.trustSessionSecret(id: entry.id, value: value)
+                        }
+                    }
+                }
+
+                guard ContinuousClock.now < deadline else { throw TerminalSecretTabError.expired }
+                guard FileManager.default.fileExists(atPath: file.path) else { return }
+                guard authorized() else { throw TerminalSecretTabError.denied }
+                try tab.authorizeAIInput(owner: ownerValue)
+
+                var resolvedByTokenIndex: [Int: (entry: MuseTermSecretEntry, value: String)] = [:]
+                for (index, entry) in resolvedEntriesByTokenIndex {
+                    guard let value = valuesByEntryID[entry.id] else {
+                        throw TerminalSecretTabError.secretNotFound
+                    }
+                    resolvedByTokenIndex[index] = (entry: entry, value: value)
+                }
+
+                let expansion = try TerminalSecretPlaceholder.expand(
+                    text: text,
+                    tokens: tokens,
+                    resolvedByTokenIndex: resolvedByTokenIndex,
+                    addHistorySpaceIfSubmitting: true,
+                    submit: submit
+                )
+
+                // Register BOTH dynamic MCP redaction AND live terminal screen display masking
+                // BEFORE the first secret byte reaches the PTY.
+                for secretValue in expansion.valuesToRedact {
+                    TerminalSecretBoundary.registerDynamicSecret(secretValue)
+                }
+                tab.controller.registerDisplaySecretMasks(expansion.displayRules)
+
+                let sendTimeout: TimeInterval = 15.0
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    tab.controller.sendApprovedSecretInput(
+                        bytes: expansion.expandedBytes,
+                        redactedBytes: expansion.redactedBytes,
+                        owner: ownerValue,
+                        inputTimeout: sendTimeout
+                    ) { sendResult in
+                        continuation.resume(with: sendResult)
+                    }
+                }
+                self.auditSecretOperation([
+                    "action": "send_text_secret",
+                    "tab": tab.id.uuidString,
+                    "status": "sent",
+                    "trusted": allTrustedInTab ? "true" : "false",
+                    "forcedReapproval": forcedReapproval ? "true" : "false",
+                    "bindings": uniqueEntries.map(\.id.uuidString).sorted().joined(separator: ",")
+                ])
+                reply = result(
+                    tabID: tab.id.uuidString,
+                    status: "sent",
+                    message: L10n.format("tools.response.input_sent", tab.tabTitle),
+                    redactedCommand: expansion.redactedText,
+                    bindingsUsed: uniqueEntries.map(\.name)
+                )
+                self.writeStateIfNeeded(force: true)
+            } catch let error as TerminalSecretTabError {
+                self.auditSecretOperation([
+                    "action": "send_text_secret",
+                    "tab": tabUUIDString,
+                    "status": error.rawValue
+                ])
+                reply = result(tabID: tabUUIDString, error: error.rawValue)
+            } catch let error as MuseTermSecretError {
+                self.auditSecretOperation([
+                    "action": "send_text_secret",
+                    "tab": tabUUIDString,
+                    "status": error.toolCode
+                ])
+                reply = result(tabID: tabUUIDString, error: error.toolCode)
+            } catch is CancellationError {
+                reply = result(tabID: tabUUIDString, error: TerminalSecretTabError.cancelled.rawValue)
+            } catch {
+                var failureReply = result(tabID: tabUUIDString, error: error.localizedDescription)
                 if let tab {
                     self.populateControlMetadata(on: &failureReply, tab: tab, owner: ownerValue, failure: error)
                 }

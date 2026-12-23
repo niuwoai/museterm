@@ -8,8 +8,10 @@ nonisolated enum TerminalSecretBoundary {
     static let rejectionGuidance =
         "secret_plaintext_rejected: Plaintext credentials cannot be sent via send_text or ordinary tool inputs. "
         + "Do NOT ask the user to paste secrets in chat or run the command manually. "
-        + "Instead, call secret_list or secret_request(name, purpose) to get a muse-secret-ref:<uuid> reference inside MuseTerm, "
-        + "then call secret_run_in_tab(tab, command, bindings) with {{PLACEHOLDER}} slots so MuseTerm asks the user to approve and injects the secret safely."
+        + "Instead, call secret_list (or secret_request if missing) to get the secret name, "
+        + "then write ${SECRET:<name>} directly in send_text (e.g. echo 'API_KEY=${SECRET:my_key}' >> ~/.env) — "
+        + "or call secret_run_in_tab(tab, command, bindings) with {{PLACEHOLDER}} slots — "
+        + "so MuseTerm asks the user to approve, injects the real value locally, and masks it on screen and in all future reads."
 
     // A generated value has exactly 43 Base64URL characters. Bound the
     // folded match so the next unrelated terminal line is not swallowed.
@@ -199,6 +201,35 @@ nonisolated enum TerminalSecretBoundary {
         return sanitized
     }
 
+    /// Strips ONLY assignments whose value is exclusively a `${SECRET:<name>}` placeholder
+    /// (with optional encoding suffix), so `send_text` commands like
+    /// `echo 'mem0_key=${SECRET:mem}' >> ~/.env` or `export API_KEY="${SECRET:openai}"` pass
+    /// credential scanning while any real plaintext credential elsewhere in the command is still rejected.
+    static func secretPlaceholderSafeText(_ text: String) -> String {
+        guard TerminalSecretPlaceholder.containsPlaceholder(text) else { return text }
+        let tokenPattern = TerminalSecretPlaceholder.pattern
+        let patterns: [String] = [
+            // Quoted assignments whose entire value is a ${SECRET:...} placeholder
+            #"(?i)(?:["']?[A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|pwd)[A-Za-z0-9_.-]*["']?\s*[:=]\s*)(["'])\s*"# + tokenPattern + #"\s*\1"#,
+            // Unquoted assignments or CLI flags whose entire value is a ${SECRET:...} placeholder
+            #"(?i)(?:--?[A-Za-z0-9_.-]*(?:api[_-]?key|token|secret|password|passwd|pwd)[A-Za-z0-9_.-]*(?:=|\s+)|[A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|pwd)[A-Za-z0-9_.-]*\s*[:=]\s*)"# + tokenPattern,
+            // Authorization: Bearer ${SECRET:...}
+            #"(?i)authorization\s*:\s*bearer\s+"# + tokenPattern,
+            // URL userinfo user:${SECRET:...}@
+            #"(?i)([a-z][a-z0-9+.-]*://[^/\s:@]+:)"# + tokenPattern + #"@"#,
+            // Any remaining standalone ${SECRET:...}
+            tokenPattern,
+        ]
+        var sanitized = text
+        for pattern in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                let range = NSRange(sanitized.startIndex..., in: sanitized)
+                sanitized = regex.stringByReplacingMatches(in: sanitized, range: range, withTemplate: "[SLOT]")
+            }
+        }
+        return sanitized
+    }
+
     static func redactJSON(_ data: Data, prettyPrinted: Bool = false, skipKeys: Set<String> = []) throws -> Data {
         let object = try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
         let clean = redactJSONObject(object, skipKeys: skipKeys)
@@ -285,6 +316,15 @@ nonisolated enum TerminalSecretBoundary {
            let bindings = fields["secretBindings"] as? [String: String],
            !bindings.isEmpty {
             fields["secretCommand"] = placeholderSafeCommandText(command, declaredSlots: Set(bindings.keys))
+        }
+        // For `input` / `send_text`, `${SECRET:<name>}` placeholders are intentionally
+        // resolved locally by MuseTerm after human approval; neutralize ONLY those
+        // placeholder expressions while still rejecting any real plaintext credentials.
+        if let action = fields["action"] as? String,
+           (action == "input" || action == "send_text"),
+           let text = fields["text"] as? String,
+           TerminalSecretPlaceholder.containsPlaceholder(text) {
+            fields["text"] = secretPlaceholderSafeText(text)
         }
         return containsCredential(in: fields)
     }

@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.277.0] - 2026-12-23
+
+### Added
+- **通用 `${SECRET:<name>}` 占位符协同注入与终端画面实时掩码**：
+  - 任意外部 AI（Claude Code、Codex、Cursor、WillDeep 等）在调用 `send_text`（或用户手动 `Cmd+V` 粘贴）时可直接写入 `${SECRET:<name>}`（可选 `:json` / `:base64` / `:shell` 编码，如 `echo 'mem0_key=${SECRET:mem}' >> ~/.env`），MuseTerm 在本机解析钥匙串并在写入 PTY 前替换为真实值；若名称不存在则返回可用密钥名清单（仅键名、不含值）便于自动纠正。
+  - 新增终端输出流实时视觉掩码器（`TerminalSecretDisplayMasker`），在 PTY 输出进入终端模拟器前即流式将真实密钥及其编码/折行变体替换回 `${SECRET:<name>}`，做到「远端/文件写入真实值、终端屏幕与 AI 读取均只显示 `${SECRET:<name>}`」，并同步覆盖 `secret_run_in_tab`。
+  - AI 触发 `${SECRET:<name>}` 注入时默认弹出原生一键确认窗口，支持勾选「本 Tab 会话内信任这些密钥」（仅存内存，关闭标签或密钥库变更即清除）；检测到 `curl`、`nc`、`wget`、`ssh` 等高危外发网络命令时强制再次人工确认。
+  - stdio / Streamable HTTP MCP 的 `send_text` schema 直接内置 `${SECRET:<name>}` 说明，含占位符的 `send_text` 自动延长审批超时至 120s/125s 并在异步工作线程调度。
+
+### Changed
+- 版本更新为 **1.277.0**（Build **457**）。
+
 ## [1.276.0] - 2026-12-23
 
 ### Added

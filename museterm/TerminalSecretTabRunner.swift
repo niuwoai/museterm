@@ -233,10 +233,25 @@ nonisolated enum MuseTermSecretRequestChoice: Equatable, Sendable {
 
 nonisolated struct MuseTermSecretRunPreviewBinding: Identifiable, Equatable, Sendable {
     let slot: String
+    let displayToken: String
     let secretName: String
     let reference: String
     let encoding: TerminalSecretSlotEncoding
-    var id: String { slot }
+    var id: String { "\(slot):\(reference):\(encoding.rawValue)" }
+
+    init(
+        slot: String,
+        displayToken: String? = nil,
+        secretName: String,
+        reference: String,
+        encoding: TerminalSecretSlotEncoding
+    ) {
+        self.slot = slot
+        self.displayToken = displayToken ?? "{{\(slot)}}"
+        self.secretName = secretName
+        self.reference = reference
+        self.encoding = encoding
+    }
 }
 
 nonisolated struct MuseTermSecretRunApprovalRequest: Equatable, Sendable {
@@ -245,6 +260,33 @@ nonisolated struct MuseTermSecretRunApprovalRequest: Equatable, Sendable {
     let purpose: String?
     let bindings: [MuseTermSecretRunPreviewBinding]
     let riskWarnings: [String]
+    let allowsTrustInTabSession: Bool
+    let forcedReapprovalReason: String?
+
+    init(
+        tabTitle: String,
+        command: String,
+        purpose: String?,
+        bindings: [MuseTermSecretRunPreviewBinding],
+        riskWarnings: [String],
+        allowsTrustInTabSession: Bool = false,
+        forcedReapprovalReason: String? = nil
+    ) {
+        self.tabTitle = tabTitle
+        self.command = command
+        self.purpose = purpose
+        self.bindings = bindings
+        self.riskWarnings = riskWarnings
+        self.allowsTrustInTabSession = allowsTrustInTabSession
+        self.forcedReapprovalReason = forcedReapprovalReason
+    }
+}
+
+nonisolated struct MuseTermSecretRunApprovalDecision: Equatable, Sendable {
+    let approved: Bool
+    let trustInTabSession: Bool
+
+    static let cancelled = MuseTermSecretRunApprovalDecision(approved: false, trustInTabSession: false)
 }
 
 private final class SecretPromptWindowBox<Result: Sendable>: @unchecked Sendable {
@@ -283,11 +325,19 @@ enum MuseTermSecretPrompts {
     }
 
     static func approveSecretRun(_ request: MuseTermSecretRunApprovalRequest) async -> Bool {
-        let height: CGFloat = request.riskWarnings.isEmpty ? 380 : 440
+        await approveSecretRunWithDecision(request).approved
+    }
+
+    static func approveSecretRunWithDecision(
+        _ request: MuseTermSecretRunApprovalRequest
+    ) async -> MuseTermSecretRunApprovalDecision {
+        let baseHeight: CGFloat = request.riskWarnings.isEmpty ? 380 : 445
+        let extraHeight: CGFloat = (request.allowsTrustInTabSession ? 34 : 0)
+            + (request.forcedReapprovalReason != nil ? 42 : 0)
         return await presentWindow(
             title: L10n.string("mcp.secret_run.window_title"),
-            size: NSSize(width: 540, height: height),
-            cancelledResult: false
+            size: NSSize(width: 540, height: baseHeight + extraHeight),
+            cancelledResult: .cancelled
         ) { complete in
             MuseTermSecretRunApprovalSheetView(
                 request: request,
@@ -530,7 +580,9 @@ private struct MuseTermSecretRequestSheetView: View {
 
 private struct MuseTermSecretRunApprovalSheetView: View {
     let request: MuseTermSecretRunApprovalRequest
-    let onComplete: (Bool) -> Void
+    let onComplete: (MuseTermSecretRunApprovalDecision) -> Void
+
+    @State private var trustInTabSession = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -574,7 +626,7 @@ private struct MuseTermSecretRunApprovalSheetView: View {
                     .foregroundStyle(.secondary)
                 ForEach(request.bindings) { binding in
                     HStack(spacing: 6) {
-                        Text("{{\(binding.slot)}}")
+                        Text(binding.displayToken)
                             .font(.caption.monospaced())
                             .padding(.horizontal, 5)
                             .padding(.vertical, 2)
@@ -594,6 +646,15 @@ private struct MuseTermSecretRunApprovalSheetView: View {
                 }
             }
 
+            if let forcedReason = request.forcedReapprovalReason, !forcedReason.isEmpty {
+                Label(forcedReason, systemImage: "exclamationmark.shield.fill")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.red)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+            }
+
             if !request.riskWarnings.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Label(L10n.string("mcp.secret_run.risk_header"), systemImage: "exclamationmark.triangle.fill")
@@ -610,16 +671,27 @@ private struct MuseTermSecretRunApprovalSheetView: View {
                 .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
             }
 
+            if request.allowsTrustInTabSession {
+                Toggle(isOn: $trustInTabSession) {
+                    Text(L10n.string("mcp.secret_run.trust_in_tab"))
+                        .font(.callout)
+                }
+                .toggleStyle(.checkbox)
+            }
+
             Spacer(minLength: 0)
 
             HStack {
                 Spacer()
                 Button(L10n.string("action.cancel")) {
-                    onComplete(false)
+                    onComplete(.cancelled)
                 }
                 .keyboardShortcut(.cancelAction)
                 Button(L10n.string("mcp.secret_run.confirm")) {
-                    onComplete(true)
+                    onComplete(MuseTermSecretRunApprovalDecision(
+                        approved: true,
+                        trustInTabSession: request.allowsTrustInTabSession && trustInTabSession
+                    ))
                 }
                 .keyboardShortcut(.defaultAction)
             }

@@ -771,6 +771,119 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         } catch { completion(.failure(error)) }
     }
 
+    func registerDisplaySecretMasks(_ rules: [TerminalSecretDisplayRule]) {
+        terminalView.secretDisplayMasker.register(rules: rules)
+    }
+
+    /// Sends a human-initiated paste whose `${SECRET:<name>}` placeholders were resolved locally.
+    /// Expanded bytes go to the PTY; redacted placeholder bytes go to local archives and paste history.
+    func sendApprovedSecretPaste(expandedBytes: [UInt8], redactedBytes: [UInt8],
+                                 bracketed: Bool, originalPlaceholderText: String) {
+        if let handle = runtimeHandle {
+            guard didStart, terminalView.backendIsRunning, handle.connected else {
+                session?.runtimeConnectionIssue = .disconnected
+                return
+            }
+            let accepted = runtimeInputQueue?.enqueueSecretPaste(
+                expandedBytes: expandedBytes,
+                redactedBytes: redactedBytes,
+                bracketed: bracketed
+            ) == true
+            if accepted {
+                TerminalPasteHistory.shared.recordText(originalPlaceholderText)
+            } else {
+                if !handle.connected { session?.runtimeConnectionIssue = .disconnected }
+                else if expandedBytes.count > TerminalRuntimeInputQueue.maximumPasteBytes { session?.runtimeConnectionIssue = .pasteTooLarge }
+                else { session?.runtimeConnectionIssue = .inputRejected }
+            }
+            return
+        }
+        guard didStart, terminalView.backendIsRunning else { return }
+        guard activeSessionTunnel == nil else { return }
+        let echoEnabled = terminalView.terminalEchoEnabled
+        session?.observeProcessInput(data: redactedBytes, echoEnabled: echoEnabled, historySnapshot: fullHistoryText())
+        TerminalPasteHistory.shared.recordText(originalPlaceholderText)
+        let wireBytes: [UInt8] = bracketed
+            ? EscapeSequences.bracketedPasteStart + expandedBytes + EscapeSequences.bracketedPasteEnd
+            : expandedBytes
+        terminalView.sendBackend(wireBytes[...])
+    }
+
+    private func handleSecretPlaceholderPaste(text: String, bracketed: Bool) -> Bool {
+        let tokens = TerminalSecretPlaceholder.parse(text)
+        guard !tokens.isEmpty else { return false }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let entries = try await MuseTermSecretVault.shared.list()
+                var matchedByIndex: [Int: MuseTermSecretEntry] = [:]
+                for (index, token) in tokens.enumerated() {
+                    if case .found(let entry) = TerminalSecretPlaceholder.resolve(name: token.secretName, in: entries) {
+                        matchedByIndex[index] = entry
+                    }
+                }
+                // If none of the `${SECRET:...}` tokens correspond to a real vault entry,
+                // treat the paste as literal text so documentation/scripts paste untouched.
+                guard !matchedByIndex.isEmpty else {
+                    self.deliverLiteralPasteFallback(text: text, bracketed: bracketed)
+                    return
+                }
+                var valuesByEntryID: [UUID: String] = [:]
+                for entry in matchedByIndex.values where valuesByEntryID[entry.id] == nil {
+                    if let cached = self.session?.trustedSessionSecretValue(for: entry.id) {
+                        valuesByEntryID[entry.id] = cached
+                    } else {
+                        let tabTitle = self.session?.tabTitle ?? "MuseTerm"
+                        let value = try await MuseTermSecretVault.shared.read(
+                            entry,
+                            reason: L10n.format("secrets.auth.tool_run_in_tab", entry.name, tabTitle)
+                        )
+                        valuesByEntryID[entry.id] = value
+                        self.session?.trustSessionSecret(id: entry.id, value: value)
+                    }
+                }
+                var resolvedByTokenIndex: [Int: (entry: MuseTermSecretEntry, value: String)] = [:]
+                for (index, entry) in matchedByIndex {
+                    if let value = valuesByEntryID[entry.id] {
+                        resolvedByTokenIndex[index] = (entry: entry, value: value)
+                    }
+                }
+                let expansion = try TerminalSecretPlaceholder.expand(
+                    text: text,
+                    tokens: tokens,
+                    resolvedByTokenIndex: resolvedByTokenIndex,
+                    addHistorySpaceIfSubmitting: false,
+                    submit: false
+                )
+                for value in expansion.valuesToRedact {
+                    TerminalSecretBoundary.registerDynamicSecret(value)
+                }
+                self.registerDisplaySecretMasks(expansion.displayRules)
+                self.sendApprovedSecretPaste(
+                    expandedBytes: expansion.expandedBytes,
+                    redactedBytes: expansion.redactedBytes,
+                    bracketed: bracketed,
+                    originalPlaceholderText: expansion.redactedText
+                )
+            } catch {
+                // User cancelled Touch ID or read failed: do NOT paste unresolved plaintext or error spam.
+                NSLog("MuseTerm secret placeholder paste aborted: %@", error.localizedDescription)
+            }
+        }
+        return true
+    }
+
+    private func deliverLiteralPasteFallback(text: String, bracketed: Bool) {
+        if terminalView.externalPaste != nil {
+            _ = terminalView.sendPaste(text)
+            return
+        }
+        let wireBytes: [UInt8] = bracketed
+            ? EscapeSequences.bracketedPasteStart + Array(text.utf8) + EscapeSequences.bracketedPasteEnd
+            : Array(text.utf8)
+        terminalView.sendBackend(wireBytes[...])
+    }
+
     /// Sends human-approved secret-expanded bytes to the PTY while keeping all
     /// local archives, command blocks, and shortcut recordings bound strictly
     /// to `redactedBytes`. Never call this with untrusted agent-supplied secrets.
@@ -961,17 +1074,22 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
 
     /// A picture pasted into a tab whose program asked for the gallery. Text on the pasteboard is
     /// left for the normal paste, so a paste that also carries text still arrives as text.
+    /// Paste history records pasted images independently of whether the gallery protocol is joined.
     private func deliverPastedImage() -> Bool {
-        guard let gallery = session?.gallery else { return false }
         guard TerminalGalleryPasteboard.hasImageCandidate() else {
-            gallery.clearPasteFailure()
+            session?.gallery.clearPasteFailure()
             return false
         }
+        let pasteResult = TerminalGalleryPasteboard.readPNGImage()
+        if case .success(let pasted) = pasteResult {
+            TerminalPasteHistory.shared.recordImage(png: pasted.png, image: pasted.image)
+        }
+        guard let gallery = session?.gallery else { return false }
         guard gallery.joined else {
             gallery.notePasteFailure(.notJoined)
             return false
         }
-        switch TerminalGalleryPasteboard.readPNGImage() {
+        switch pasteResult {
         case .failure(let failure):
             gallery.notePasteFailure(failure)
             return false
@@ -1438,6 +1556,9 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         }
         terminalView.onPaste = { [weak self] in
             self?.deliverPastedImage() ?? false
+        }
+        terminalView.onSecretPaste = { [weak self] text, bracketed in
+            self?.handleSecretPlaceholderPaste(text: text, bracketed: bracketed) ?? false
         }
         terminalView.remapKeyEvent = { [weak self] event in
             guard let self, let session = self.session else { return nil }
@@ -2629,7 +2750,9 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         terminalView.externalPaste = { [weak self, weak handle] text, bracketed in
             guard let self, let handle, self.runtimeHandle === handle else { return false }
             let accepted = self.runtimeInputQueue?.enqueuePaste(text, bracketed: bracketed) == true
-            if !accepted {
+            if accepted {
+                TerminalPasteHistory.shared.recordText(text)
+            } else {
                 if !handle.connected { self.session?.runtimeConnectionIssue = .disconnected }
                 else if text.utf8.count > TerminalRuntimeInputQueue.maximumPasteBytes { self.session?.runtimeConnectionIssue = .pasteTooLarge }
                 else { self.session?.runtimeConnectionIssue = .inputRejected }

@@ -296,6 +296,38 @@ final class TerminalSession: ObservableObject, Identifiable {
     let createdAt = Date()
     let launchConfiguration: TerminalLaunchConfiguration
 
+    /// Secrets explicitly trusted by the user for this tab session (in-memory only;
+    /// cleared immediately on tab close, vault modification, or app exit).
+    private var trustedSecretValuesForSession: [UUID: String] = [:]
+    private var secretVaultObserver: NSObjectProtocol?
+
+    func trustedSessionSecretValue(for id: UUID) -> String? {
+        trustedSecretValuesForSession[id]
+    }
+
+    func trustSessionSecret(id: UUID, value: String) {
+        if secretVaultObserver == nil {
+            secretVaultObserver = NotificationCenter.default.addObserver(
+                forName: .museTermSecretVaultDidChange,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.clearTrustedSessionSecrets()
+                }
+            }
+        }
+        trustedSecretValuesForSession[id] = value
+    }
+
+    func clearTrustedSessionSecrets() {
+        trustedSecretValuesForSession.removeAll()
+        if let observer = secretVaultObserver {
+            NotificationCenter.default.removeObserver(observer)
+            secretVaultObserver = nil
+        }
+    }
+
     @Published var title: String {
         didSet {
             if title != oldValue {
@@ -1089,6 +1121,7 @@ final class TerminalSession: ObservableObject, Identifiable {
     func terminate() {
         guard !sessionWasClosed else { return }
         sessionWasClosed = true
+        clearTrustedSessionSecrets()
         nativeAgentContext.invalidate()
         updateAgent { $0.exit(now: Date(), close: true) }
         releaseAIControl(reason: "tab_closed")
@@ -1098,6 +1131,7 @@ final class TerminalSession: ObservableObject, Identifiable {
     }
 
     func detachForApplicationExit() {
+        clearTrustedSessionSecrets()
         cancelRecording()
         do { try aiArchive?.flush(); try aiArchive?.event("viewer_detached") }
         catch { NSLog("MuseTerm could not flush detached input archive") }

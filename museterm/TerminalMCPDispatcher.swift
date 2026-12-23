@@ -338,7 +338,10 @@ def command_mcp
       next
     end
     next if id.nil? && method&.start_with?("notifications/")
-    if !MOBILE_CONTROL_ONLY && method == "tools/call" && ["wait_session", "secret_generate", "secret_request", "secret_run_in_tab"].include?(params["name"])
+    is_interactive_secret_send = params["name"] == "send_text" &&
+      params.dig("arguments", "text").is_a?(String) &&
+      params.dig("arguments", "text").include?("${SECRET:")
+    if !MOBILE_CONTROL_ONLY && method == "tools/call" && (["wait_session", "secret_generate", "secret_request", "secret_run_in_tab"].include?(params["name"]) || is_interactive_secret_send)
       rejected = jobs_lock.synchronize { jobs.length >= 16 || jobs.key?(id) }
       if rejected
         write_mcp_message({"jsonrpc" => "2.0", "id" => id, "error" => {"code" => -32000, "message" => "Too many waits or duplicate request ID."}})

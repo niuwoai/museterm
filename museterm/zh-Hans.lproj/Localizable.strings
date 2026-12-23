@@ -1833,6 +1833,8 @@
 "mcp.secret_run.risk.network" = "命令包含网络传输工具（curl、wget、nc、ssh 等），可能向外发送数据。";
 "mcp.secret_run.risk.interpreter" = "命令调用了脚本解释器（python、ruby、node 等）。";
 "mcp.secret_run.risk.redirect" = "命令包含文件重定向（>、>>、tee）。";
+"mcp.secret_run.trust_in_tab" = "本 Tab 会话内信任这些密钥（curl、nc 等高危外发命令仍会强制再确认）";
+"mcp.secret_run.forced_reapproval_network" = "检测到高危外发网络命令（如 curl / nc / ssh）：即使已信任本 Tab 密钥，也必须再次人工确认。";
 "mcp.secret_run.confirm" = "批准并执行";
 "project.default" = "项目";
 "project.create" = "新建项目";
@@ -2184,6 +2186,7 @@
 "plugin.permission.terminal_read_context" = "终端上下文：只读当前标签脱敏后的屏幕尾部、目录与最近命令。";
 "plugin.permission.playbook_draft" = "剧本草稿：向 MuseTerm 自动化剧本编辑器提交草稿。";
 "plugin.permission.storage" = "插件存储：读写该插件专属的本地隔离数据（如聊天记录）。";
+"plugin.permission.paste_history" = "粘贴历史：读取 MuseTerm 记录的脱敏文本与图片粘贴历史。";
 "plugin.sidecar.menu.help" = "打开插件 Sidecar 面板";
 "plugin.sidecar.open_action" = "打开 %@";
 "plugin.sidecar.logs.title" = "Sidecar 日志";

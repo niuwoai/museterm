@@ -1833,6 +1833,8 @@
 "mcp.secret_run.risk.network" = "Command includes network transfer utilities (curl, wget, nc, ssh, etc.) that may send data externally.";
 "mcp.secret_run.risk.interpreter" = "Command invokes a scripting interpreter (python, ruby, node, etc.).";
 "mcp.secret_run.risk.redirect" = "Command redirects output to a file (>, >>, tee).";
+"mcp.secret_run.trust_in_tab" = "Trust these secrets in this tab session (outbound commands like curl/nc still require confirmation)";
+"mcp.secret_run.forced_reapproval_network" = "Outbound network command detected (e.g. curl/nc/ssh): explicit confirmation is required even for trusted tab secrets.";
 "mcp.secret_run.confirm" = "Approve & Run";
 "project.default" = "Project";
 "project.create" = "New project";
@@ -2184,6 +2186,7 @@
 "plugin.permission.terminal_read_context" = "Terminal context: reads redacted screen tail, directory, and recent commands of the active tab.";
 "plugin.permission.playbook_draft" = "Playbook drafts: submits draft automation playbooks to MuseTerm's Playbook editor.";
 "plugin.permission.storage" = "Plugin storage: saves private plugin data (e.g. chat history) isolated to this plugin.";
+"plugin.permission.paste_history" = "Paste history: reads redacted text and image paste history recorded by MuseTerm.";
 "plugin.sidecar.menu.help" = "Open Plugin Sidecar Panel";
 "plugin.sidecar.open_action" = "Open %@";
 "plugin.sidecar.logs.title" = "Sidecar Logs";

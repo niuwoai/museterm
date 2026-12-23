@@ -751,7 +751,7 @@ def send_request(action:, tab: nil, chars: nil, text: nil, key: nil, bytes: nil,
     "secretBindings" => secret_bindings,
     "captureRequest" => capture_request,
     "plugin" => plugin,
-    "secretExpiresAt" => (Time.now.to_f + timeout_seconds if ["secret_generate", "secret_request", "secret_run_in_tab"].include?(action)),
+    "secretExpiresAt" => (Time.now.to_f + timeout_seconds if ["secret_generate", "secret_request", "secret_run_in_tab"].include?(action) || (["input", "send_text"].include?(action) && text.is_a?(String) && text.include?("${SECRET:"))),
     "expiresAt" => (Time.now.to_f + timeout_seconds if EXPIRING_TOOL_ACTIONS.include?(action)),
     "waitSpec" => wait_spec, "attentionID" => attention_id, "attentionVersion" => attention_version,
     "agentKind" => agent_kind, "agentReport" => agent_report,
@@ -1560,7 +1560,7 @@ def mcp_tools
     },
     {
       "name" => "send_text",
-      "description" => "Send text to a MuseTerm tab identified by explicit UUID. Set submit=true to atomically write text plus a single Enter (CR, normalizing any single trailing \\r\\n/\\n/\\r) in one PTY write instead of calling send_text followed by send_key(\"enter\"). On SSH tabs, atomic submit writes in a single PTY frame and fails immediately on PTY backpressure or SSH/context drop without buffering for delayed replay; multiline commands (such as heredocs) are sent as one atomic payload rather than split into multiple submissions (subject to the tab's multiline safety policy). Pass idempotency_key (1-128 printable ASCII chars) so retrying the same call returns deduplicated=true without writing duplicate input or Enter.",
+      "description" => "Send text to a MuseTerm tab identified by explicit UUID. Set submit=true to atomically write text plus a single Enter (CR, normalizing any single trailing \\r\\n/\\n/\\r) in one PTY write instead of calling send_text followed by send_key(\"enter\"). Supports MuseTerm vault placeholders `${SECRET:<name>}` (and optional encoding `${SECRET:<name>:json}`, `:base64`, `:shell`): when included, MuseTerm resolves the named secret locally after one-click user approval (with optional per-tab session trust; outbound network commands like curl/nc always re-confirm), sends the real secret to the PTY, masks the terminal screen display back to `${SECRET:<name>}`, and dynamically redacts all future reads so AI never sees plaintext. On SSH tabs, atomic submit writes in a single PTY frame and fails immediately on PTY backpressure or SSH/context drop without buffering for delayed replay; multiline commands (such as heredocs) are sent as one atomic payload rather than split into multiple submissions (subject to the tab's multiline safety policy). Pass idempotency_key (1-128 printable ASCII chars) so retrying the same call returns deduplicated=true without writing duplicate input or Enter.",
       "inputSchema" => {
         "type" => "object",
         "required" => ["text"],
@@ -1650,7 +1650,7 @@ def call_tool(name, args)
         "Human unlock immediately releases the lease (release_reason: human_unlock, human_intervened: true). Natural 120s timeout releases with release_reason: lease_expired and human_intervened: false. When a write or renew fails with release_reason == lease_expired, previous_owner_matches == true, human_intervened == false and can_auto_reacquire == true, you may call resume_tab_control(tab: UUID, lease_id: optional) to atomically re-acquire without sending PTY bytes. If human_intervened is true or resume_tab_control is denied, stop and coordinate with the human before calling takeover_tab.",
         "Read aiControlled, aiLeaseID, aiLeaseExpiresAt, aiRequiresTakeover, aiLastLeaseReleaseReason and aiHumanIntervened from list_tabs. After release or expiry, either resume_tab_control (only for uncontested natural expiry by the same connection) or explicit takeover_tab is required for further tool writes.",
         "Input archives are local JSONL, accessible from Settings > Tools > Open AI archives. Password-mode input is omitted and recognized secrets redacted. Avoid secrets in visible commands. Partial input is buffered until Enter, interrupt or release.",
-        "Secrets & credentials workflow (NEVER pass plaintext secrets to send_text, NEVER ask the user to paste secrets into chat or manually run a command because of secret_plaintext_rejected): (1) Call secret_list to check existing vault references (muse-secret-ref:<uuid>); (2) if missing, call secret_request(name, purpose) so MuseTerm prompts the user natively to select, enter, or generate the secret and returns only its reference; (3) call takeover_tab(tab: UUID) then secret_run_in_tab(tab: UUID, command: '...{{SLOT}}...', bindings: {SLOT: 'muse-secret-ref:<uuid>' or {reference, encoding: 'raw'|'json_string'|'base64'|'shell_single'}}) so MuseTerm displays the command for one-click user approval + Touch ID, injects the secret safely into the local or SSH tab, and dynamically redacts the value from all future reads.",
+        "Secrets & credentials workflow (NEVER pass plaintext secrets to send_text, NEVER ask the user to paste secrets into chat or manually run a command because of secret_plaintext_rejected): (1) Easiest path — embed `${SECRET:<name>}` directly in send_text (e.g. `echo 'mem0_key=${SECRET:mem0}' >> ~/.env`, optional `:json`/`:base64`/`:shell` encoding); call secret_list first if you need to check exact secret names, or secret_request(name, purpose) if the secret does not exist yet. MuseTerm prompts the user natively for one-click approval (with optional per-tab trust; outbound commands like curl/nc always re-confirm), injects the real value locally into the PTY, masks the terminal screen display back to `${SECRET:<name>}`, and dynamically redacts future reads. (2) Alternative explicit path — call secret_run_in_tab(tab: UUID, command: '...{{SLOT}}...', bindings: {SLOT: 'muse-secret-ref:<uuid>' or {reference, encoding: 'raw'|'json_string'|'base64'|'shell_single'}}).",
         "Use a separate tab for tool-driven shortcut playback, file transfer or session tunnels. Controlled tabs support send_text, send_key, send_mouse and secret_run_in_tab. Tool writes require paired write access, a lease owned by this MCP connection, and the MuseTerm UI online. Unlock does not interrupt a running shell command."
       ],
       "tools" => mcp_tools
@@ -1823,13 +1823,16 @@ def call_tool(name, args)
     if !idempotency_key.nil? && !idempotency_key.is_a?(String)
       raise "send_text idempotency_key must be a string."
     end
+    text_payload = args.fetch("text")
+    has_secret_placeholder = text_payload.is_a?(String) && text_payload.include?("${SECRET:")
+    default_timeout = has_secret_placeholder ? 120.0 : 6.0
     response = send_request(
       action: "input",
       tab: tab,
-      text: args.fetch("text"),
+      text: text_payload,
       submit: submit ? true : nil,
       idempotency_key: idempotency_key,
-      timeout_seconds: args["timeout"] || 6.0
+      timeout_seconds: args["timeout"] || default_timeout
     )
     raise_control_response_error!(response) unless response["ok"]
     tool_result_text(args["metadata"] ? JSON.pretty_generate(response) : (response["message"] || "ok"))
