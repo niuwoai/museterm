@@ -45,6 +45,7 @@ final class TerminalPluginCenterAndSidecarTests: XCTestCase {
                         "kind": "webview",
                         "export": "createDash",
                         "webEntry": "web/index.html",
+                        "sidebarEntry": false,
                     ],
                 ],
             ],
@@ -55,10 +56,28 @@ final class TerminalPluginCenterAndSidecarTests: XCTestCase {
             XCTAssertEqual(draft.runtime, .bun)
             XCTAssertEqual(draft.sidecarPanels.count, 2)
             XCTAssertEqual(draft.sidecarPanels[0].kind, .chat)
+            XCTAssertTrue(draft.sidecarPanels[0].sidebarEntry)
             XCTAssertEqual(draft.sidecarPanels[1].kind, .webview)
             XCTAssertEqual(draft.sidecarPanels[1].webEntry, "web/index.html")
+            XCTAssertFalse(draft.sidecarPanels[1].sidebarEntry)
         case .failure(let failure):
             XCTFail("Expected valid manifest, got: \(failure.issues)")
+        }
+
+        // Non-boolean sidebarEntry must fail
+        var badSidebarEntry = valid
+        var mtBadSidebar = badSidebarEntry["museterm"] as! [String: Any]
+        mtBadSidebar["sidecarPanels"] = [[
+            "id": "chat",
+            "title": ["en": "Chat", "zh-Hans": "聊天"],
+            "kind": "chat",
+            "export": "createChat",
+            "sidebarEntry": "yes",
+        ]]
+        badSidebarEntry["museterm"] = mtBadSidebar
+        let badSidebarData = try JSONSerialization.data(withJSONObject: badSidebarEntry)
+        if case .success = TerminalPluginManifest.read(packageData: badSidebarData, appVersion: "1.276.0") {
+            XCTFail("Expected failure when sidebarEntry is not a boolean")
         }
 
         // Missing sidecar.panel permission must fail
@@ -322,5 +341,62 @@ final class TerminalPluginCenterAndSidecarTests: XCTestCase {
         // Give the stdout readability callback a brief moment to deliver the notification
         try await Task.sleep(for: .milliseconds(80))
         XCTAssertTrue(receivedWebJSON?.contains("123") == true, "Expected web message reply, got: \(String(describing: receivedWebJSON))")
+    }
+
+    func testEnabledSidebarEntryPanelsFiltersHiddenPanelsAndEmptyState() throws {
+        let root = try makeTempDir("rail-entries")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let userPlugins = root.appendingPathComponent("UserPlugins", isDirectory: true)
+        let bundledPlugins = root.appendingPathComponent("BundledPlugins", isDirectory: true)
+        let mixedDir = bundledPlugins.appendingPathComponent("@example__mixed-sidecar", isDirectory: true)
+        try FileManager.default.createDirectory(at: mixedDir.appendingPathComponent("web"), withIntermediateDirectories: true)
+        try "<html></html>".write(to: mixedDir.appendingPathComponent("web/index.html"), atomically: true, encoding: .utf8)
+
+        let manifest: [String: Any] = [
+            "name": "@example/mixed-sidecar",
+            "version": "1.0.0",
+            "museterm": [
+                "schemaVersion": 1,
+                "engines": ["museterm": ">=1.274.0"],
+                "displayName": ["en": "Mixed Sidecar", "zh-Hans": "混合侧边栏"],
+                "permissions": ["sidecar.panel"],
+                "sidecarPanels": [
+                    [
+                        "id": "visible-panel",
+                        "title": ["en": "Visible", "zh-Hans": "显示入口"],
+                        "symbol": "doc.on.clipboard",
+                        "kind": "webview",
+                        "webEntry": "web/index.html",
+                        "sidebarEntry": true,
+                        "priority": 120,
+                    ],
+                    [
+                        "id": "hidden-panel",
+                        "title": ["en": "Hidden", "zh-Hans": "隐藏入口"],
+                        "symbol": "sparkles",
+                        "kind": "webview",
+                        "webEntry": "web/index.html",
+                        "sidebarEntry": false,
+                        "priority": 200,
+                    ],
+                ],
+            ],
+        ]
+        try JSONSerialization.data(withJSONObject: manifest)
+            .write(to: mixedDir.appendingPathComponent("package.json"))
+
+        let store = TerminalPluginStore(directory: userPlugins, bundledDirectory: bundledPlugins)
+        // Disabled initially -> rail has zero entries and stays hidden
+        XCTAssertTrue(store.enabledSidebarEntryPanels().isEmpty)
+
+        // Once enabled -> only panels with sidebarEntry == true appear in the right rail
+        store.setEnabled(true, id: "@example/mixed-sidecar")
+        XCTAssertEqual(store.enabledSidecarPanels().map(\.panel.id), ["hidden-panel", "visible-panel"])
+        XCTAssertEqual(store.enabledSidebarEntryPanels().map(\.panel.id), ["visible-panel"])
+
+        // Disabling again -> rail empties and hides again
+        store.setEnabled(false, id: "@example/mixed-sidecar")
+        XCTAssertTrue(store.enabledSidebarEntryPanels().isEmpty)
     }
 }

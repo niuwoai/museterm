@@ -8,47 +8,171 @@ extension Notification.Name {
     static let togglePluginSidecar = Notification.Name("museTermTogglePluginSidecar")
 }
 
-/// Bottom-left sidebar column toggle button placed beside the Settings gear.
-/// Always uses the right-sidebar column symbol (`sidebar.right`) and toggles whichever
-/// sidecar panel is currently active/remembered (e.g. Paste History, AI Chat, etc.).
-struct PluginSidecarToolbarButton: View {
-    var accent: Color = .accentColor
+/// Vertical icon rail docked on the leading edge of the right sidebar.
+/// Displays one icon per enabled plugin sidecar panel that declares `sidebarEntry == true`.
+/// Automatically hides when no such plugin is enabled; clicking an icon expands or collapses
+/// that plugin's panel on the right at its declared/remembered width.
+struct PluginSidecarRailView: View {
+    @ObservedObject var preferences: TerminalPreferences
+    let activePluginID: String?
+    let activePanelID: String?
+    let onSelectPanel: (_ pluginID: String, _ panelID: String) -> Void
+
     @ObservedObject private var pluginStore = TerminalPluginStore.shared
-    @ObservedObject private var hostManager = PluginSidecarHostManager.shared
+
+    static let railWidth: CGFloat = 38
 
     var body: some View {
-        let panels = pluginStore.enabledSidecarPanels()
-        if !panels.isEmpty {
-            let label = hostManager.isSidecarVisible
-                ? L10n.string("plugin.sidecar.toggle.close")
-                : L10n.string("plugin.sidecar.toggle.open")
-            Button {
-                NotificationCenter.default.post(name: .togglePluginSidecar, object: nil)
-            } label: {
-                Image(systemName: "sidebar.right")
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(hostManager.isSidecarVisible ? accent : Color.secondary)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(label)
-            .accessibilityLabel(label)
-            .contextMenu {
-                ForEach(panels.indices, id: \.self) { idx in
-                    let entry = panels[idx]
-                    Button {
-                        NotificationCenter.default.post(
-                            name: .openPluginSidecar,
-                            object: nil,
-                            userInfo: ["pluginID": entry.plugin.id, "panelID": entry.panel.id, "forceOpen": true]
-                        )
-                    } label: {
-                        Label(entry.panel.title, systemImage: entry.panel.symbol)
+        let entries = pluginStore.enabledSidebarEntryPanels()
+        if !entries.isEmpty {
+            VStack(spacing: 0) {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 6) {
+                        ForEach(entries.indices, id: \.self) { idx in
+                            let entry = entries[idx]
+                            let isActive = activePluginID == entry.plugin.id && activePanelID == entry.panel.id
+                            PluginSidecarRailIconButton(
+                                title: entry.panel.title,
+                                symbol: entry.panel.symbol,
+                                isActive: isActive,
+                                accent: preferences.skin.accent,
+                                onTap: {
+                                    onSelectPanel(entry.plugin.id, entry.panel.id)
+                                },
+                                onManagePlugins: {
+                                    SettingsWindowOpener.open(preferences: preferences, tab: .plugins)
+                                }
+                            )
+                        }
                     }
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity)
                 }
+
+                Spacer(minLength: 4)
+
+                Rectangle()
+                    .fill(preferences.skin.hairline.opacity(0.45))
+                    .frame(width: 18, height: 1)
+                    .padding(.bottom, 6)
+
+                PluginSidecarRailManageButton(
+                    accent: preferences.skin.accent,
+                    onTap: {
+                        SettingsWindowOpener.open(preferences: preferences, tab: .plugins)
+                    }
+                )
+                .padding(.bottom, 8)
+            }
+            .frame(width: Self.railWidth)
+            .frame(maxHeight: .infinity)
+            .background(preferences.skin.sidebarBackground.opacity(preferences.windowOpacity))
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(preferences.skin.hairline.opacity(0.45))
+                    .frame(width: 1)
             }
         }
+    }
+}
+
+private struct PluginSidecarRailIconButton: View {
+    let title: String
+    let symbol: String
+    let isActive: Bool
+    let accent: Color
+    let onTap: () -> Void
+    let onManagePlugins: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: onTap) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(backgroundColor)
+                    .frame(width: 28, height: 28)
+
+                Image(systemName: symbol)
+                    .font(.system(size: 13.5, weight: isActive ? .semibold : .medium))
+                    .foregroundStyle(foregroundColor)
+            }
+            .frame(width: PluginSidecarRailView.railWidth, height: 30)
+            .overlay(alignment: .trailing) {
+                if isActive {
+                    Capsule()
+                        .fill(accent)
+                        .frame(width: 2.5, height: 14)
+                        .padding(.trailing, 1.5)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                isHovering = hovering
+            }
+        }
+        .help(title)
+        .accessibilityLabel(title)
+        .contextMenu {
+            Button(action: onTap) {
+                Label(
+                    isActive ? L10n.string("plugin.sidecar.toggle.close") : L10n.format("plugin.sidecar.open_action", title),
+                    systemImage: symbol
+                )
+            }
+            Divider()
+            Button(action: onManagePlugins) {
+                Label(L10n.string("plugin.center.title"), systemImage: "puzzlepiece.extension")
+            }
+        }
+    }
+
+    private var backgroundColor: Color {
+        if isActive {
+            return accent.opacity(0.16)
+        }
+        return isHovering ? Color.primary.opacity(0.08) : Color.clear
+    }
+
+    private var foregroundColor: Color {
+        if isActive {
+            return accent
+        }
+        return isHovering ? Color.primary : Color.secondary
+    }
+}
+
+private struct PluginSidecarRailManageButton: View {
+    let accent: Color
+    let onTap: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: onTap) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isHovering ? Color.primary.opacity(0.08) : Color.clear)
+                    .frame(width: 28, height: 28)
+
+                Image(systemName: "puzzlepiece.extension")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(isHovering ? accent : Color.secondary)
+            }
+            .frame(width: 30, height: 30)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                isHovering = hovering
+            }
+        }
+        .help(L10n.string("plugin.center.title"))
+        .accessibilityLabel(L10n.string("plugin.center.title"))
     }
 }
 
@@ -77,7 +201,8 @@ final class PluginSidecarHostManager: ObservableObject {
     }
 
     func resolvePanelToOpen() -> (pluginID: String, panelID: String)? {
-        let panels = TerminalPluginStore.shared.enabledSidecarPanels()
+        let preferred = TerminalPluginStore.shared.enabledSidebarEntryPanels()
+        let panels = preferred.isEmpty ? TerminalPluginStore.shared.enabledSidecarPanels() : preferred
         guard !panels.isEmpty else { return nil }
         if let savedPlugin = UserDefaults.standard.string(forKey: Keys.lastPluginID),
            let savedPanel = UserDefaults.standard.string(forKey: Keys.lastPanelID),

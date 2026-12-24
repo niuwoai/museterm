@@ -9,9 +9,11 @@ nonisolated enum TerminalPluginKeyRemapCondition: String, Equatable, Sendable {
 }
 
 /// Canonical modifier + lowercase ASCII letter chord used by declarative Agent key remaps.
-/// Command and Return/Enter are intentionally excluded so plugins cannot hijack system shortcuts
-/// or inject command execution.
+/// Return/Enter and general Command shortcuts are excluded so plugins cannot hijack system
+/// shortcuts or inject command execution. `command+char:v` is permitted only as a source chord
+/// gated by `when: "clipboard_image"` so clipboard image paste can be forwarded to an Agent.
 nonisolated struct TerminalPluginKeyChord: Equatable, Sendable {
+    let command: Bool
     let control: Bool
     let option: Bool
     let shift: Bool
@@ -19,6 +21,7 @@ nonisolated struct TerminalPluginKeyChord: Equatable, Sendable {
 
     var storageValue: String {
         var parts: [String] = []
+        if command { parts.append("command") }
         if control { parts.append("control") }
         if option { parts.append("option") }
         if shift { parts.append("shift") }
@@ -26,8 +29,22 @@ nonisolated struct TerminalPluginKeyChord: Equatable, Sendable {
         return parts.joined(separator: "+")
     }
 
+    var isCommandPaste: Bool {
+        command && !control && !option && !shift && letter == "v"
+    }
+
+    var isAllowedTarget: Bool {
+        !command && (control || option)
+    }
+
+    func isAllowedSource(when condition: TerminalPluginKeyRemapCondition) -> Bool {
+        if isAllowedTarget { return true }
+        return condition == .clipboardImage && isCommandPaste
+    }
+
     var modifierFlags: NSEvent.ModifierFlags {
         var flags: NSEvent.ModifierFlags = []
+        if command { flags.insert(.command) }
         if control { flags.insert(.control) }
         if option { flags.insert(.option) }
         if shift { flags.insert(.shift) }
@@ -53,6 +70,14 @@ nonisolated struct TerminalPluginKeyChord: Equatable, Sendable {
     }
 
     init?(storageValue: String) {
+        if storageValue == "command+char:v" {
+            self.command = true
+            self.control = false
+            self.option = false
+            self.shift = false
+            self.letter = "v"
+            return
+        }
         let pattern = #"^(?:control\+)?(?:option\+)?(?:shift\+)?char:([a-z])$"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         let range = NSRange(storageValue.startIndex..<storageValue.endIndex, in: storageValue)
@@ -65,6 +90,7 @@ nonisolated struct TerminalPluginKeyChord: Equatable, Sendable {
         let hasControl = storageValue.contains("control+")
         let hasOption = storageValue.contains("option+")
         guard hasControl || hasOption else { return nil }
+        self.command = false
         self.control = hasControl
         self.option = hasOption
         self.shift = storageValue.contains("shift+")
@@ -73,7 +99,7 @@ nonisolated struct TerminalPluginKeyChord: Equatable, Sendable {
 
     func matches(_ event: NSEvent) -> Bool {
         let relevant = event.modifierFlags.intersection([.control, .option, .shift, .command])
-        guard !relevant.contains(.command), relevant == modifierFlags else { return false }
+        guard relevant == modifierFlags else { return false }
         return TerminalKeyBinding(storageValue: storageValue)?.matches(event) == true
     }
 
@@ -81,8 +107,10 @@ nonisolated struct TerminalPluginKeyChord: Equatable, Sendable {
     /// it accurately under both legacy mode (`0x16`) and Kitty keyboard protocol (`CSI 118;5u`).
     @MainActor
     func synthesizeEvent(from original: NSEvent, type: NSEvent.EventType) -> NSEvent? {
-        guard let keyCode = virtualKeyCode else { return nil }
-        let preserved = original.modifierFlags.subtracting([.control, .option, .shift, .command])
+        guard isAllowedTarget, let keyCode = virtualKeyCode else { return nil }
+        let preserved = original.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.control, .option, .shift, .command])
         let flags = preserved.union(modifierFlags)
         return NSEvent.keyEvent(
             with: type,
@@ -134,6 +162,7 @@ enum TerminalAgentKeyRemapCoordinator {
         .png,
         .tiff,
         NSPasteboard.PasteboardType("public.jpeg"),
+        NSPasteboard.PasteboardType("com.compuserve.gif"),
         NSPasteboard.PasteboardType("public.heic"),
         NSPasteboard.PasteboardType("org.webmproject.webp"),
     ]
@@ -155,13 +184,19 @@ enum TerminalAgentKeyRemapCoordinator {
         guard isLocalShell, !isAttachOnly, !hasMarkedText else { return nil }
         guard let status = agentStatus, status.activity != .exited else { return nil }
         let modifiers = event.modifierFlags.intersection([.control, .option, .shift, .command])
-        guard !modifiers.contains(.command) else { return nil }
+        if modifiers.contains(.command) && modifiers != .command {
+            return nil
+        }
 
         let candidates = plugins
             .filter { $0.enabled && $0.permissions.contains("agent.key_remap") }
             .flatMap { plugin in
                 plugin.keyRemaps
-                    .filter { $0.kinds.contains(status.kind) }
+                    .filter {
+                        $0.kinds.contains(status.kind)
+                            && $0.from.isAllowedSource(when: $0.when)
+                            && $0.to.isAllowedTarget
+                    }
                     .map { (plugin: plugin, remap: $0) }
             }
             .sorted { lhs, rhs in

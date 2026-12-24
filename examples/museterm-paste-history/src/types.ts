@@ -62,6 +62,18 @@ export type PasteHistoryImageResult =
       height?: number
     }
 
+export type PasteHistoryCopyImageResult =
+  | {
+      ok: false
+      found: boolean
+    }
+  | {
+      ok: true
+      found: true
+      id: string
+      byteCount: number
+    }
+
 export interface SidecarHostAPI {
   preferences: Record<string, string | number | boolean>
   terminal: {
@@ -80,6 +92,7 @@ export interface SidecarHostAPI {
     }): Promise<PasteHistoryPage>
     getText(id: string): Promise<PasteHistoryTextResult>
     getImage(id: string): Promise<PasteHistoryImageResult>
+    copyImage(id: string): Promise<PasteHistoryCopyImageResult>
     clear(): Promise<void>
   }
   ui: {
@@ -139,6 +152,7 @@ export type WebToWorkerMessage =
   | { type: "togglePin"; id: string }
   | { type: "fillText"; id?: string; text?: string; firstLineOnly?: boolean }
   | { type: "fillImagePath"; id: string }
+  | { type: "copyImage"; id: string }
   | { type: "clear" }
 
 export interface CachedImagePayload {

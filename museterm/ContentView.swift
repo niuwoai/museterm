@@ -9,6 +9,7 @@ struct ContentView: View {
     @StateObject private var profileStore = TerminalProfileStore.shared
     @StateObject private var notificationCoordinator = TerminalNotificationCoordinator.shared
     @StateObject private var aiCommandAssistant = AICommandAssistantModel()
+    @ObservedObject private var pluginStore = TerminalPluginStore.shared
     @ObservedObject private var preferences: TerminalPreferences
     @State private var rightPanel: TerminalRightPanel?
     @State private var commandPalettePresentation = CommandPalettePresentationState()
@@ -53,6 +54,21 @@ struct ContentView: View {
                     if rightPanel != .sessionTunnel, let selectedTab = workspace.selectedTab {
                         TerminalGalleryPasteNotice(gallery: selectedTab.gallery)
                     }
+                }
+
+                if workspace.selectedTab?.sessionTunnelStatus?.occupiesTerminal != true {
+                    PluginSidecarRailView(
+                        preferences: preferences,
+                        activePluginID: activePluginSidecar?.pluginID,
+                        activePanelID: activePluginSidecar?.panelID,
+                        onSelectPanel: { pluginID, panelID in
+                            PluginSidecarHostManager.shared.rememberActivePanel(
+                                pluginID: pluginID,
+                                panelID: panelID
+                            )
+                            toggleRightPanel(.pluginSidecar(pluginID: pluginID, panelID: panelID))
+                        }
+                    )
                 }
 
                 if rightPanel == .sessionTunnel, let selectedTab = workspace.selectedTab {
@@ -211,6 +227,16 @@ struct ContentView: View {
                 toggleRightPanel(.pluginSidecar(pluginID: resolved.pluginID, panelID: resolved.panelID))
             }
         }
+        .onChange(of: pluginStore.plugins) { _ in
+            if case let .pluginSidecar(pluginID, panelID) = rightPanel {
+                let stillEnabled = pluginStore.enabledSidecarPanels().contains {
+                    $0.plugin.id == pluginID && $0.panel.id == panelID
+                }
+                if !stillEnabled {
+                    rightPanel = nil
+                }
+            }
+        }
         .onChange(of: rightPanel) { next in
             if case .pluginSidecar = next {
                 PluginSidecarHostManager.shared.isSidecarVisible = true
@@ -315,6 +341,11 @@ struct ContentView: View {
                 presentedModalSurface = (pluginID: candidate.plugin.id, surfaceID: candidate.surface.id)
             }
         }
+    }
+
+    private var activePluginSidecar: (pluginID: String, panelID: String)? {
+        guard case let .pluginSidecar(pluginID, panelID) = rightPanel else { return nil }
+        return (pluginID, panelID)
     }
 
     private func toggleRightPanel(_ panel: TerminalRightPanel) {
@@ -425,7 +456,6 @@ private struct SidebarView: View {
                 if preferences.showsTabList {
                     HStack(spacing: 4) {
                         Spacer()
-                        PluginSidecarToolbarButton(accent: preferences.skin.accent)
                         PluginDesktopPetToggleButton(accent: preferences.skin.accent)
                         settingsButton
                     }
@@ -433,7 +463,6 @@ private struct SidebarView: View {
                     .padding(.vertical, 8)
                 } else {
                     VStack(spacing: 4) {
-                        PluginSidecarToolbarButton(accent: preferences.skin.accent)
                         PluginDesktopPetToggleButton(accent: preferences.skin.accent)
                         settingsButton
                     }

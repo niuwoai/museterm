@@ -541,6 +541,50 @@ export async function createPasteHistorySidecar(
     }
   }
 
+  async function handleCopyImage(id: string): Promise<void> {
+    const trimmed = id.trim()
+    if (!trimmed) return
+
+    if (typeof host.pasteHistory.copyImage !== "function") {
+      host.ui.postWebMessage({
+        type: "copyImageResult",
+        ok: false,
+        id: trimmed,
+        code: "unsupported",
+        error: "当前版本宿主暂不支持直接复制图片，请更新 MuseTerm",
+      })
+      return
+    }
+
+    try {
+      const res = await host.pasteHistory.copyImage(trimmed)
+      if (!res.ok) {
+        host.ui.postWebMessage({
+          type: "copyImageResult",
+          ok: false,
+          id: trimmed,
+          code: res.found ? "copy_failed" : "not_found",
+          error: res.found ? "写入系统剪贴板失败" : "该图片记录已不存在",
+        })
+        return
+      }
+      host.ui.postWebMessage({
+        type: "copyImageResult",
+        ok: true,
+        id: res.id,
+        byteCount: res.byteCount,
+      })
+    } catch (err) {
+      host.ui.postWebMessage({
+        type: "copyImageResult",
+        ok: false,
+        id: trimmed,
+        code: "host_error",
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
+  }
+
   async function handleClear(): Promise<void> {
     await host.pasteHistory.clear()
     imageCache.clear()
@@ -608,6 +652,9 @@ export async function createPasteHistorySidecar(
             break
           case "fillImagePath":
             await handleFillImagePath(typeof msg.id === "string" ? msg.id : "")
+            break
+          case "copyImage":
+            await handleCopyImage(typeof msg.id === "string" ? msg.id : "")
             break
           case "clear":
             await handleClear()

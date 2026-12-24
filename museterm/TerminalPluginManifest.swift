@@ -269,7 +269,7 @@ enum TerminalPluginManifest {
         }
         var issues: [TerminalPluginIssue] = []
         var ids = Set<String>()
-        let allowed = Set(["id", "title", "symbol", "kind", "export", "webEntry", "priority", "minWidth", "defaultWidth"])
+        let allowed = Set(["id", "title", "symbol", "kind", "export", "webEntry", "priority", "minWidth", "defaultWidth", "sidebarEntry"])
         for (offset, panel) in panels.enumerated() {
             let path = "/museterm/sidecarPanels/\(offset)"
             for key in panel.keys where !allowed.contains(key) {
@@ -317,6 +317,9 @@ enum TerminalPluginManifest {
                     continue
                 }
             }
+            if let rawSidebarEntry = panel["sidebarEntry"], !(rawSidebarEntry is Bool) {
+                issues.append(issue("\(path)/sidebarEntry", "sidebarEntry 必须是布尔值"))
+            }
             if let priority = panel["priority"] {
                 guard let number = priority as? Int, (0...TerminalPluginCommand.maximumPriority).contains(number) else {
                     issues.append(issue("\(path)/priority", "优先级必须在 0 到 \(TerminalPluginCommand.maximumPriority)"))
@@ -340,6 +343,7 @@ enum TerminalPluginManifest {
         let priority = min(max(value["priority"] as? Int ?? 100, 0), TerminalPluginCommand.maximumPriority)
         let minWidth = doubleNumber(value["minWidth"])
         let defaultWidth = doubleNumber(value["defaultWidth"])
+        let sidebarEntry = (value["sidebarEntry"] as? Bool) ?? true
         return TerminalPluginSidecarPanel(
             id: id,
             title: title,
@@ -349,7 +353,8 @@ enum TerminalPluginManifest {
             webEntry: (webEntry?.isEmpty == false) ? webEntry : nil,
             priority: priority,
             minWidth: minWidth,
-            defaultWidth: defaultWidth
+            defaultWidth: defaultWidth,
+            sidebarEntry: sidebarEntry
         )
     }
 
@@ -713,24 +718,28 @@ enum TerminalPluginManifest {
             if let unknown = rawKinds.first(where: { !screenKinds.contains($0) }) {
                 issues.append(issue("\(path)/kinds", "不支持的 Agent 种类：\(unknown)"))
             }
+            let when: TerminalPluginKeyRemapCondition
+            if let whenValue = remap["when"] {
+                guard let whenText = whenValue as? String,
+                      let parsed = TerminalPluginKeyRemapCondition(rawValue: whenText) else {
+                    issues.append(issue("\(path)/when", "when 只能是 always 或 clipboard_image"))
+                    continue
+                }
+                when = parsed
+            } else {
+                when = .always
+            }
             let fromText = string(remap["from"])
             let toText = string(remap["to"])
             let fromChord = TerminalPluginKeyChord(storageValue: fromText)
             let toChord = TerminalPluginKeyChord(storageValue: toText)
-            if fromChord == nil {
-                issues.append(issue("\(path)/from", "按键必须包含 control 或 option 且只能是小写字母"))
+            if fromChord == nil || fromChord?.isAllowedSource(when: when) != true {
+                issues.append(issue("\(path)/from", "按键必须包含 control 或 option 且只能是小写字母（仅 clipboard_image 允许 command+char:v）"))
             }
-            if toChord == nil {
+            if toChord == nil || toChord?.isAllowedTarget != true {
                 issues.append(issue("\(path)/to", "目标按键必须包含 control 或 option 且只能是小写字母"))
             } else if fromChord == toChord {
                 issues.append(issue("\(path)/to", "目标按键不能与源按键相同"))
-            }
-            if let whenValue = remap["when"] {
-                guard let whenText = whenValue as? String,
-                      TerminalPluginKeyRemapCondition(rawValue: whenText) != nil else {
-                    issues.append(issue("\(path)/when", "when 只能是 always 或 clipboard_image"))
-                    continue
-                }
             }
             if let preferenceValue = remap["preference"] {
                 guard let prefName = preferenceValue as? String,
@@ -751,14 +760,6 @@ enum TerminalPluginManifest {
     }
 
     private static func keyRemap(_ value: [String: Any]) -> TerminalPluginKeyRemap? {
-        guard let id = value["id"] as? String,
-              let rawKinds = value["kinds"] as? [String],
-              !rawKinds.isEmpty,
-              let from = TerminalPluginKeyChord(storageValue: string(value["from"])),
-              let to = TerminalPluginKeyChord(storageValue: string(value["to"])),
-              from != to else { return nil }
-        let kinds = rawKinds.compactMap { TerminalAgentKind(rawValue: $0) }
-        guard kinds.count == rawKinds.count else { return nil }
         let when: TerminalPluginKeyRemapCondition
         if let rawWhen = value["when"] as? String {
             guard let parsed = TerminalPluginKeyRemapCondition(rawValue: rawWhen) else { return nil }
@@ -766,6 +767,16 @@ enum TerminalPluginManifest {
         } else {
             when = .always
         }
+        guard let id = value["id"] as? String,
+              let rawKinds = value["kinds"] as? [String],
+              !rawKinds.isEmpty,
+              let from = TerminalPluginKeyChord(storageValue: string(value["from"])),
+              let to = TerminalPluginKeyChord(storageValue: string(value["to"])),
+              from.isAllowedSource(when: when),
+              to.isAllowedTarget,
+              from != to else { return nil }
+        let kinds = rawKinds.compactMap { TerminalAgentKind(rawValue: $0) }
+        guard kinds.count == rawKinds.count else { return nil }
         let preferenceName = (value["preference"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let priority = min(max(value["priority"] as? Int ?? 0, 0), TerminalPluginCommand.maximumPriority)
         return TerminalPluginKeyRemap(

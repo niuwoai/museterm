@@ -33,7 +33,7 @@ export function status(input = {}) {
         title: "AGY Optimizer",
         body: [
             `Auto-respond: ${autoRespondOn ? "enabled" : "disabled"} (host denylist still applies; MuseTerm presses Yes itself).`,
-            `Image paste: ${imagePasteOn ? "enabled" : "disabled"} (Option+V maps to Ctrl+V in agy when the clipboard holds an image).`,
+            `Image paste: ${imagePasteOn ? "enabled" : "disabled"} (Option+V and Command+V map to Ctrl+V in agy when the clipboard holds an image).`,
         ].join("\n"),
     };
 }

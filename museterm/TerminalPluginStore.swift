@@ -81,6 +81,11 @@ final class TerminalPluginStore: ObservableObject {
             }
     }
 
+    /// Enabled sidecar panels that opted into an icon entry on the right sidebar rail.
+    func enabledSidebarEntryPanels() -> [(plugin: TerminalPlugin, panel: TerminalPluginSidecarPanel)] {
+        enabledSidecarPanels().filter { $0.panel.sidebarEntry }
+    }
+
     func enabledModalSurfaces() -> [(plugin: TerminalPlugin, surface: TerminalPluginModalSurface)] {
         enabledPlugins(with: "ui.modal")
             .flatMap { plugin in

@@ -7,6 +7,13 @@ import { proposeAutoRespond, status } from "../dist/index.js"
 test("package.json passes SDK manifest validation", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
   assert.deepEqual(checkPluginPackage(pkg, { appVersion: "1.274.5" }), [])
+  assert.deepEqual(
+    pkg.museterm.keyRemaps.map((remap) => [remap.id, remap.from, remap.to, remap.when]),
+    [
+      ["agy-image-paste", "option+char:v", "control+char:v", "clipboard_image"],
+      ["agy-command-image-paste", "command+char:v", "control+char:v", "clipboard_image"],
+    ],
+  )
 })
 
 test("approve harmless agy command", () => {

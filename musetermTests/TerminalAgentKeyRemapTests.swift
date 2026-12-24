@@ -43,25 +43,42 @@ final class TerminalAgentKeyRemapTests: XCTestCase {
             }
         }
 
-        let valid: [[String: Any]] = [[
-            "id": "agy-image-paste",
-            "kinds": ["agy"],
-            "from": "option+char:v",
-            "to": "control+char:v",
-            "when": "clipboard_image",
-            "preference": "enable-image-paste",
-            "priority": 100,
-        ]]
+        let valid: [[String: Any]] = [
+            [
+                "id": "agy-image-paste",
+                "kinds": ["agy"],
+                "from": "option+char:v",
+                "to": "control+char:v",
+                "when": "clipboard_image",
+                "preference": "enable-image-paste",
+                "priority": 100,
+            ],
+            [
+                "id": "agy-command-image-paste",
+                "kinds": ["agy"],
+                "from": "command+char:v",
+                "to": "control+char:v",
+                "when": "clipboard_image",
+                "preference": "enable-image-paste",
+                "priority": 100,
+            ],
+        ]
         XCTAssertTrue(manifestIssues(keyRemaps: valid).isEmpty)
 
         // Missing permission
         XCTAssertTrue(manifestIssues(keyRemaps: valid, permissions: ["palette"])
             .contains { $0.path == "/museterm/permissions" })
 
-        // Command modifier is never allowed
+        // Command+V without clipboard_image, other Command shortcuts, and Command targets are rejected
         XCTAssertTrue(manifestIssues(keyRemaps: [[
-            "id": "bad-cmd", "kinds": ["agy"], "from": "command+char:v", "to": "control+char:v",
+            "id": "bad-cmd-always", "kinds": ["agy"], "from": "command+char:v", "to": "control+char:v",
         ]]).contains { $0.path == "/museterm/keyRemaps/0/from" })
+        XCTAssertTrue(manifestIssues(keyRemaps: [[
+            "id": "bad-cmd-c", "kinds": ["agy"], "from": "command+char:c", "to": "control+char:v", "when": "clipboard_image",
+        ]]).contains { $0.path == "/museterm/keyRemaps/0/from" })
+        XCTAssertTrue(manifestIssues(keyRemaps: [[
+            "id": "bad-cmd-to", "kinds": ["agy"], "from": "option+char:v", "to": "command+char:v", "when": "clipboard_image",
+        ]]).contains { $0.path == "/museterm/keyRemaps/0/to" })
 
         // Same from and to is rejected
         XCTAssertTrue(manifestIssues(keyRemaps: [[
@@ -178,6 +195,149 @@ final class TerminalAgentKeyRemapTests: XCTestCase {
         ))
     }
 
+    func testCommandVRemapsToCtrlVOnlyForAgyWithClipboardImage() throws {
+        let plugin = optimizerPlugin(enabled: true)
+        let commandV = try XCTUnwrap(keyEvent(
+            type: .keyDown,
+            modifiers: NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | 0x108),
+            characters: "v",
+            charactersIgnoringModifiers: "v",
+            keyCode: UInt16(kVK_ANSI_V)
+        ))
+        let agyActive = activeSnapshot(.agy)
+
+        // Active agy + local shell + clipboard image -> remaps Cmd+V to Ctrl+V with clean flags
+        let match = TerminalAgentKeyRemapCoordinator.resolve(
+            event: commandV,
+            agentStatus: agyActive,
+            isLocalShell: true,
+            plugins: [plugin],
+            preferenceLookup: { _, _ in true },
+            clipboardHasImage: { true }
+        )
+        XCTAssertEqual(match?.pluginID, plugin.id)
+        XCTAssertEqual(match?.remap.id, "agy-command-image-paste")
+        XCTAssertEqual(match?.remap.to.storageValue, "control+char:v")
+
+        let synthesizedDown = try XCTUnwrap(match?.remap.to.synthesizeEvent(from: commandV, type: .keyDown))
+        XCTAssertEqual(synthesizedDown.modifierFlags, .control)
+        XCTAssertEqual(synthesizedDown.characters, "\u{16}")
+        XCTAssertEqual(synthesizedDown.charactersIgnoringModifiers, "v")
+        XCTAssertEqual(synthesizedDown.keyCode, UInt16(kVK_ANSI_V))
+
+        // No clipboard image -> Cmd+V is NOT remapped (normal text paste preserved)
+        XCTAssertNil(TerminalAgentKeyRemapCoordinator.resolve(
+            event: commandV,
+            agentStatus: agyActive,
+            isLocalShell: true,
+            plugins: [plugin],
+            preferenceLookup: { _, _ in true },
+            clipboardHasImage: { false }
+        ))
+
+        // Non-agy / SSH / preference off -> Cmd+V is NOT remapped
+        XCTAssertNil(TerminalAgentKeyRemapCoordinator.resolve(
+            event: commandV,
+            agentStatus: activeSnapshot(.claude),
+            isLocalShell: true,
+            plugins: [plugin],
+            preferenceLookup: { _, _ in true },
+            clipboardHasImage: { true }
+        ))
+        XCTAssertNil(TerminalAgentKeyRemapCoordinator.resolve(
+            event: commandV,
+            agentStatus: agyActive,
+            isLocalShell: false,
+            plugins: [plugin],
+            preferenceLookup: { _, _ in true },
+            clipboardHasImage: { true }
+        ))
+        XCTAssertNil(TerminalAgentKeyRemapCoordinator.resolve(
+            event: commandV,
+            agentStatus: agyActive,
+            isLocalShell: true,
+            plugins: [plugin],
+            preferenceLookup: { _, _ in false },
+            clipboardHasImage: { true }
+        ))
+    }
+
+    func testShortcutBridgeRemapsCommandVKeyDownAndKeyUpToCtrlV() throws {
+        let suiteName = "museterm.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let hostView = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 200))
+        let terminalView = FocusableLocalProcessTerminalView(frame: hostView.bounds)
+        hostView.addSubview(terminalView)
+        window.contentView = hostView
+        XCTAssertTrue(window.makeFirstResponder(terminalView))
+
+        let plugin = optimizerPlugin(enabled: true)
+        let agyActive = activeSnapshot(.agy)
+        var clipboardHasImage = true
+        terminalView.remapKeyEvent = { event in
+            TerminalAgentKeyRemapCoordinator.resolve(
+                event: event,
+                agentStatus: agyActive,
+                isLocalShell: true,
+                plugins: [plugin],
+                preferenceLookup: { _, _ in true },
+                clipboardHasImage: { clipboardHasImage }
+            )?.remap.to
+        }
+
+        let coordinator = TerminalShortcutBridge.Coordinator()
+        coordinator.install(
+            hostView: hostView,
+            workspace: workspace,
+            preferences: preferences,
+            isCommandPaletteActive: { false },
+            onAICommandTrigger: {},
+            isAICommandActive: { false },
+            onAICommandDismiss: {}
+        )
+        defer { coordinator.removeMonitor() }
+
+        let cmdVDown = try XCTUnwrap(keyEvent(
+            type: .keyDown,
+            modifiers: [.command],
+            characters: "v",
+            charactersIgnoringModifiers: "v",
+            keyCode: UInt16(kVK_ANSI_V)
+        ))
+        let remappedDown = try XCTUnwrap(coordinator.handleKeyWindowEvent(cmdVDown))
+        XCTAssertEqual(remappedDown.modifierFlags, .control)
+        XCTAssertEqual(remappedDown.characters, "\u{16}")
+        XCTAssertEqual(remappedDown.keyCode, UInt16(kVK_ANSI_V))
+
+        let cmdVUp = try XCTUnwrap(keyEvent(
+            type: .keyUp,
+            modifiers: [.command],
+            characters: "v",
+            charactersIgnoringModifiers: "v",
+            keyCode: UInt16(kVK_ANSI_V)
+        ))
+        let remappedUp = try XCTUnwrap(coordinator.handleKeyWindowEvent(cmdVUp))
+        XCTAssertEqual(remappedUp.type, .keyUp)
+        XCTAssertEqual(remappedUp.modifierFlags, .control)
+        XCTAssertEqual(remappedUp.keyCode, UInt16(kVK_ANSI_V))
+
+        // Without a clipboard image, Cmd+V passes through unmodified for normal text paste.
+        clipboardHasImage = false
+        let passthrough = try XCTUnwrap(coordinator.handleKeyWindowEvent(cmdVDown))
+        XCTAssertEqual(passthrough.modifierFlags.intersection([.control, .option, .shift, .command]), .command)
+        XCTAssertEqual(passthrough.characters, "v")
+    }
+
     func testBundledPluginLoadsDisabledCanBeEnabledAndHonorsPreferenceDefaults() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("museterm-bundled-plugin-\(UUID().uuidString)", isDirectory: true)
@@ -205,10 +365,10 @@ final class TerminalAgentKeyRemapTests: XCTestCase {
         let loaded = try XCTUnwrap(store.plugins.first { $0.id == "@niuwoai/museterm-agy-optimizer" })
         XCTAssertTrue(loaded.isBundled)
         XCTAssertFalse(loaded.enabled)
-        XCTAssertEqual(loaded.keyRemaps.count, 1)
-        XCTAssertEqual(loaded.keyRemaps.first?.from.storageValue, "option+char:v")
-        XCTAssertEqual(loaded.keyRemaps.first?.to.storageValue, "control+char:v")
-        XCTAssertEqual(loaded.keyRemaps.first?.when, .clipboardImage)
+        XCTAssertEqual(loaded.keyRemaps.count, 2)
+        XCTAssertEqual(loaded.keyRemaps.map(\.from.storageValue), ["option+char:v", "command+char:v"])
+        XCTAssertEqual(loaded.keyRemaps.map(\.to.storageValue), ["control+char:v", "control+char:v"])
+        XCTAssertEqual(loaded.keyRemaps.map(\.when), [.clipboardImage, .clipboardImage])
         XCTAssertEqual(loaded.preferences.first(where: { $0.name == "enable-image-paste" })?.defaultBool, true)
 
         // Enabling persists state even before userPlugins directory existed.
@@ -249,6 +409,15 @@ final class TerminalAgentKeyRemapTests: XCTestCase {
                     id: "agy-image-paste",
                     kinds: [.agy],
                     from: TerminalPluginKeyChord(storageValue: "option+char:v")!,
+                    to: TerminalPluginKeyChord(storageValue: "control+char:v")!,
+                    when: .clipboardImage,
+                    preferenceName: "enable-image-paste",
+                    priority: 100
+                ),
+                TerminalPluginKeyRemap(
+                    id: "agy-command-image-paste",
+                    kinds: [.agy],
+                    from: TerminalPluginKeyChord(storageValue: "command+char:v")!,
                     to: TerminalPluginKeyChord(storageValue: "control+char:v")!,
                     when: .clipboardImage,
                     preferenceName: "enable-image-paste",

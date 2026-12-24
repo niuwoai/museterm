@@ -146,8 +146,7 @@ struct TerminalShortcutBridge: NSViewRepresentable {
             }
 
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if !flags.contains(.command),
-               let terminalView = hostView?.window?.firstResponder as? FocusableLocalProcessTerminalView,
+            if let terminalView = hostView?.window?.firstResponder as? FocusableLocalProcessTerminalView,
                let remapped = terminalView.remapTerminalKeyDown(event) {
                 return remapped
             }

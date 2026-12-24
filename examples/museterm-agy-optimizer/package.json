@@ -1,7 +1,7 @@
 {
   "name": "@niuwoai/museterm-agy-optimizer",
-  "version": "0.2.0",
-  "description": "Antigravity (agy) optimizer: approval auto-respond proposals and Option+V to Ctrl+V clipboard image paste remapping.",
+  "version": "0.3.0",
+  "description": "Antigravity (agy) optimizer: approval auto-respond proposals and Option+V / Command+V to Ctrl+V clipboard image paste remapping.",
   "license": "LicenseRef-MuseTerm-Proprietary",
   "private": true,
   "type": "module",
@@ -40,8 +40,8 @@
         "name": "enable-image-paste",
         "type": "boolean",
         "title": {
-          "en": "Map Option+V to Ctrl+V when pasting clipboard images",
-          "zh-Hans": "贴图时将 Alt+V（Option+V）转为 Ctrl+V"
+          "en": "Map Option+V and Command+V to Ctrl+V when pasting clipboard images",
+          "zh-Hans": "贴图时将 Alt+V（Option+V）和 Command+V 转为 Ctrl+V"
         },
         "default": true
       },
@@ -84,6 +84,15 @@
         "id": "agy-image-paste",
         "kinds": ["agy"],
         "from": "option+char:v",
+        "to": "control+char:v",
+        "when": "clipboard_image",
+        "preference": "enable-image-paste",
+        "priority": 100
+      },
+      {
+        "id": "agy-command-image-paste",
+        "kinds": ["agy"],
+        "from": "command+char:v",
         "to": "control+char:v",
         "when": "clipboard_image",
         "preference": "enable-image-paste",

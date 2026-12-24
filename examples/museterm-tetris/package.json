@@ -32,6 +32,7 @@
         "webEntry": "web/index.html",
         "minWidth": 540,
         "defaultWidth": 580,
+        "sidebarEntry": true,
         "priority": 80
       }
     ]

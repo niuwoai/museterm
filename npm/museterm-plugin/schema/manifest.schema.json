@@ -137,7 +137,10 @@
           "kind": { "enum": ["chat", "webview"] },
           "export": { "$ref": "#/$defs/exportName" },
           "webEntry": { "type": "string", "minLength": 1, "maxLength": 200 },
-          "priority": { "type": "integer", "minimum": 0, "maximum": 380 }
+          "priority": { "type": "integer", "minimum": 0, "maximum": 380 },
+          "minWidth": { "type": "number", "minimum": 280, "maximum": 900 },
+          "defaultWidth": { "type": "number", "minimum": 280, "maximum": 960 },
+          "sidebarEntry": { "type": "boolean" }
         }
       }
     }
@@ -254,7 +257,7 @@
         },
         "from": {
           "type": "string",
-          "pattern": "^(?:control\\+)?(?:option\\+)?(?:shift\\+)?char:[a-z]$"
+          "pattern": "^(?:(?:control\\+)?(?:option\\+)?(?:shift\\+)?char:[a-z]|command\\+char:v)$"
         },
         "to": {
           "type": "string",

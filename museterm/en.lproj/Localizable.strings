@@ -1976,7 +1976,7 @@
 "plugin.permission.recording_observe" = "After a recording is saved, receives its title, event count and flags, never the keystrokes.";
 "plugin.permission.agent_screen_read" = "Reads the live tail of tabs where a declared agent is in the foreground: at most 16 non-empty lines and 8192 characters, never scrollback history. It can contain anything shown on screen, including secrets echoed while typing. MuseTerm sends it only to this plugin's sandboxed process, but the plugin's own code and logs may retain it.";
 "plugin.permission.agent_auto_respond" = "May propose automatically answering a recognized Agent approval menu. MuseTerm still decides whether to send the selected Yes choice, applies denylists, and never lets the plugin type arbitrary keys.";
-"plugin.permission.agent_key_remap" = "When a declared Agent is in the foreground on a local tab, MuseTerm remaps declared key chords (such as Option+V to Ctrl+V for clipboard image paste). The plugin never sees your keystrokes and cannot inject Return or arbitrary text.";
+"plugin.permission.agent_key_remap" = "When a declared Agent is in the foreground on a local tab, MuseTerm remaps declared key chords (such as Option+V or Command+V to Ctrl+V for clipboard image paste). The plugin never sees your keystrokes and cannot inject Return or arbitrary text.";
 "plugin.permission.unknown" = "Unrecognized permission.";
 "plugin.permission.review_required" = "Permissions changed. Confirm them again to enable this plugin.";
 "plugin.screen.debug.action" = "Test on current screen";

@@ -540,6 +540,7 @@ final class TerminalPluginSidecarSession: ObservableObject {
         list: (options = {}) => callHost("host.pasteHistory.list", options),
         getText: (id) => callHost("host.pasteHistory.getText", { id }),
         getImage: (id) => callHost("host.pasteHistory.getImage", { id }),
+        copyImage: (id) => callHost("host.pasteHistory.copyImage", { id }),
         clear: () => callHost("host.pasteHistory.clear", {}).then(() => undefined),
       },
       ui: {

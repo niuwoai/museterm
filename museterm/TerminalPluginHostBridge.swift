@@ -222,6 +222,10 @@ final class TerminalPluginHostBridge {
             try requirePermission("paste.history", on: plugin)
             return try pasteHistoryImagePayload(params: params)
 
+        case "host.pasteHistory.copyImage":
+            try requirePermission("paste.history", on: plugin)
+            return try pasteHistoryCopyImagePayload(params: params)
+
         case "host.pasteHistory.clear":
             try requirePermission("paste.history", on: plugin)
             pasteHistory.clear()
@@ -508,6 +512,30 @@ final class TerminalPluginHostBridge {
         if let width = resolved.entry.imageWidth { payload["width"] = width }
         if let height = resolved.entry.imageHeight { payload["height"] = height }
         return payload
+    }
+
+    private func pasteHistoryCopyImagePayload(params: [String: Any]) throws -> [String: Any] {
+        guard let id = (params["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !id.isEmpty else {
+            throw TerminalPluginError.invalidResponse("Missing id")
+        }
+        guard let resolved = pasteHistory.imageEntry(id: id) else {
+            return ["ok": false, "found": false]
+        }
+        let secretPath = MuseTermLocalSecretStore.defaultDirectory.standardizedFileURL.path
+        let resolvedPath = resolved.fileURL.standardizedFileURL.path
+        guard resolvedPath != secretPath, !resolvedPath.hasPrefix(secretPath + "/") else {
+            throw TerminalPluginError.failed("Paste history image path overlaps secret directory")
+        }
+        guard let copied = pasteHistory.copyImageToPasteboard(id: id) else {
+            return ["ok": false, "found": true]
+        }
+        return [
+            "ok": true,
+            "found": true,
+            "id": copied.entry.id,
+            "byteCount": copied.byteCount,
+        ]
     }
 
     private func requirePermission(_ permission: String, on plugin: TerminalPlugin) throws {

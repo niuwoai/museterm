@@ -121,6 +121,7 @@ final class TerminalPluginSurfacesAndPetTests: XCTestCase {
             XCTAssertEqual(draft.id, "@niuwoai/museterm-paste-history")
             XCTAssertFalse(draft.defaultEnabled)
             XCTAssertEqual(draft.sidecarPanels.count, 1)
+            XCTAssertTrue(draft.sidecarPanels[0].sidebarEntry)
             XCTAssertTrue(draft.permissions.contains("paste.history"))
         case .failure(let failure):
             XCTFail("Bundled paste history manifest invalid: \(failure.issues)")
@@ -134,6 +135,7 @@ final class TerminalPluginSurfacesAndPetTests: XCTestCase {
             XCTAssertTrue(draft.defaultEnabled)
             XCTAssertEqual(draft.sidecarPanels.count, 1)
             XCTAssertTrue(draft.sidecarPanels[0].isPureWebView)
+            XCTAssertTrue(draft.sidecarPanels[0].sidebarEntry)
             XCTAssertEqual(draft.sidecarPanels[0].minWidth, 540)
             XCTAssertEqual(draft.sidecarPanels[0].defaultWidth, 580)
         case .failure(let failure):

@@ -256,6 +256,29 @@ final class TerminalPasteHistory {
         return (entry, url)
     }
 
+    /// Reads a stored PNG image entry and writes its image data directly to the system pasteboard
+    /// (both `.png` and `.tiff` representations, without text/path fallback).
+    func copyImageToPasteboard(
+        id: String,
+        pasteboard: NSPasteboard = .general
+    ) -> (entry: Entry, byteCount: Int)? {
+        guard let resolved = imageEntry(id: id),
+              let pngData = try? Data(contentsOf: resolved.fileURL),
+              !pngData.isEmpty,
+              pngData.count <= maxImageBytes,
+              pngData.count >= Self.pngSignature.count,
+              pngData.prefix(Self.pngSignature.count).elementsEqual(Self.pngSignature),
+              let image = NSImage(data: pngData) else {
+            return nil
+        }
+        pasteboard.clearContents()
+        let wrotePNG = pasteboard.setData(pngData, forType: .png)
+        if let tiffData = image.tiffRepresentation {
+            _ = pasteboard.setData(tiffData, forType: .tiff)
+        }
+        return wrotePNG ? (resolved.entry, pngData.count) : nil
+    }
+
     /// Clears all persisted paste history entries and deletes stored image files.
     func clear() {
         let removed = entries

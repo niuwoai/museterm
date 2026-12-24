@@ -33,6 +33,10 @@ export interface PluginSidecarPanel {
   /** Relative path to a local HTML file inside the plugin directory (required when kind === "webview"). */
   webEntry?: string
   priority?: number
+  minWidth?: number
+  defaultWidth?: number
+  /** Whether to show a dedicated icon entry in MuseTerm's right sidebar rail (defaults to true). */
+  sidebarEntry?: boolean
 }
 
 export interface SidecarChatAction {
@@ -501,6 +505,11 @@ function isAllowedKeyRemapChord(value: string): boolean {
   return value.includes("control+") || value.includes("option+")
 }
 
+function isAllowedKeyRemapSource(value: string, when: PluginKeyRemap["when"]): boolean {
+  if (isAllowedKeyRemapChord(value)) return true
+  return when === "clipboard_image" && value === "command+char:v"
+}
+
 function keyRemapIssues(manifest: PluginManifest): ManifestIssue[] {
   const issues: ManifestIssue[] = []
   const booleanPreferences = new Set(
@@ -509,10 +518,10 @@ function keyRemapIssues(manifest: PluginManifest): ManifestIssue[] {
       .map((preference) => preference.name),
   )
   manifest.keyRemaps?.forEach((remap, index) => {
-    if (!isAllowedKeyRemapChord(remap.from)) {
+    if (!isAllowedKeyRemapSource(remap.from, remap.when)) {
       issues.push({
         path: `/museterm/keyRemaps/${index}/from`,
-        message: "按键必须包含 control 或 option 且只能是小写字母",
+        message: "按键必须包含 control 或 option 且只能是小写字母（仅 clipboard_image 允许 command+char:v）",
       })
     }
     if (!isAllowedKeyRemapChord(remap.to)) {

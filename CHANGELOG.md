@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.279.0] - 2026-12-24
+
+### Added
+- **三列布局与右侧竖排插件 Icon 入口栏（`PluginSidecarRailView`）**：
+  - `sidecarPanels` 清单新增布尔字段 `sidebarEntry`（默认 `true`，允许显式声明 `false` 隐藏），同步更新 Swift 宿主校验与 `@niuwoai/museterm-plugin` SDK / Schema，内置侧边栏插件（粘贴历史、俄罗斯方块、经典游戏厅）显式声明侧边栏入口，纯后台插件（如 AGY 优化器）不占用图标栏。
+  - 在「左：标签列表 / 中：终端 / 右：插件侧边栏」三列结构中，于右侧边栏左边缘新增 `38pt` 竖排插件 Icon 条：没有任何带入口插件启用时自动隐藏；启用后点击图标按插件声明的 `defaultWidth` / 记忆宽度展开对应面板，再点收起，点其他图标原地切换并自动适配宽度，底部附直达插件中心入口；同时移除左下角重复的旧侧边栏切换图标。
+- **「粘贴历史」图片一键复制回剪贴板（`@niuwoai/museterm-paste-history` v0.2.0）**：
+  - 宿主新增 `TerminalPasteHistory.copyImageToPasteboard` 与 `host.pasteHistory.copyImage`（复用 `paste.history` 权限），直接将原始 PNG 与 TIFF 二进制数据写入系统剪贴板（不混入文本/路径）。
+  - 图片卡片底部与大图预览弹窗新增「复制 / 复制图片」按钮，复制后可直接向 AGY 或其他应用贴图。
+- **「AGY 优化器」支持 `Command+V → Ctrl+V` 贴图转发（`@niuwoai/museterm-agy-optimizer` v0.3.0）**：
+  - `agent.key_remap` 严格限定放行 `when: "clipboard_image"` 下的 `from: "command+char:v"`（禁止通用 `Command` 劫持或 `always` 触发），并清理合成事件的设备级修饰键位、补充 `com.compuserve.gif` 剪贴板图片检测。
+  - 在本地 `agy` 标签且剪贴板含图片时，`Option+V` 与 `Command+V` 均原生转为 `Ctrl+V`；剪贴板为普通文本、非 AGY 标签或 SSH 下 `Command+V` 保持正常粘贴。
+
+### Changed
+- 版本更新为 **1.279.0**（Build **459**）。
+
 ## [1.278.0] - 2026-12-24
 
 ### Added

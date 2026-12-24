@@ -1,6 +1,6 @@
 {
   "name": "@niuwoai/museterm-paste-history",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "MuseTerm Sidecar plugin for browsing, searching, previewing, and reusing terminal paste history (text and images).",
   "license": "MIT",
   "private": true,
@@ -152,6 +152,7 @@
         "kind": "webview",
         "export": "createPasteHistorySidecar",
         "webEntry": "web/index.html",
+        "sidebarEntry": true,
         "priority": 160
       }
     ]

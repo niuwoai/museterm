@@ -97,6 +97,7 @@
     lightboxLoading: document.getElementById("lightboxLoading"),
     lightboxError: document.getElementById("lightboxError"),
     lightboxImg: document.getElementById("lightboxImg"),
+    lightboxCopyBtn: document.getElementById("lightboxCopyBtn"),
     lightboxFillPathBtn: document.getElementById("lightboxFillPathBtn"),
     lightboxPinBtn: document.getElementById("lightboxPinBtn"),
     lightboxZoomBtn: document.getElementById("lightboxZoomBtn"),
@@ -549,9 +550,20 @@
       });
       actionsLeft.appendChild(fillBtn);
     } else {
+      const copyImgBtn = document.createElement("button");
+      copyImgBtn.type = "button";
+      copyImgBtn.className = "action-btn primary";
+      copyImgBtn.textContent = "复制 Copy";
+      copyImgBtn.title = "复制图片数据到剪贴板 / Copy image to clipboard";
+      copyImgBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        postToWorker({ type: "copyImage", id: item.id });
+      });
+      actionsLeft.appendChild(copyImgBtn);
+
       const fillPathBtn = document.createElement("button");
       fillPathBtn.type = "button";
-      fillPathBtn.className = "action-btn primary";
+      fillPathBtn.className = "action-btn";
       fillPathBtn.textContent = "填入路径 Fill Path";
       fillPathBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -748,6 +760,7 @@
       els.lightboxImg.src = cached.dataUrl;
       els.lightboxImg.alt = cached.filename || item.imageFilename || "Pasted image";
       els.lightboxImg.classList.remove("hidden");
+      els.lightboxCopyBtn.disabled = false;
       els.lightboxFillPathBtn.disabled = false;
       els.lightboxZoomBtn.disabled = false;
     } else {
@@ -755,6 +768,7 @@
       els.lightboxError.classList.add("hidden");
       els.lightboxImg.classList.add("hidden");
       els.lightboxImg.removeAttribute("src");
+      els.lightboxCopyBtn.disabled = false;
       els.lightboxFillPathBtn.disabled = false;
       els.lightboxZoomBtn.disabled = true;
     }
@@ -805,6 +819,7 @@
       els.lightboxImg.classList.add("hidden");
       els.lightboxError.textContent = "该图片记录已不存在 / Image record not found.";
       els.lightboxError.classList.remove("hidden");
+      els.lightboxCopyBtn.disabled = true;
       els.lightboxFillPathBtn.disabled = true;
       els.lightboxZoomBtn.disabled = true;
       return;
@@ -826,12 +841,14 @@
       els.lightboxImg.src = msg.dataUrl;
       els.lightboxImg.alt = msg.filename || "Pasted image";
       els.lightboxImg.classList.remove("hidden");
+      els.lightboxCopyBtn.disabled = false;
       els.lightboxFillPathBtn.disabled = false;
       els.lightboxZoomBtn.disabled = false;
     } else {
       els.lightboxImg.classList.add("hidden");
       els.lightboxError.textContent = msg.error || "无法内联预览该图片 / Unable to preview image.";
       els.lightboxError.classList.remove("hidden");
+      els.lightboxCopyBtn.disabled = false;
       els.lightboxFillPathBtn.disabled = false;
       els.lightboxZoomBtn.disabled = true;
     }
@@ -986,6 +1003,21 @@
         if (state.lightbox.open && state.lightbox.id === id) {
           state.lightbox.pinned = pinned;
           setModalPinButton(els.lightboxPinBtn, pinned);
+        }
+        break;
+      }
+
+      case "copyImageResult": {
+        if (msg.ok) {
+          showToast("已复制图片到剪贴板 / Image copied", {
+            variant: "success",
+            duration: 2400,
+          });
+        } else {
+          showToast(msg.error || "复制图片失败 / Failed to copy image", {
+            variant: "error",
+            duration: 4200,
+          });
         }
         break;
       }
@@ -1154,6 +1186,10 @@
   });
   els.lightboxZoomBtn.addEventListener("click", () => {
     setLightboxZoom(!state.lightbox.zoomed);
+  });
+  els.lightboxCopyBtn.addEventListener("click", () => {
+    if (!state.lightbox.id) return;
+    postToWorker({ type: "copyImage", id: state.lightbox.id });
   });
   els.lightboxFillPathBtn.addEventListener("click", () => {
     if (!state.lightbox.id) return;

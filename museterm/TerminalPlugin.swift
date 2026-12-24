@@ -78,6 +78,8 @@ nonisolated struct TerminalPluginSidecarPanel: Identifiable, Equatable, Sendable
     let priority: Int
     var minWidth: Double? = nil
     var defaultWidth: Double? = nil
+    /// Whether this sidecar panel appears as a dedicated icon in the right sidebar rail.
+    var sidebarEntry: Bool = true
 
     var isPureWebView: Bool {
         kind == .webview && exportName.isEmpty

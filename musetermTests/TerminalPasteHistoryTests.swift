@@ -132,6 +132,82 @@ final class TerminalPasteHistoryTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: imageURL.path))
     }
 
+    func testCopyImageToPasteboardWritesPNGAndTIFFWithoutText() throws {
+        let validPNG = try XCTUnwrap(createMinimalPNG(width: 12, height: 8))
+        let imageEntry = try XCTUnwrap(history.recordImage(png: validPNG))
+        let textEntry = try XCTUnwrap(history.recordText("not an image"))
+
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("museterm.tests.\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.setString("stale text", forType: .string)
+
+        let copied = try XCTUnwrap(history.copyImageToPasteboard(id: imageEntry.id, pasteboard: pasteboard))
+        XCTAssertEqual(copied.entry.id, imageEntry.id)
+        XCTAssertEqual(copied.byteCount, validPNG.count)
+        XCTAssertEqual(pasteboard.data(forType: .png), validPNG)
+        XCTAssertNotNil(pasteboard.data(forType: .tiff))
+        XCTAssertNil(pasteboard.string(forType: .string))
+
+        // Unknown ID or text entry must not succeed
+        XCTAssertNil(history.copyImageToPasteboard(id: "missing-id", pasteboard: pasteboard))
+        XCTAssertNil(history.copyImageToPasteboard(id: textEntry.id, pasteboard: pasteboard))
+    }
+
+    func testHostBridgeCopyImageRequiresPasteHistoryPermission() async throws {
+        let bridge = TerminalPluginHostBridge(pasteHistory: history)
+        let unauthorizedPlugin = TerminalPlugin(
+            id: "test/no-paste-history",
+            directory: tempDir,
+            displayName: "Unauthorized",
+            version: "0.1.0",
+            permissions: ["sidecar.panel"],
+            commands: [],
+            preferences: [],
+            screenProviders: [],
+            autoRespondProviders: [],
+            suggestExport: nil,
+            recordingExport: nil,
+            enabled: true,
+            source: "local",
+            entry: "index.ts"
+        )
+        do {
+            _ = try await bridge.handleRPC(
+                method: "host.pasteHistory.copyImage",
+                params: ["id": "any"],
+                plugin: unauthorizedPlugin
+            )
+            XCTFail("Expected missingPermission error")
+        } catch let error as TerminalPluginError {
+            XCTAssertEqual(error, .missingPermission("paste.history"))
+        }
+
+        let authorizedPlugin = TerminalPlugin(
+            id: "test/with-paste-history",
+            directory: tempDir,
+            displayName: "Authorized",
+            version: "0.1.0",
+            permissions: ["sidecar.panel", "paste.history"],
+            commands: [],
+            preferences: [],
+            screenProviders: [],
+            autoRespondProviders: [],
+            suggestExport: nil,
+            recordingExport: nil,
+            enabled: true,
+            source: "local",
+            entry: "index.ts"
+        )
+        let missingResult = try await bridge.handleRPC(
+            method: "host.pasteHistory.copyImage",
+            params: ["id": "does-not-exist"],
+            plugin: authorizedPlugin
+        )
+        XCTAssertEqual(missingResult["ok"] as? Bool, false)
+        XCTAssertEqual(missingResult["found"] as? Bool, false)
+    }
+
     // MARK: - Helper to Create Minimal Valid PNG
 
     private func createMinimalPNG(width: Int, height: Int) -> Data? {

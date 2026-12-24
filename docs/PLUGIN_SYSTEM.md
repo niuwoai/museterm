@@ -252,7 +252,7 @@ P0 的校验已经能拒绝：缺字段、缺 `en` 或 `zh-Hans`、四项之外�
 | `@example/museterm-troubleshoot` | `palette`、`ai.suggest` | 按请求文本匹配本地排查短语，不读目录，不联网；命令面板只报短语数量 |
 | `@example/museterm-recording-ledger` | `palette`、`recording.observe` | 录制保存后把白名单字段写进自己的临时目录，命令面板显示最近一条 |
 | `@example/museterm-agy-screen` | `palette`、`agent.screen.read` | 识别 Antigravity 的 MCP 工具审批菜单，结果作为低置信度观察 |
-| `@niuwoai/museterm-agy-optimizer`（随应用内置，源码在仓库 `examples/museterm-agy-optimizer`） | `palette`、`agent.auto_respond`、`agent.key_remap` | AGY 优化器：提供本地 agy 审批自动应答提议，以及剪贴板有图片时将 `Option+V` 转为 `Ctrl+V` 贴图；默认关闭 |
+| `@niuwoai/museterm-agy-optimizer`（随应用内置，源码在仓库 `examples/museterm-agy-optimizer`） | `palette`、`agent.auto_respond`、`agent.key_remap` | AGY 优化器：提供本地 agy 审批自动应答提议，以及剪贴板有图片时将 `Option+V` / `Command+V` 转为 `Ctrl+V` 贴图；默认关闭 |
 
 `ai.suggest` 不能单独出现：清单有命令就必须有 `palette`。排查插件的命令只返回 `message`，候选仍然只来自 `ai.suggest`。
 

@@ -233,7 +233,14 @@ test("声明按键映射必须有 agent.key_remap，并拒绝非法按键与绑�
   const valid = manifest({
     permissions: ["palette", "agent.key_remap"],
     preferences: [togglePref],
-    keyRemaps: [remap],
+    keyRemaps: [
+      remap,
+      {
+        ...remap,
+        id: "agy-command-image-paste",
+        from: "command+char:v",
+      },
+    ],
   })
   assert.deepEqual(checkPluginPackage(packageFor(valid)), [])
 
@@ -255,7 +262,15 @@ test("声明按键映射必须有 agent.key_remap，并拒绝非法按键与绑�
     }),
     manifest({
       permissions: ["palette", "agent.key_remap"],
-      keyRemaps: [{ ...remap, preference: undefined, from: "command+char:v" }],
+      keyRemaps: [{ ...remap, preference: undefined, when: "always", from: "command+char:v" }],
+    }),
+    manifest({
+      permissions: ["palette", "agent.key_remap"],
+      keyRemaps: [{ ...remap, preference: undefined, from: "command+char:c" }],
+    }),
+    manifest({
+      permissions: ["palette", "agent.key_remap"],
+      keyRemaps: [{ ...remap, preference: undefined, to: "command+char:v" }],
     }),
     manifest({
       permissions: ["palette", "agent.key_remap"],

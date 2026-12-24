@@ -65,7 +65,7 @@ flowchart TD
 - 权限：`palette` + `agent.auto_respond` + `agent.key_remap`
 - `engines.museterm`: `>=1.274.5`
 - `proposeAutoRespond`：可通过插件偏好 `enable-auto-respond` 独立开关；非 agy / dangerous command / 命中 `denied-tools` → `skip`；其余 `approve`
-- `keyRemaps`：声明 `agy-image-paste`（`option+char:v` → `control+char:v`，`when: "clipboard_image"`，绑定偏好 `enable-image-paste`），在本地 `agy` 会话中且剪贴板包含图片时，由 Swift 宿主将 `Option+V` 原生转为 `Ctrl+V`（兼容传统模式与 Kitty 键盘协议）
+- `keyRemaps`：声明 `agy-image-paste`（`option+char:v` → `control+char:v`）与 `agy-command-image-paste`（`command+char:v` → `control+char:v`），均限定 `when: "clipboard_image"` 并绑定偏好 `enable-image-paste`，在本地 `agy` 会话中且剪贴板包含图片时，由 Swift 宿主将 `Option+V` / `Command+V` 原生转为 `Ctrl+V`（兼容传统模式与 Kitty 键盘协议；剪贴板无图片时 `Command+V` 保持正常文本粘贴）
 - 不声明 `agent.screen.read`：读屏与菜单解析由宿主完成
 
 应用打包时已内置到 `BundledPlugins/`，在「设置 › 插件」确认权限后即可启用；也可以继续用本地目录覆盖安装。
