@@ -235,6 +235,13 @@ struct TerminalProjectsSidebar: View {
     // menu is shadowed by the row's default detach/close menu on macOS.
     @ViewBuilder
     private func projectTabMenu(_ tab: TerminalSession, layoutTab: TerminalProjectTab) -> some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(tab.shortID, forType: .string)
+        } label: {
+            Label(L10n.format("action.copy_tab_short_id", tab.shortID), systemImage: "doc.on.doc")
+        }
+        Divider()
         Button(L10n.string("project.split_right")) { split(tab, axis: .horizontal) }
             .disabled(tab.runtimeAttachOnly)
         Button(L10n.string("project.split_down")) { split(tab, axis: .vertical) }

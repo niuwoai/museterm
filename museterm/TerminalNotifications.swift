@@ -228,7 +228,20 @@ final class TerminalNotificationCoordinator: NSObject, ObservableObject, Termina
         agentEventObservation = workspace.sessionRegistry.events.observe { [weak self] event in
             guard let self, let item = event.attention else { return }
             if item.isAgent {
-                if event.kind == .attentionCreated { self.deliverAgentAttention(item) }
+                if event.kind == .attentionCreated {
+                    self.deliverAgentAttention(item)
+                    let session = self.workspace?.sessionRegistry.sessions[item.tabID]
+                    let sessionTitle = session?.tabTitle ?? ""
+                    let agentName = session?.agentStatus?.kind.rawValue.uppercased() ?? "Agent"
+                    Task { @MainActor in
+                        PluginUIEventBus.shared.emitAgentAttention(
+                            tabID: item.tabID,
+                            tabTitle: sessionTitle,
+                            agentName: agentName,
+                            kind: item.kind.rawValue
+                        )
+                    }
+                }
             } else if [.attentionCreated, .attentionUpdated].contains(event.kind),
                       let session = self.workspace?.sessionRegistry.sessions[item.tabID], session.runtimeOwnsTerminalAttention {
                 if NSApplication.shared.isActive && self.workspace?.selectedID == item.tabID {
@@ -320,6 +333,26 @@ final class TerminalNotificationCoordinator: NSObject, ObservableObject, Termina
 
     func terminalSession(_ session: TerminalSession, didProduceAttentionEvent event: TerminalAttentionEventKind) {
         guard let workspace, let preferences else { return }
+        if case let .commandFinished(block) = event, block.endedAt != nil,
+           !TerminalReminderPolicy.isLowInformationCommand(block.command) {
+            let succeeded = block.commandLifecycleState == .succeeded
+            let failed = block.commandLifecycleState == .failed
+            if succeeded || failed {
+                let durationSeconds = Double(block.durationMilliseconds ?? 0) / 1_000
+                let tabID = session.id
+                let tabTitle = session.tabTitle
+                let exitCode = block.exitCode.map(Int.init)
+                Task { @MainActor in
+                    PluginUIEventBus.shared.emitCommandFinished(
+                        tabID: tabID,
+                        tabTitle: tabTitle,
+                        succeeded: succeeded,
+                        durationSeconds: durationSeconds,
+                        exitCode: exitCode
+                    )
+                }
+            }
+        }
         let input = TerminalNotificationPolicyInput(
             event: event,
             appIsActive: NSApplication.shared.isActive,

@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 final class SettingsWindowSession: ObservableObject {
     @Published var aiAPIKeyDraft = ""
     @Published var aiStatusMessage = ""
+    @Published var selectedTab: SettingsTab = .appearance
 
     @discardableResult
     func savePendingAIAPIKey(preferences: TerminalPreferences) -> Bool {
@@ -30,7 +31,6 @@ struct SettingsView: View {
     @ObservedObject var profileStore: TerminalProfileStore
     @ObservedObject var session: SettingsWindowSession
     @ObservedObject private var notificationCoordinator = TerminalNotificationCoordinator.shared
-    @State private var selectedSettingsTab: SettingsTab = .appearance
     @State private var settingsSearchQuery = ""
     @State private var skinFilter: SkinAppearanceFilter = .all
     @State private var skinEditorScrollRequest = 0
@@ -55,7 +55,7 @@ struct SettingsView: View {
             Divider()
             HStack(alignment: .top, spacing: 0) {
                 SettingsSidebar(
-                    selection: $selectedSettingsTab,
+                    selection: $session.selectedTab,
                     searchQuery: $settingsSearchQuery,
                     skin: preferences.skin
                 )
@@ -87,10 +87,18 @@ struct SettingsView: View {
     }
 
     private var header: some View {
-        HStack {
+        HStack(spacing: 10) {
             Label(L10n.string("settings.title"), systemImage: "slider.horizontal.3")
                 .font(.title3.weight(.semibold))
             Spacer()
+            Button {
+                SomeIMUpdateController.shared.checkForUpdates()
+            } label: {
+                Label(L10n.string("someim.update.check"), systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption.weight(.medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
             Text(AppVersion.displayValue)
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
@@ -99,7 +107,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var settingsContent: some View {
-        switch selectedSettingsTab {
+        switch session.selectedTab {
         case .appearance:
             skinSection
         case .appIcon:
@@ -1489,6 +1497,15 @@ struct SettingsView: View {
         case "agent.screen.read": return L10n.string("plugin.permission.agent_screen_read")
         case "agent.auto_respond": return L10n.string("plugin.permission.agent_auto_respond")
         case "agent.key_remap": return L10n.string("plugin.permission.agent_key_remap")
+        case "sidecar.panel": return L10n.string("plugin.permission.sidecar_panel")
+        case "ai.chat": return L10n.string("plugin.permission.ai_chat")
+        case "terminal.read_context": return L10n.string("plugin.permission.terminal_read_context")
+        case "playbook.draft": return L10n.string("plugin.permission.playbook_draft")
+        case "storage": return L10n.string("plugin.permission.storage")
+        case "paste.history": return L10n.string("plugin.permission.paste_history")
+        case "ui.modal": return L10n.string("plugin.permission.ui_modal")
+        case "ui.stage": return L10n.string("plugin.permission.ui_stage")
+        case "app.guide": return L10n.string("plugin.permission.app_guide")
         default: return L10n.string("plugin.permission.unknown")
         }
     }
@@ -1588,7 +1605,7 @@ struct SettingsView: View {
     }
 }
 
-private enum SettingsTab: CaseIterable, Identifiable {
+enum SettingsTab: CaseIterable, Identifiable {
     case appearance
     case appIcon
     case typography

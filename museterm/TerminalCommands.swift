@@ -107,6 +107,25 @@ struct TerminalCommands: Commands {
                 .disabled((workspace?.tabs.count ?? 0) < tabNumber)
             }
         }
+
+        CommandGroup(after: .help) {
+            Button(L10n.string("menu.open_onboarding")) {
+                guard let entry = TerminalPluginStore.shared.enabledModalSurfaces().first else {
+                    SettingsWindowOpener.open(preferences: preferences, tab: .plugins)
+                    return
+                }
+                NotificationCenter.default.post(
+                    name: .openPluginModal,
+                    object: nil,
+                    userInfo: ["pluginID": entry.plugin.id, "surfaceID": entry.surface.id]
+                )
+            }
+
+            Button(L10n.string("menu.toggle_desktop_pet")) {
+                PluginDesktopPetManager.shared.toggleVisibility()
+            }
+            .disabled(TerminalPluginStore.shared.enabledStageWidgets().isEmpty)
+        }
     }
 
     static func handleCloseCommand(

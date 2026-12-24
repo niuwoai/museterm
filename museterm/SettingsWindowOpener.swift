@@ -5,8 +5,11 @@ enum SettingsWindowOpener {
     private static var windowController: NSWindowController?
     private static var session: SettingsWindowSession?
 
-    static func open(preferences: TerminalPreferences) {
+    static func open(preferences: TerminalPreferences, tab: SettingsTab? = nil) {
         if let window = windowController?.window {
+            if let tab {
+                session?.selectedTab = tab
+            }
             window.setContentSize(SettingsView.defaultWindowSize)
             centerAndClearFocus(window)
             window.makeKeyAndOrderFront(nil)
@@ -15,6 +18,9 @@ enum SettingsWindowOpener {
         }
 
         let settingsSession = SettingsWindowSession()
+        if let tab {
+            settingsSession.selectedTab = tab
+        }
         let hostingController = NSHostingController(
             rootView: SettingsView(
                 preferences: preferences,

@@ -277,7 +277,7 @@ struct PluginCenterView: View {
                 }
             }
 
-            if plugin.enabled && !plugin.sidecarPanels.isEmpty {
+            if plugin.enabled && (!plugin.sidecarPanels.isEmpty || !plugin.modalSurfaces.isEmpty || !plugin.stageWidgets.isEmpty) {
                 HStack(spacing: 6) {
                     ForEach(plugin.sidecarPanels) { panel in
                         Button {
@@ -289,6 +289,35 @@ struct PluginCenterView: View {
                         } label: {
                             Label(L10n.format("plugin.sidecar.open_action", panel.title), systemImage: panel.symbol)
                                 .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    ForEach(plugin.modalSurfaces) { surface in
+                        Button {
+                            NotificationCenter.default.post(
+                                name: .openPluginModal,
+                                object: nil,
+                                userInfo: ["pluginID": plugin.id, "surfaceID": surface.id]
+                            )
+                        } label: {
+                            Label(L10n.format("plugin.sidecar.open_action", surface.title), systemImage: surface.symbol)
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    ForEach(plugin.stageWidgets) { widget in
+                        Button {
+                            PluginDesktopPetManager.shared.selectStagePlugin(pluginID: plugin.id)
+                        } label: {
+                            Label(
+                                PluginDesktopPetManager.shared.activePluginID == plugin.id && PluginDesktopPetManager.shared.isVisible
+                                    ? L10n.format("plugin.stage.active_action", widget.title)
+                                    : L10n.format("plugin.stage.activate_action", widget.title),
+                                systemImage: widget.symbol
+                            )
+                            .font(.caption)
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
@@ -712,6 +741,10 @@ struct PluginCenterView: View {
         case "terminal.read_context": return L10n.string("plugin.permission.terminal_read_context")
         case "playbook.draft": return L10n.string("plugin.permission.playbook_draft")
         case "storage": return L10n.string("plugin.permission.storage")
+        case "paste.history": return L10n.string("plugin.permission.paste_history")
+        case "ui.modal": return L10n.string("plugin.permission.ui_modal")
+        case "ui.stage": return L10n.string("plugin.permission.ui_stage")
+        case "app.guide": return L10n.string("plugin.permission.app_guide")
         default: return L10n.string("plugin.permission.unknown")
         }
     }

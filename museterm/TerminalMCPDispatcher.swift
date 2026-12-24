@@ -20,14 +20,25 @@ MOBILE_CONTROL_TOOLS = %w[
 MOBILE_DIRECT_TOOLS = %w[create_mobile_tab].freeze
 MOBILE_TAB_UUID_PATTERN = /\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i
 
-def explicit_mobile_tab_uuid(value)
+def explicit_new_mobile_tab_uuid(value)
   raise "Use an explicit tab UUID from list_tabs." unless value.is_a?(String) && value.match?(MOBILE_TAB_UUID_PATTERN)
   value
 end
 
+def explicit_mobile_tab_uuid(value, state = nil)
+  raise "Use an explicit tab UUID or 4-char shortID from list_tabs." unless value.is_a?(String)
+  cleaned = value.strip
+  return cleaned if cleaned.match?(MOBILE_TAB_UUID_PATTERN)
+  if (short_id = normalized_tab_short_id(cleaned))
+    resolved = resolve_tab_uuid_by_short_id(short_id, state || read_fresh_state(max_age: 0.25))
+    return resolved if resolved
+  end
+  raise "Use an explicit tab UUID or 4-char shortID from list_tabs."
+end
+
 def mobile_tab_summary(tab)
   fields = tab.slice(
-    "id", "index", "title", "subtitle", "currentDirectory", "shellName",
+    "id", "shortID", "index", "title", "subtitle", "currentDirectory", "shellName",
     "state", "isSelected", "aiControlled", "aiLeaseID", "aiLeaseExpiresAt", "aiLastLeaseReleaseReason", "aiHumanIntervened"
   ).compact
   agent = tab["agent"]
@@ -135,7 +146,7 @@ def mobile_control_call(name, args)
     tool_result_text(JSON.generate(tabs))
   when "create_mobile_tab"
     raise "Invalid MuseTerm tool arguments." unless args.keys == ["tab"]
-    tab = explicit_mobile_tab_uuid(args.fetch("tab"))
+    tab = explicit_new_mobile_tab_uuid(args.fetch("tab"))
     response = send_request(action: "create_mobile_tab", tab: tab, timeout_seconds: 15)
     raise "MuseTerm could not create the mobile terminal tab." unless response["ok"]
     tool_result_text(JSON.generate(response.slice("ok", "tabID")))

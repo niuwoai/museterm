@@ -126,7 +126,7 @@ final class MCPHTTPManager: ObservableObject {
                 "type": .string("object"),
                 "required": .array([.string("tab"), .string("text")]),
                 "properties": .object([
-                    "tab": .object(["type": .string("string"), "description": .string("Explicit tab UUID from list_tabs.")]),
+                    "tab": .object(["type": .string("string"), "description": .string("Explicit tab UUID or 4-char shortID from list_tabs.")]),
                     "text": .object(["type": .string("string"), "description": .string("UTF-8 text to write to the terminal.")]),
                     "submit": .object(["type": .string("boolean"), "default": .bool(false), "description": .string("Atomically append a single Enter (CR) in the same PTY write.")]),
                     "idempotency_key": .object(["type": .string("string"), "description": .string("Optional retry key (1-128 printable ASCII chars) to prevent duplicate PTY writes.")])
@@ -137,7 +137,7 @@ final class MCPHTTPManager: ObservableObject {
                 "type": .string("object"),
                 "required": .array([.string("tab"), .string("key")]),
                 "properties": .object([
-                    "tab": .object(["type": .string("string"), "description": .string("Explicit tab UUID from list_tabs.")]),
+                    "tab": .object(["type": .string("string"), "description": .string("Explicit tab UUID or 4-char shortID from list_tabs.")]),
                     "key": .object(["type": .string("string"), "description": .string("Named key such as ctrl-c, tab, escape, arrows, or standalone enter.")]),
                     "idempotency_key": .object(["type": .string("string"), "description": .string("Optional retry key (1-128 printable ASCII chars) to prevent duplicate key presses.")])
                 ])
@@ -163,7 +163,7 @@ final class MCPHTTPManager: ObservableObject {
                 "type": .string("object"),
                 "required": .array([.string("tab"), .string("command"), .string("bindings")]),
                 "properties": .object([
-                    "tab": .object(["type": .string("string"), "description": .string("Explicit tab UUID from list_tabs.")]),
+                    "tab": .object(["type": .string("string"), "description": .string("Explicit tab UUID or 4-char shortID from list_tabs.")]),
                     "command": .object(["type": .string("string"), "description": .string("Command template with {{SLOT}} placeholders.")]),
                     "bindings": .object(["type": .string("object"), "description": .string("Map each placeholder slot to a muse-secret-ref:<uuid> string or {reference, encoding}.")]),
                     "submit": .object(["type": .string("boolean"), "default": .bool(true)]),
@@ -175,7 +175,7 @@ final class MCPHTTPManager: ObservableObject {
                 "type": .string("object"),
                 "required": .array([.string("tab")]),
                 "properties": .object([
-                    "tab": .object(["type": .string("string"), "description": .string("Explicit tab UUID from list_tabs.")]),
+                    "tab": .object(["type": .string("string"), "description": .string("Explicit tab UUID or 4-char shortID from list_tabs.")]),
                     "lease_id": .object(["type": .string("string"), "description": .string("Optional previous lease UUID to verify exact lease continuity.")])
                 ])
             ])

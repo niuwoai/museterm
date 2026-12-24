@@ -25,6 +25,10 @@ final class TerminalPluginStore: ObservableObject {
         "ai.chat",
         "terminal.read_context",
         "playbook.draft",
+        "paste.history",
+        "ui.modal",
+        "ui.stage",
+        "app.guide",
     ]
 
     init(directory: URL? = nil, bundledDirectory: URL? = nil) {
@@ -58,6 +62,14 @@ final class TerminalPluginStore: ObservableObject {
         return dir
     }
 
+    var pasteHistoryDirectory: URL {
+        let dir = dataRootDirectory
+            .appendingPathComponent("_shared", isDirectory: true)
+            .appendingPathComponent("paste-history", isDirectory: true)
+        try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return dir
+    }
+
     func enabledSidecarPanels() -> [(plugin: TerminalPlugin, panel: TerminalPluginSidecarPanel)] {
         enabledPlugins(with: "sidecar.panel")
             .flatMap { plugin in
@@ -69,8 +81,33 @@ final class TerminalPluginStore: ObservableObject {
             }
     }
 
+    func enabledModalSurfaces() -> [(plugin: TerminalPlugin, surface: TerminalPluginModalSurface)] {
+        enabledPlugins(with: "ui.modal")
+            .flatMap { plugin in
+                plugin.modalSurfaces.map { (plugin: plugin, surface: $0) }
+            }
+            .sorted { lhs, rhs in
+                if lhs.surface.priority != rhs.surface.priority { return lhs.surface.priority > rhs.surface.priority }
+                return lhs.surface.title.localizedStandardCompare(rhs.surface.title) == .orderedAscending
+            }
+    }
+
+    func enabledStageWidgets() -> [(plugin: TerminalPlugin, widget: TerminalPluginStageWidget)] {
+        enabledPlugins(with: "ui.stage")
+            .flatMap { plugin in
+                plugin.stageWidgets.map { (plugin: plugin, widget: $0) }
+            }
+            .sorted { lhs, rhs in
+                if lhs.widget.priority != rhs.widget.priority { return lhs.widget.priority > rhs.widget.priority }
+                return lhs.widget.title.localizedStandardCompare(rhs.widget.title) == .orderedAscending
+            }
+    }
+
     func reload() {
         plugins = load()
+        Task { @MainActor in
+            PluginUIEventBus.shared.emitPluginsChanged()
+        }
     }
 
     /// Copies a local directory. The copy is marked unsigned and stays disabled.
@@ -277,9 +314,21 @@ final class TerminalPluginStore: ObservableObject {
             guard seenIDs.insert(draft.id).inserted else { return nil }
             let defaultSource = candidate.isBundled ? "bundled:\(draft.version)" : "local"
             var record = state[draft.id]
-            var enabled = record?.enabled ?? false
+            let isFirstLaunchBundledAutoEnable = candidate.isBundled && draft.defaultEnabled && record == nil
+            var enabled = record?.enabled ?? isFirstLaunchBundledAutoEnable
             let hasSensitive = draft.permissions.contains(where: Self.sensitivePermissions.contains)
-            if enabled {
+            if isFirstLaunchBundledAutoEnable {
+                // Only first-party bundled companion plugins may start enabled on first launch.
+                // Third-party plugins always start disabled until the user explicitly confirms permissions.
+                record = PluginState(
+                    enabled: true,
+                    source: defaultSource,
+                    confirmedPermissions: draft.permissions,
+                    requiresPermissionReview: false
+                )
+                state[draft.id] = record
+                stateChanged = true
+            } else if enabled {
                 if let confirmed = record?.confirmedPermissions {
                     // A plugin that gains a permission must be confirmed again before it runs.
                     if !Set(draft.permissions).isSubset(of: Set(confirmed)) {
@@ -331,6 +380,9 @@ final class TerminalPluginStore: ObservableObject {
                 autoRespondProviders: draft.autoRespondProviders,
                 keyRemaps: draft.keyRemaps,
                 sidecarPanels: draft.sidecarPanels,
+                modalSurfaces: draft.modalSurfaces,
+                stageWidgets: draft.stageWidgets,
+                defaultEnabled: draft.defaultEnabled,
                 suggestExport: draft.suggestExport.isEmpty ? nil : draft.suggestExport,
                 recordingExport: draft.recordingExport.isEmpty ? nil : draft.recordingExport,
                 enabled: enabled,

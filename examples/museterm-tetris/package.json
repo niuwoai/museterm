@@ -1,0 +1,39 @@
+{
+  "name": "@niuwoai/museterm-tetris",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Classic Tetris right-sidebar mini game ported from Xedit",
+  "museterm": {
+    "schemaVersion": 1,
+    "engines": {
+      "museterm": ">=1.274.0"
+    },
+    "defaultEnabled": true,
+    "displayName": {
+      "en": "Tetris",
+      "zh-Hans": "俄罗斯方块"
+    },
+    "description": {
+      "en": "Classic Tetris in the right sidebar with keyboard controls and automatic MuseTerm skin syncing.",
+      "zh-Hans": "右侧边栏里的经典俄罗斯方块，支持键盘操作并实时同步 MuseTerm 皮肤配色。"
+    },
+    "permissions": [
+      "sidecar.panel"
+    ],
+    "sidecarPanels": [
+      {
+        "id": "tetris",
+        "title": {
+          "en": "Tetris",
+          "zh-Hans": "俄罗斯方块"
+        },
+        "symbol": "square.grid.3x3.fill",
+        "kind": "webview",
+        "webEntry": "web/index.html",
+        "minWidth": 540,
+        "defaultWidth": 580,
+        "priority": 80
+      }
+    ]
+  }
+}

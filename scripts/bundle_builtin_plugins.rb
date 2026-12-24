@@ -8,30 +8,82 @@ output_root = ARGV[0]
 abort("usage: #{$PROGRAM_NAME} <output-bundled-plugins-dir>") if output_root.nil? || output_root.empty?
 
 repo_root = File.expand_path("..", __dir__)
-bundled_sources = [
-  File.join(repo_root, "examples", "museterm-agy-optimizer")
+pet_sprites = %w[
+  bear-girl code-shiba moon-rabbit robot-fox penguin fluffy-bear kung-fu-panda
+  star-raccoon plant-robot space-sage sea-singer ape-commander relic-explorer
+  neon-detective desert-oracle web-inventor paranormal-tech cyber-drifter
+  whistle-captain antenna-botanist cosmic-scholar cosmic-downsizer
+  feral-mechanic cloud-forge helpdesk-hero
+].map { |name| "web/pets/#{name}.png" }
+
+bundled_specs = [
+  {
+    dir: File.join(repo_root, "examples", "museterm-agy-optimizer"),
+    files: ["package.json", "dist/index.js"]
+  },
+  {
+    dir: File.join(repo_root, "examples", "museterm-onboarding"),
+    files: ["package.json", "web/index.html"]
+  },
+  {
+    dir: File.join(repo_root, "examples", "museterm-pet-gummy-bunny"),
+    files: ["package.json", "web/index.html"] + pet_sprites
+  },
+  {
+    dir: File.join(repo_root, "examples", "museterm-paste-history"),
+    files: [
+      "package.json",
+      "src/index.ts",
+      "src/helpers.ts",
+      "src/types.ts",
+      "web/index.html",
+      "web/app.js",
+      "web/styles.css"
+    ]
+  },
+  {
+    dir: File.join(repo_root, "examples", "museterm-tetris"),
+    files: [
+      "package.json",
+      "web/index.html",
+      "web/assets/index-BOy7_k0a.css",
+      "web/assets/index-Cn3lgK6C.js"
+    ]
+  },
+  {
+    dir: File.join(repo_root, "examples", "museterm-arcade"),
+    files: [
+      "package.json",
+      "web/index.html",
+      "web/assets/index-D_m_74di.css",
+      "web/assets/index-HjViHO82.js",
+      "web/assets/coastal-lighthouse-YRudbdM-.webp",
+      "web/assets/moonlit-greenhouse-BkaCqT1X.webp",
+      "web/assets/mountain-railway-B7VCKCse.webp"
+    ]
+  }
 ]
 
-FileUtils.rm_rf(output_root)
 FileUtils.mkdir_p(output_root)
 
-bundled_sources.each do |source_dir|
+bundled_specs.each do |spec|
+  source_dir = spec[:dir]
   package_path = File.join(source_dir, "package.json")
   abort("missing bundled plugin manifest: #{package_path}") unless File.file?(package_path)
 
   manifest = JSON.parse(File.read(package_path))
   package_id = manifest["name"]
-  entry = manifest.dig("museterm", "entry")
-  abort("invalid bundled plugin manifest in #{package_path}") if package_id.to_s.empty? || entry.to_s.empty?
-
-  entry_source = File.join(source_dir, entry)
-  abort("missing compiled plugin entry: #{entry_source}") unless File.file?(entry_source)
+  abort("invalid bundled plugin manifest in #{package_path}") if package_id.to_s.empty?
 
   dir_name = package_id.gsub("/", "__")
   dest_dir = File.join(output_root, dir_name)
-  dest_entry = File.join(dest_dir, entry)
 
-  FileUtils.mkdir_p(File.dirname(dest_entry))
-  FileUtils.cp(package_path, File.join(dest_dir, "package.json"))
-  FileUtils.cp(entry_source, dest_entry)
+  spec[:files].each do |rel_path|
+    abort("unsafe bundled plugin relative path: #{rel_path}") if rel_path.start_with?("/") || rel_path.include?("..")
+    src = File.join(source_dir, rel_path)
+    abort("missing bundled plugin asset: #{src}") unless File.file?(src)
+    dst = File.join(dest_dir, rel_path)
+    FileUtils.mkdir_p(File.dirname(dst))
+    FileUtils.cp(src, dst)
+  end
 end

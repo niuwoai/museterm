@@ -1,0 +1,39 @@
+{
+  "name": "@niuwoai/museterm-arcade",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Classic Arcade collection (10 retro mini games) ported from Xedit",
+  "museterm": {
+    "schemaVersion": 1,
+    "engines": {
+      "museterm": ">=1.274.0"
+    },
+    "defaultEnabled": true,
+    "displayName": {
+      "en": "Classic Arcade",
+      "zh-Hans": "经典游戏厅"
+    },
+    "description": {
+      "en": "10 retro mini games (Snake, Breakout, 2048, Minesweeper, Pong, Tetris, Marble, Memory, Jigsaw, Onet) in a resizable right sidebar.",
+      "zh-Hans": "内置 10 款经典小游戏（贪吃蛇、打砖块、2048、扫雷、乒乓球、俄罗斯方块、弹珠、记忆翻牌、拼图、连连看），在右侧边栏随时开玩。"
+    },
+    "permissions": [
+      "sidecar.panel"
+    ],
+    "sidecarPanels": [
+      {
+        "id": "arcade",
+        "title": {
+          "en": "Classic Arcade",
+          "zh-Hans": "经典游戏厅"
+        },
+        "symbol": "gamecontroller.fill",
+        "kind": "webview",
+        "webEntry": "web/index.html",
+        "minWidth": 560,
+        "defaultWidth": 640,
+        "priority": 90
+      }
+    ]
+  }
+}

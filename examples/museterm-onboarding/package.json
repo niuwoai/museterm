@@ -1,0 +1,42 @@
+{
+  "name": "@niuwoai/museterm-onboarding",
+  "version": "1.0.0",
+  "description": "Interactive first-minute onboarding guide plugin for MuseTerm: configure AI, try AI command assistance, and explore plugins without bloating core code.",
+  "license": "MIT",
+  "private": true,
+  "museterm": {
+    "schemaVersion": 1,
+    "engines": {
+      "museterm": ">=1.274.0"
+    },
+    "defaultEnabled": true,
+    "displayName": {
+      "en": "Interactive Onboarding Guide",
+      "zh-Hans": "新手交互引导"
+    },
+    "description": {
+      "en": "Hands-on quickstart for configuring AI, trying natural-language commands, and installing plugins.",
+      "zh-Hans": "手把手体验配置 AI、自然语言生成命令与安装插件的交互式新手引导。"
+    },
+    "permissions": [
+      "ui.modal",
+      "app.guide",
+      "storage"
+    ],
+    "modalSurfaces": [
+      {
+        "id": "quickstart",
+        "title": {
+          "en": "MuseTerm Quickstart",
+          "zh-Hans": "MuseTerm 新手引导"
+        },
+        "symbol": "sparkles",
+        "webEntry": "web/index.html",
+        "width": 860,
+        "height": 560,
+        "autoOpenOnFirstLaunch": true,
+        "priority": 320
+      }
+    ]
+  }
+}

@@ -862,6 +862,91 @@ final class MCPTransportFramingTests: XCTestCase {
         return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
     }
 
+    func testMCPListTabsReturnsShortIDAndToolsResolveShortID() throws {
+        let tabUUID = UUID()
+        let shortID = TabShortID.encode(tabUUID)
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+        let toolsDir = fixture.root.appendingPathComponent("Library/Application Support/MuseTerm/Tools")
+        let state: [String: Any] = [
+            "schemaVersion": 1,
+            "app": "MuseTerm",
+            "version": "test",
+            "snapshotSequence": 11,
+            "selectedTabID": tabUUID.uuidString,
+            "tabs": [[
+                "id": tabUUID.uuidString,
+                "shortID": shortID,
+                "index": 1,
+                "title": "prod-api",
+                "isSelected": true,
+                "state": "running",
+                "screen": "ready-from-\(shortID)\n",
+                "history": "history-\(shortID)\n",
+                "commandDiagnostics": ["schemaVersion": 1, "failedCommandCount": 0],
+                "commandBlocks": []
+            ]]
+        ]
+        try JSONSerialization.data(withJSONObject: state).write(to: toolsDir.appendingPathComponent("state.json"))
+
+        let listCall: [String: Any] = [
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": ["name": "list_tabs", "arguments": [:] as [String: Any]]
+        ]
+        let screenCall: [String: Any] = [
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": ["name": "read_screen", "arguments": ["tab": shortID.uppercased()]]
+        ]
+        let takeoverCall: [String: Any] = [
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": ["name": "takeover_tab", "arguments": ["tab": "#\(shortID)"]]
+        ]
+        let sendTextCall: [String: Any] = [
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": ["name": "send_text", "arguments": ["tab": shortID, "text": "pwd", "submit": true] as [String: Any]]
+        ]
+
+        var input = newlineFramed(initializeMessage)
+        input += newlineFramed(listCall)
+        input += newlineFramed(screenCall)
+        input += newlineFramed(takeoverCall)
+        input += newlineFramed(sendTextCall)
+
+        var capturedTabs: [String] = []
+        let raw = try runMCPRaw(scriptURL: fixture.scriptURL, home: fixture.root, input: input) { request in
+            if let tab = request["tab"] as? String { capturedTabs.append(tab) }
+            return [
+                "schemaVersion": 1,
+                "app": "MuseTerm",
+                "version": "test",
+                "id": request["id"] as? String ?? "",
+                "ok": true,
+                "snapshotSequence": 11,
+                "action": request["action"] as? String ?? "",
+                "tabID": tabUUID.uuidString,
+                "message": "ok"
+            ]
+        }
+
+        let replies = try newlineFramedResponses(raw)
+        XCTAssertEqual(replies.count, 5)
+
+        let listResult = try XCTUnwrap(replies[1]["result"] as? [String: Any])
+        let listContent = try XCTUnwrap(listResult["content"] as? [[String: Any]])
+        let listText = try XCTUnwrap(listContent.first?["text"] as? String)
+        let listedTabs = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(listText.utf8)) as? [[String: Any]])
+        XCTAssertEqual(listedTabs.first?["shortID"] as? String, shortID)
+
+        let screenResult = try XCTUnwrap(replies[2]["result"] as? [String: Any])
+        let screenContent = try XCTUnwrap(screenResult["content"] as? [[String: Any]])
+        XCTAssertEqual(screenContent.first?["text"] as? String, "ready-from-\(shortID)\n")
+
+        XCTAssertNil(replies[3]["error"], "takeover_tab should resolve 4-char shortID to canonical UUID")
+        XCTAssertNil(replies[4]["error"], "send_text should resolve 4-char shortID to canonical UUID")
+        XCTAssertEqual(capturedTabs, [tabUUID.uuidString, tabUUID.uuidString, tabUUID.uuidString])
+    }
+
     private func runMCPRaw(scriptURL: URL, home: URL, input: Data, controlOnly: Bool = false,
                            answer: (([String: Any]) throws -> [String: Any])? = nil) throws -> String {
         let process = Process()
@@ -874,6 +959,16 @@ final class MCPTransportFramingTests: XCTestCase {
         process.environment = ["HOME": home.path, "PATH": path]
         process.standardInput = stdin
         process.standardOutput = stdout
+        var stdoutChunks = Data()
+        let stdoutQueue = DispatchQueue(label: "museterm.test.mcp.stdout.\(UUID().uuidString)")
+        stdout.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+            } else {
+                stdoutQueue.sync { stdoutChunks.append(chunk) }
+            }
+        }
         try process.run()
         stdin.fileHandleForWriting.write(input)
         try stdin.fileHandleForWriting.close()
@@ -894,10 +989,18 @@ final class MCPTransportFramingTests: XCTestCase {
                 Thread.sleep(forTimeInterval: 0.01)
             }
             XCTAssertFalse(process.isRunning, "Mobile helper finished the fixture requests")
-            if process.isRunning { return "" }
+            if process.isRunning {
+                stdout.fileHandleForReading.readabilityHandler = nil
+                return ""
+            }
         }
-        let data = stdout.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
+        stdout.fileHandleForReading.readabilityHandler = nil
+        let remaining = stdout.fileHandleForReading.readDataToEndOfFile()
+        let data = stdoutQueue.sync { () -> Data in
+            stdoutChunks.append(remaining)
+            return stdoutChunks
+        }
         return String(decoding: data, as: UTF8.self)
     }
 

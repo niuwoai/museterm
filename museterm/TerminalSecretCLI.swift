@@ -183,8 +183,7 @@ def secret_run_in_tab_tool(args)
   raise "invalid_secret_command" unless args.is_a?(Hash)
   allowed = %w[tab command bindings submit purpose]
   raise "invalid_secret_command" unless (args.keys - allowed).empty?
-  tab = args["tab"].to_s.strip
-  raise "Use an explicit tab UUID from list_tabs for secret_run_in_tab." unless tab.match?(/\A[0-9a-fA-F-]{36}\z/)
+  tab = resolve_explicit_tab_uuid(args["tab"].to_s.strip)
   command = args["command"]
   raise "invalid_secret_command" unless command.is_a?(String) && !command.empty? && command.bytesize <= 16_384 && !command.include?("\0")
   raw_bindings = args["bindings"]

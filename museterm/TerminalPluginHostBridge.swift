@@ -1,23 +1,36 @@
+import AppKit
 import Foundation
 
-/// Host Capabilities Bridge for Sidecar plugins.
+extension Notification.Name {
+    static let openPluginModal = Notification.Name("museTermOpenPluginModal")
+    static let closePluginModal = Notification.Name("museTermClosePluginModal")
+    static let openSessionTunnelSheet = Notification.Name("museTermOpenSessionTunnelSheet")
+}
+
+/// Host Capabilities Bridge for Sidecar, Modal, and Desktop Stage plugins.
 /// Enforces per-plugin permissions and keeps all API keys, secrets, and PTY write gates
 /// strictly inside the Swift host process.
 @MainActor
 final class TerminalPluginHostBridge {
     weak var workspace: TerminalWorkspace?
     weak var preferences: TerminalPreferences?
+    let pasteHistory: TerminalPasteHistory
 
-    init(workspace: TerminalWorkspace? = nil, preferences: TerminalPreferences? = nil) {
+    init(
+        workspace: TerminalWorkspace? = nil,
+        preferences: TerminalPreferences? = nil,
+        pasteHistory: TerminalPasteHistory = .shared
+    ) {
         self.workspace = workspace
         self.preferences = preferences
+        self.pasteHistory = pasteHistory
     }
 
     func handleRPC(
         method: String,
         params: [String: Any],
         plugin: TerminalPlugin,
-        session: TerminalPluginSidecarSession
+        session: TerminalPluginSidecarSession? = nil
     ) async throws -> [String: Any] {
         switch method {
         case "host.ai.listProviders":
@@ -26,7 +39,131 @@ final class TerminalPluginHostBridge {
 
         case "host.ai.streamChat":
             try requirePermission("ai.chat", on: plugin)
+            guard let session else {
+                throw TerminalPluginError.failed("Streaming AI chat requires an active sidecar session")
+            }
             return try await streamChat(params: params, session: session)
+
+        case "host.app.getGuideState":
+            try requirePermission("app.guide", on: plugin)
+            return guideStatePayload()
+
+        case "host.ui.openSettings":
+            try requirePermission("app.guide", on: plugin)
+            openSettings(tabName: params["tab"] as? String)
+            return ["ok": true]
+
+        case "host.ui.openAIAssistant":
+            try requirePermission("app.guide", on: plugin)
+            let prompt = (params["prompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            openAIAssistant(prompt: prompt)
+            return ["ok": true]
+
+        case "host.ui.openPluginCenter":
+            try requirePermission("app.guide", on: plugin)
+            openSettings(tabName: "plugins")
+            return ["ok": true]
+
+        case "host.ui.openCommandPalette":
+            try requirePermission("app.guide", on: plugin)
+            activateMainWindow()
+            NotificationCenter.default.post(name: .showCommandPalette, object: nil)
+            return ["ok": true]
+
+        case "host.ui.openSessionTunnel":
+            try requirePermission("app.guide", on: plugin)
+            activateMainWindow()
+            NotificationCenter.default.post(name: .closePluginModal, object: nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                NotificationCenter.default.post(name: .openSessionTunnelSheet, object: nil)
+            }
+            return ["ok": true]
+
+        case "host.ui.openFileTransfer":
+            try requirePermission("app.guide", on: plugin)
+            activateMainWindow()
+            NotificationCenter.default.post(name: .closePluginModal, object: nil)
+            preferences?.setSidebarSection(.fileTransfer, visible: true)
+            preferences?.setSidebarSection(.fileTransfer, expanded: true)
+            PluginUIEventBus.shared.emitFileTransferUsed()
+            return ["ok": true]
+
+        case "host.ui.startRecording":
+            try requirePermission("app.guide", on: plugin)
+            activateMainWindow()
+            NotificationCenter.default.post(name: .closePluginModal, object: nil)
+            preferences?.setSidebarSection(.shortcuts, visible: true)
+            preferences?.setSidebarSection(.shortcuts, expanded: true)
+            if let tab = workspace?.selectedTab, !tab.isRecording {
+                workspace?.startRecordingSelectedTab()
+            } else {
+                PluginUIEventBus.shared.emitRecordingUsed()
+            }
+            return ["ok": true]
+
+        case "host.willdeep.status":
+            try requirePermission("app.guide", on: plugin)
+            return await willdeepStatusPayload()
+
+        case "host.willdeep.chat":
+            try requirePermission("app.guide", on: plugin)
+            return try await willdeepChatPayload(params: params)
+
+        case "host.willdeep.cancel":
+            try requirePermission("app.guide", on: plugin)
+            PluginWillDeepChatService.shared.cancelActiveChat()
+            return ["ok": true]
+
+        case "host.ui.focusTab":
+            try requirePermission("app.guide", on: plugin)
+            let tabIDString = (params["tabID"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let focused = focusTab(idString: tabIDString)
+            return ["ok": focused]
+
+        case "host.ui.openModal":
+            guard plugin.permissions.contains("ui.modal") || plugin.permissions.contains("app.guide") else {
+                throw TerminalPluginError.missingPermission("ui.modal")
+            }
+            let targetPluginID = (params["pluginID"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let targetSurfaceID = (params["surfaceID"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let opened = openModal(pluginID: targetPluginID, surfaceID: targetSurfaceID)
+            return ["ok": opened]
+
+        case "host.ui.closeModal":
+            try requirePermission("ui.modal", on: plugin)
+            let handoffToPet = (params["handoffToPet"] as? Bool) ?? false
+            let remainingSteps = (params["remainingSteps"] as? Int) ?? 0
+            NotificationCenter.default.post(
+                name: .closePluginModal,
+                object: nil,
+                userInfo: ["handoffToPet": handoffToPet, "remainingSteps": remainingSteps]
+            )
+            return ["ok": true]
+
+        case "host.ui.setQuietMode":
+            guard plugin.permissions.contains("ui.stage") || plugin.permissions.contains("app.guide") else {
+                throw TerminalPluginError.missingPermission("ui.stage")
+            }
+            if let hidden = params["hidden"] as? Bool {
+                PluginGuidePreferences.shared.stageHidden = hidden
+            }
+            if let minutes = params["minutes"] as? Int {
+                PluginGuidePreferences.shared.setQuiet(minutes: minutes)
+            }
+            return [
+                "ok": true,
+                "isQuiet": PluginGuidePreferences.shared.isQuietActive,
+                "hidden": PluginGuidePreferences.shared.stageHidden,
+            ]
+
+        case "host.ui.celebrate":
+            try requirePermission("app.guide", on: plugin)
+            let markCompleted = (params["markCompleted"] as? Bool) ?? false
+            if markCompleted {
+                PluginGuidePreferences.shared.hasCelebratedAllTodos = true
+            }
+            PluginCelebrationOverlay.shared.triggerConfetti()
+            return ["ok": true]
 
         case "host.terminal.getContext":
             try requirePermission("terminal.read_context", on: plugin)
@@ -71,6 +208,23 @@ final class TerminalPluginHostBridge {
             var store = loadStorage(for: plugin.id)
             store.removeValue(forKey: key)
             try saveStorage(store, for: plugin.id)
+            return ["ok": true]
+
+        case "host.pasteHistory.list":
+            try requirePermission("paste.history", on: plugin)
+            return try pasteHistoryListPayload(params: params)
+
+        case "host.pasteHistory.getText":
+            try requirePermission("paste.history", on: plugin)
+            return try pasteHistoryTextPayload(params: params)
+
+        case "host.pasteHistory.getImage":
+            try requirePermission("paste.history", on: plugin)
+            return try pasteHistoryImagePayload(params: params)
+
+        case "host.pasteHistory.clear":
+            try requirePermission("paste.history", on: plugin)
+            pasteHistory.clear()
             return ["ok": true]
 
         default:
@@ -268,9 +422,325 @@ final class TerminalPluginHostBridge {
         try TerminalToolPrivateWriter.write(data, to: url)
     }
 
+    // MARK: - Paste History
+
+    private func pasteHistoryListPayload(params: [String: Any]) throws -> [String: Any] {
+        let offset = (params["offset"] as? Int) ?? 0
+        let limit = (params["limit"] as? Int) ?? TerminalPasteHistory.defaultPageLimit
+        let kind: TerminalPasteHistory.Kind?
+        if let rawKind = params["kind"] as? String, !rawKind.isEmpty {
+            guard let parsed = TerminalPasteHistory.Kind(rawValue: rawKind) else {
+                throw TerminalPluginError.invalidResponse("Invalid paste history kind: \(rawKind)")
+            }
+            kind = parsed
+        } else {
+            kind = nil
+        }
+
+        let page = pasteHistory.list(offset: offset, limit: limit, kind: kind)
+        let items: [[String: Any]] = page.items.map { item in
+            var dict: [String: Any] = [
+                "id": item.id,
+                "kind": item.kind.rawValue,
+                "timestamp": item.timestamp,
+                "byteCount": item.byteCount,
+            ]
+            switch item.kind {
+            case .text:
+                dict["preview"] = item.preview ?? ""
+                dict["truncated"] = item.truncated
+            case .image:
+                dict["imageFilename"] = item.imageFilename ?? ""
+                if let width = item.imageWidth { dict["width"] = width }
+                if let height = item.imageHeight { dict["height"] = height }
+            }
+            return dict
+        }
+        return [
+            "items": items,
+            "total": page.total,
+            "offset": page.offset,
+            "limit": page.limit,
+            "hasMore": page.hasMore,
+        ]
+    }
+
+    private func pasteHistoryTextPayload(params: [String: Any]) throws -> [String: Any] {
+        guard let id = (params["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !id.isEmpty else {
+            throw TerminalPluginError.invalidResponse("Missing id")
+        }
+        guard let entry = pasteHistory.textEntry(id: id) else {
+            return ["found": false, "text": NSNull()]
+        }
+        return [
+            "found": true,
+            "id": entry.id,
+            "text": entry.text ?? "",
+            "byteCount": entry.byteCount,
+            "truncated": entry.truncated ?? false,
+            "timestamp": entry.timestamp,
+        ]
+    }
+
+    private func pasteHistoryImagePayload(params: [String: Any]) throws -> [String: Any] {
+        guard let id = (params["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !id.isEmpty else {
+            throw TerminalPluginError.invalidResponse("Missing id")
+        }
+        guard let resolved = pasteHistory.imageEntry(id: id) else {
+            return ["found": false, "path": NSNull()]
+        }
+        let secretPath = MuseTermLocalSecretStore.defaultDirectory.standardizedFileURL.path
+        let resolvedPath = resolved.fileURL.standardizedFileURL.path
+        guard resolvedPath != secretPath, !resolvedPath.hasPrefix(secretPath + "/") else {
+            throw TerminalPluginError.failed("Paste history image path overlaps secret directory")
+        }
+        var payload: [String: Any] = [
+            "found": true,
+            "id": resolved.entry.id,
+            "filename": resolved.entry.imageFilename ?? resolved.fileURL.lastPathComponent,
+            "path": resolvedPath,
+            "mimeType": "image/png",
+            "byteCount": resolved.entry.byteCount,
+            "timestamp": resolved.entry.timestamp,
+        ]
+        if let width = resolved.entry.imageWidth { payload["width"] = width }
+        if let height = resolved.entry.imageHeight { payload["height"] = height }
+        return payload
+    }
+
     private func requirePermission(_ permission: String, on plugin: TerminalPlugin) throws {
         guard plugin.permissions.contains(permission) else {
             throw TerminalPluginError.missingPermission(permission)
         }
+    }
+
+    // MARK: - Guide State & Safe Native UI Navigation (zero secret exposure)
+
+    func guideStatePayload() -> [String: Any] {
+        let store = TerminalPluginStore.shared
+        let guidePrefs = PluginGuidePreferences.shared
+        let aiConfigured: Bool
+        let activeProvider: String
+        let activeProviderName: String
+        let activeModel: String
+        let skinDict: [String: Any]
+        if let preferences {
+            aiConfigured = AIProviderKind.allCases.contains { kind in
+                if kind.isLocalProvider {
+                    return preferences.aiProvider == kind
+                }
+                return !preferences.loadAIAPIKey(for: kind).isEmpty
+            }
+            activeProvider = preferences.aiProvider.rawValue
+            activeProviderName = preferences.aiProvider.name
+            activeModel = preferences.aiModel.isEmpty ? preferences.aiProvider.defaultModel : preferences.aiModel
+            skinDict = PluginSkinTokens.dictionary(for: preferences.skin)
+        } else {
+            aiConfigured = false
+            activeProvider = ""
+            activeProviderName = ""
+            activeModel = ""
+            skinDict = PluginSkinTokens.dictionary(for: .seaSalt)
+        }
+        let installedPlugins = store.plugins
+        let enabledPlugins = installedPlugins.filter(\.enabled)
+        let extraPlugins = enabledPlugins.filter { !$0.isBundled || !$0.defaultEnabled }
+        let activeTabKind: String
+        if let tab = workspace?.selectedTab {
+            switch tab.launchConfiguration {
+            case .ssh: activeTabKind = "ssh"
+            default: activeTabKind = "local"
+            }
+        } else {
+            activeTabKind = "none"
+        }
+        let hasEnabledOnboarding = store.enabledModalSurfaces().isEmpty == false
+        let locale = Locale.preferredLanguages.first ?? "zh-Hans"
+        return [
+            "aiConfigured": aiConfigured,
+            "activeProvider": activeProvider,
+            "activeProviderName": activeProviderName,
+            "activeModel": activeModel,
+            "installedPluginCount": installedPlugins.count,
+            "enabledPluginCount": enabledPlugins.count,
+            "enabledExtraPluginCount": extraPlugins.count,
+            "hasUsedAICommand": guidePrefs.hasUsedAICommand,
+            "hasUsedPalette": guidePrefs.hasUsedPalette,
+            "hasUsedSessionTunnel": guidePrefs.hasUsedSessionTunnel,
+            "hasUsedFileTransfer": guidePrefs.hasUsedFileTransfer,
+            "hasUsedRecording": guidePrefs.hasUsedRecording,
+            "hasCustomizedSkin": guidePrefs.hasCustomizedSkin,
+            "hasCelebratedAllTodos": guidePrefs.hasCelebratedAllTodos,
+            "activeTabKind": activeTabKind,
+            "hasOnboardingSurface": hasEnabledOnboarding,
+            "isQuiet": guidePrefs.isQuietActive,
+            "quietUntil": guidePrefs.stageQuietUntil.map { Int($0.timeIntervalSince1970 * 1000) } ?? NSNull(),
+            "locale": locale,
+            "appVersion": AppVersion.displayValue,
+            "skin": skinDict,
+        ]
+    }
+
+    private func activateMainWindow() {
+        _ = TerminalMainWindowRegistry.shared.reopenHiddenWindowIfNeeded()
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    private func openSettings(tabName: String?) {
+        guard let preferences else { return }
+        let tab: SettingsTab
+        switch tabName?.lowercased() {
+        case "ai": tab = .ai
+        case "plugins": tab = .plugins
+        case "appearance": tab = .appearance
+        case "notifications": tab = .notifications
+        default: tab = .appearance
+        }
+        SettingsWindowOpener.open(preferences: preferences, tab: tab)
+    }
+
+    private func openAIAssistant(prompt: String?) {
+        activateMainWindow()
+        NotificationCenter.default.post(name: .closePluginModal, object: nil)
+        var userInfo: [String: Any] = [:]
+        if let prompt, !prompt.isEmpty {
+            userInfo["prompt"] = String(prompt.prefix(300))
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            NotificationCenter.default.post(name: .showAICommandAssistant, object: nil, userInfo: userInfo)
+        }
+    }
+
+    private func focusTab(idString: String) -> Bool {
+        activateMainWindow()
+        guard let workspace else { return false }
+        if let uuid = UUID(uuidString: idString),
+           let tab = workspace.tabs.first(where: { $0.id == uuid }) {
+            workspace.select(tab)
+            return true
+        }
+        if let shortID = TabShortID.normalizedCandidate(idString) {
+            let matches = workspace.tabs.filter { $0.shortID == shortID }
+            if matches.count == 1, let tab = matches.first {
+                workspace.select(tab)
+                return true
+            }
+        }
+        return false
+    }
+
+    private func openModal(pluginID: String?, surfaceID: String?) -> Bool {
+        let surfaces = TerminalPluginStore.shared.enabledModalSurfaces()
+        let resolved: (plugin: TerminalPlugin, surface: TerminalPluginModalSurface)?
+        if let pluginID, !pluginID.isEmpty {
+            resolved = surfaces.first { entry in
+                entry.plugin.id == pluginID && (surfaceID == nil || surfaceID?.isEmpty == true || entry.surface.id == surfaceID)
+            }
+        } else {
+            resolved = surfaces.first
+        }
+        guard let target = resolved else { return false }
+        activateMainWindow()
+        NotificationCenter.default.post(
+            name: .openPluginModal,
+            object: nil,
+            userInfo: ["pluginID": target.plugin.id, "surfaceID": target.surface.id]
+        )
+        return true
+    }
+
+    // MARK: - Local WillDeep Chat Bridge (no pairing needed; requires local `willdeep` CLI)
+
+    private func willdeepStatusPayload() async -> [String: Any] {
+        let status = await PluginWillDeepChatService.shared.status()
+        let profiles: [[String: Any]] = status.profiles.map { p in
+            [
+                "name": p.name,
+                "provider": p.provider,
+                "api": p.api,
+                "model": p.model,
+                "isDefault": p.isDefault,
+            ]
+        }
+        let tabs: [[String: Any]] = (workspace?.tabs ?? []).map { tab in
+            let kind: String
+            switch tab.launchConfiguration {
+            case .ssh: kind = "ssh"
+            default: kind = "local"
+            }
+            return [
+                "id": tab.id.uuidString,
+                "shortID": tab.shortID,
+                "title": TerminalSecretBoundary.redact(tab.tabTitle),
+                "targetKind": kind,
+                "workingDirectory": tab.currentDirectory.map(TerminalSecretBoundary.redact) ?? "",
+                "agent": tab.agentStatus?.kind.rawValue ?? "",
+                "isSelected": tab.id == workspace?.selectedID,
+            ]
+        }
+        return [
+            "installed": status.installed,
+            "version": status.version ?? "",
+            "profiles": profiles,
+            "tabs": tabs,
+        ]
+    }
+
+    private func willdeepChatPayload(params: [String: Any]) async throws -> [String: Any] {
+        let message = (params["message"] as? String) ?? ""
+        let profile = (params["profile"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = (params["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sessionID = (params["sessionID"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawRequestedTab = (params["tabID"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetTab: TerminalSession? = {
+            if let raw = rawRequestedTab, !raw.isEmpty {
+                if let uuid = UUID(uuidString: raw),
+                   let exact = workspace?.tabs.first(where: { $0.id == uuid }) {
+                    return exact
+                }
+                if let shortID = TabShortID.normalizedCandidate(raw) {
+                    let matches = (workspace?.tabs ?? []).filter { $0.shortID == shortID }
+                    if matches.count == 1 { return matches.first }
+                }
+            }
+            return workspace?.selectedTab
+        }()
+        let cwd = targetTab?.currentDirectory
+        var contextLines: [String] = []
+        if let tab = targetTab {
+            let kind: String
+            switch tab.launchConfiguration {
+            case .ssh: kind = "ssh"
+            default: kind = "local"
+            }
+            contextLines.append("Target tab: \(TerminalSecretBoundary.redact(tab.tabTitle)) (shortID=\(tab.shortID), uuid=\(tab.id.uuidString), kind=\(kind), dir=\(TerminalSecretBoundary.redact(tab.currentDirectory ?? "")), agent=\(tab.agentStatus?.kind.rawValue ?? "none"))")
+        }
+        if let tabs = workspace?.tabs, !tabs.isEmpty {
+            let summary = tabs.prefix(12).map {
+                "\(TerminalSecretBoundary.redact($0.tabTitle))[shortID=\($0.shortID), uuid=\($0.id.uuidString)]"
+            }.joined(separator: ", ")
+            contextLines.append("Open MuseTerm tabs (\(tabs.count)): \(summary)")
+        }
+
+        let reply = try await PluginWillDeepChatService.shared.send(
+            message: message,
+            tabContextSummary: contextLines.joined(separator: "\n"),
+            workingDirectory: cwd,
+            profile: (profile?.isEmpty == false) ? profile : nil,
+            model: (model?.isEmpty == false) ? model : nil,
+            sessionID: (sessionID?.isEmpty == false) ? sessionID : nil
+        )
+        return [
+            "text": reply.text,
+            "sessionID": reply.sessionID ?? "",
+            "profile": reply.profile ?? "",
+            "model": reply.model ?? "",
+        ]
     }
 }

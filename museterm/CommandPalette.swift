@@ -349,11 +349,24 @@ struct CommandPaletteView: View {
                 action: .pluginSidecar(pluginID: entry.plugin.id, panelID: entry.panel.id)
             )
         }
-        items += workspace.tabs.map { tab in
+        items += pluginStore.enabledModalSurfaces().map { entry in
             CommandPaletteItem(
+                id: "plugin-modal:\(TerminalPluginStore.directoryName(for: entry.plugin.id)):\(entry.surface.id)",
+                title: entry.surface.title,
+                subtitle: entry.plugin.displayName,
+                kindTitle: L10n.string("plugin.kind"),
+                systemImage: entry.surface.symbol,
+                priority: min(entry.surface.priority, TerminalPluginCommand.maximumPriority),
+                action: .pluginModal(pluginID: entry.plugin.id, surfaceID: entry.surface.id)
+            )
+        }
+        items += workspace.tabs.map { tab in
+            let summary = tab.executionContext.displaySummary
+            let subtitle = summary.isEmpty ? "#\(tab.shortID)" : "#\(tab.shortID) · \(summary)"
+            return CommandPaletteItem(
                 id: "tab:\(tab.id.uuidString)",
                 title: tab.tabTitle,
-                subtitle: tab.executionContext.displaySummary,
+                subtitle: subtitle,
                 kindTitle: L10n.string("command_palette.kind.tab"),
                 systemImage: "rectangle.stack",
                 priority: 250,
@@ -483,6 +496,12 @@ struct CommandPaletteView: View {
                     name: .openPluginSidecar,
                     object: nil,
                     userInfo: ["pluginID": pluginID, "panelID": panelID]
+                )
+            case let .pluginModal(pluginID, surfaceID):
+                NotificationCenter.default.post(
+                    name: .openPluginModal,
+                    object: nil,
+                    userInfo: ["pluginID": pluginID, "surfaceID": surfaceID]
                 )
             }
             close()
@@ -616,6 +635,7 @@ private struct CommandPaletteItem: Identifiable {
         case learned(String)
         case plugin(pluginID: String, commandID: String)
         case pluginSidecar(pluginID: String, panelID: String)
+        case pluginModal(pluginID: String, surfaceID: String)
     }
 }
 

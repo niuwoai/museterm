@@ -269,6 +269,10 @@ final class TerminalPreferences: ObservableObject {
         didSet {
             defaults.set(skin.rawValue, forKey: Keys.skin)
             synchronizeActiveCustomSkin()
+            let current = skin
+            Task { @MainActor in
+                PluginUIEventBus.shared.emitSkinChanged(current)
+            }
         }
     }
     @Published private(set) var customSkins: [CustomTerminalSkin] {
@@ -741,7 +745,14 @@ final class TerminalPreferences: ObservableObject {
             serviceName: Self.aiKeychainServiceName
         )) != nil
         objectWillChange.send()
-        return saved && !loadAIAPIKey().isEmpty
+        let ok = saved && !loadAIAPIKey().isEmpty
+        if ok {
+            let provider = aiProvider
+            Task { @MainActor in
+                PluginUIEventBus.shared.emitAIConfigured(provider: provider)
+            }
+        }
+        return ok
     }
 
     func clearAIAPIKey() {

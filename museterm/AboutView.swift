@@ -28,11 +28,22 @@ struct AboutView: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
 
-                        Link(destination: URL(string: "https://83d.me")!) {
-                            Label(L10n.string("settings.about.author_homepage"), systemImage: "link")
-                                .font(.subheadline.weight(.medium))
+                        HStack(spacing: 12) {
+                            Button {
+                                SomeIMUpdateController.shared.checkForUpdates()
+                            } label: {
+                                Label(L10n.string("someim.update.check"), systemImage: "arrow.triangle.2.circlepath")
+                                    .font(.subheadline.weight(.medium))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Link(destination: URL(string: "https://83d.me")!) {
+                                Label(L10n.string("settings.about.author_homepage"), systemImage: "link")
+                                    .font(.subheadline.weight(.medium))
+                            }
+                            .buttonStyle(.link)
                         }
-                        .buttonStyle(.link)
                     }
                 }
 

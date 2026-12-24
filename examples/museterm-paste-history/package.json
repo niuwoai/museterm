@@ -1,0 +1,162 @@
+{
+  "name": "@niuwoai/museterm-paste-history",
+  "version": "0.1.0",
+  "description": "MuseTerm Sidecar plugin for browsing, searching, previewing, and reusing terminal paste history (text and images).",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test"
+  },
+  "museterm": {
+    "schemaVersion": 1,
+    "runtime": "bun",
+    "engines": {
+      "museterm": ">=1.276.0"
+    },
+    "entry": "src/index.ts",
+    "displayName": {
+      "en": "Paste History",
+      "zh-Hans": "粘贴历史"
+    },
+    "description": {
+      "en": "Browse, search, preview, and reuse terminal text and image paste history.",
+      "zh-Hans": "浏览、搜索、预览并复用终端的文本与图片粘贴历史。"
+    },
+    "permissions": [
+      "sidecar.panel",
+      "paste.history",
+      "terminal.fill",
+      "storage"
+    ],
+    "preferences": [
+      {
+        "name": "default-filter",
+        "type": "dropdown",
+        "title": {
+          "en": "Default Filter",
+          "zh-Hans": "默认筛选"
+        },
+        "default": "all",
+        "data": [
+          {
+            "title": {
+              "en": "All",
+              "zh-Hans": "全部"
+            },
+            "value": "all"
+          },
+          {
+            "title": {
+              "en": "Text Only",
+              "zh-Hans": "仅文本"
+            },
+            "value": "text"
+          },
+          {
+            "title": {
+              "en": "Images Only",
+              "zh-Hans": "仅图片"
+            },
+            "value": "image"
+          },
+          {
+            "title": {
+              "en": "Pinned Only",
+              "zh-Hans": "仅置顶"
+            },
+            "value": "pinned"
+          }
+        ]
+      },
+      {
+        "name": "page-size",
+        "type": "dropdown",
+        "title": {
+          "en": "Items Per Page",
+          "zh-Hans": "每页加载条数"
+        },
+        "default": "50",
+        "data": [
+          {
+            "title": {
+              "en": "20 items",
+              "zh-Hans": "20 条"
+            },
+            "value": "20"
+          },
+          {
+            "title": {
+              "en": "50 items",
+              "zh-Hans": "50 条"
+            },
+            "value": "50"
+          },
+          {
+            "title": {
+              "en": "100 items",
+              "zh-Hans": "100 条"
+            },
+            "value": "100"
+          }
+        ]
+      },
+      {
+        "name": "auto-refresh-seconds",
+        "type": "dropdown",
+        "title": {
+          "en": "Auto-Refresh Interval",
+          "zh-Hans": "自动刷新间隔"
+        },
+        "default": "3",
+        "data": [
+          {
+            "title": {
+              "en": "Manual only",
+              "zh-Hans": "仅手动刷新"
+            },
+            "value": "0"
+          },
+          {
+            "title": {
+              "en": "Every 3 seconds",
+              "zh-Hans": "每 3 秒"
+            },
+            "value": "3"
+          },
+          {
+            "title": {
+              "en": "Every 5 seconds",
+              "zh-Hans": "每 5 秒"
+            },
+            "value": "5"
+          },
+          {
+            "title": {
+              "en": "Every 10 seconds",
+              "zh-Hans": "每 10 秒"
+            },
+            "value": "10"
+          }
+        ]
+      }
+    ],
+    "sidecarPanels": [
+      {
+        "id": "paste-history",
+        "title": {
+          "en": "Paste History",
+          "zh-Hans": "粘贴历史"
+        },
+        "symbol": "doc.on.clipboard",
+        "kind": "webview",
+        "export": "createPasteHistorySidecar",
+        "webEntry": "web/index.html",
+        "priority": 160
+      }
+    ]
+  },
+  "devDependencies": {
+    "bun-types": "^1.5.0"
+  }
+}

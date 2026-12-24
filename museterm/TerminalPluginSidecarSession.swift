@@ -64,6 +64,13 @@ final class TerminalPluginSidecarSession: ObservableObject {
 
     func start() async throws {
         guard !isRunning else { return }
+        if panel.isPureWebView {
+            // Pure-WebView sidecar panels (e.g. classic games) run directly in the sandboxed WebView
+            // without spawning any Bun/Node worker process.
+            isRunning = true
+            lastError = nil
+            return
+        }
         guard plugin.enabled else { throw TerminalPluginError.disabled(plugin.displayName) }
         guard plugin.permissions.contains("sidecar.panel") else {
             throw TerminalPluginError.missingPermission("sidecar.panel")
@@ -91,6 +98,9 @@ final class TerminalPluginSidecarSession: ObservableObject {
         let storageDir: URL? = plugin.permissions.contains("storage")
             ? TerminalPluginStore.shared.pluginDataDirectory(for: plugin.id)
             : nil
+        let pasteHistoryDir: URL? = plugin.permissions.contains("paste.history")
+            ? hostBridge?.pasteHistory.directory
+            : nil
 
         let runtimeArgs = TerminalPluginRuntime.inlineArguments(kind: resolved.kind, script: Self.sidecarBootstrap)
         let proc = Process()
@@ -102,7 +112,8 @@ final class TerminalPluginSidecarSession: ObservableObject {
                 temporaryDirectory: temp,
                 context: context,
                 runtimeExecutable: resolved.executableURL,
-                storageDirectory: storageDir
+                storageDirectory: storageDir,
+                pasteHistoryDirectory: pasteHistoryDir
             )
             try TerminalPluginSandbox.profile(for: paths).write(to: profileURL, atomically: true, encoding: .utf8)
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
@@ -524,6 +535,12 @@ final class TerminalPluginSidecarSession: ObservableObject {
         get: (key) => callHost("host.storage.get", { key }).then((r) => r?.value ?? null),
         set: (key, value) => callHost("host.storage.set", { key, value }).then(() => undefined),
         delete: (key) => callHost("host.storage.delete", { key }).then(() => undefined),
+      },
+      pasteHistory: {
+        list: (options = {}) => callHost("host.pasteHistory.list", options),
+        getText: (id) => callHost("host.pasteHistory.getText", { id }),
+        getImage: (id) => callHost("host.pasteHistory.getImage", { id }),
+        clear: () => callHost("host.pasteHistory.clear", {}).then(() => undefined),
       },
       ui: {
         postMessage: (msg) => send({ jsonrpc: "2.0", method: "ui.postMessage", params: msg }),

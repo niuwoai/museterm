@@ -56,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         PerformanceWatchdog.shared.stop()
+        PluginDesktopPetManager.shared.shutdown()
         // Closing the mobile-access gateway invalidates every temporary pairing
         // before the process exits.
         MobileLANGatewayManager.shared.shutdown()

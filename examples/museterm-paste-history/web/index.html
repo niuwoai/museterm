@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' file: 'unsafe-inline'; script-src 'self' file:; img-src 'self' file: data:;" />
+  <title>Paste History · 粘贴历史</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app">
+    <header class="toolbar">
+      <div class="toolbar-top">
+        <div class="toolbar-title">
+          <span class="title-main">粘贴历史</span>
+          <span class="title-sub">Paste History</span>
+        </div>
+        <div class="toolbar-actions">
+          <button id="refreshBtn" class="icon-btn" type="button" title="刷新 / Refresh" aria-label="Refresh">
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <path fill="currentColor" d="M13.65 2.35A7.96 7.96 0 0 0 8 0a8 8 0 1 0 7.73 10h-1.66A6.5 6.5 0 1 1 8 1.5c1.8 0 3.41.73 4.59 1.91L10.5 5.5H16V0l-2.35 2.35z"/>
+            </svg>
+          </button>
+          <button id="clearBtn" class="icon-btn danger-btn" type="button" title="清空历史 / Clear history" aria-label="Clear history">
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <path fill="currentColor" d="M6.5 1h3a.5.5 0 0 1 .5.5V2h3.5a.5.5 0 0 1 0 1h-.6l-.72 10.6A1.5 1.5 0 0 1 10.68 15H5.32a1.5 1.5 0 0 1-1.5-1.4L3.1 3h-.6a.5.5 0 0 1 0-1H6v-.5a.5.5 0 0 1 .5-.5zM4.1 3l.71 10.5a.5.5 0 0 0 .5.5h5.38a.5.5 0 0 0 .5-.5L11.9 3H4.1zm2.4 2a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-1 0v-6a.5.5 0 0 1 .5-.5zm3 0a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-1 0v-6a.5.5 0 0 1 .5-.5z"/>
+            </svg>
+            <span class="btn-label">清空</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="search-wrap">
+        <svg class="search-icon" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+          <path fill="currentColor" d="M11.74 10.34a6.5 6.5 0 1 0-1.4 1.4l3.86 3.86a1 1 0 0 0 1.4-1.4l-3.86-3.86zM6.5 11.5a5 5 0 1 1 0-10 5 5 0 0 1 0 10z"/>
+        </svg>
+        <input
+          id="searchInput"
+          class="search-input"
+          type="text"
+          placeholder="搜索内容、文件名、尺寸… / Search"
+          autocomplete="off"
+          spellcheck="false"
+          aria-label="Search paste history"
+        />
+        <button id="searchClearBtn" class="search-clear hidden" type="button" title="清除搜索 / Clear search" aria-label="Clear search">&times;</button>
+      </div>
+
+      <nav class="filter-tabs" role="tablist" aria-label="Filter paste history">
+        <button class="filter-tab active" type="button" role="tab" aria-selected="true" data-filter="all" title="全部 / All">
+          <span class="tab-label">All</span>
+          <span class="tab-count" data-count="all">0</span>
+        </button>
+        <button class="filter-tab" type="button" role="tab" aria-selected="false" data-filter="text" title="文本 / Text">
+          <span class="tab-label">Text</span>
+          <span class="tab-count" data-count="text">0</span>
+        </button>
+        <button class="filter-tab" type="button" role="tab" aria-selected="false" data-filter="image" title="图片 / Images">
+          <span class="tab-label">Images</span>
+          <span class="tab-count" data-count="image">0</span>
+        </button>
+        <button class="filter-tab" type="button" role="tab" aria-selected="false" data-filter="pinned" title="置顶 / Pinned">
+          <span class="tab-label">Pinned</span>
+          <span class="tab-count" data-count="pinned">0</span>
+        </button>
+      </nav>
+    </header>
+
+    <div id="errorBanner" class="error-banner hidden" role="alert">
+      <span id="errorBannerText" class="error-banner-text"></span>
+      <button id="errorBannerClose" class="banner-close" type="button" aria-label="Dismiss error">&times;</button>
+    </div>
+
+    <main id="listContainer" class="list-container">
+      <div id="loadingState" class="state-box">
+        <div class="spinner" aria-hidden="true"></div>
+        <div class="state-title">加载粘贴历史… / Loading…</div>
+      </div>
+
+      <div id="emptyState" class="state-box hidden">
+        <div class="empty-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="28" height="28">
+            <path fill="currentColor" opacity="0.55" d="M16 4h-1.18A3 3 0 0 0 12 2a3 3 0 0 0-2.82 2H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm-4-1a1 1 0 1 1 0 2 1 1 0 0 1 0-2zm4 17H8V6h1v2h6V6h1v14z"/>
+          </svg>
+        </div>
+        <div id="emptyStateTitle" class="state-title">暂无粘贴历史</div>
+        <div id="emptyStateDesc" class="state-desc">在终端粘贴文本或图片后会显示在这里</div>
+      </div>
+
+      <div id="listItems" class="list-items" role="list"></div>
+
+      <div id="loadMoreWrap" class="load-more-wrap hidden">
+        <button id="loadMoreBtn" class="load-more-btn" type="button">加载更多 / Load more</button>
+        <div id="scrollSentinel" class="scroll-sentinel" aria-hidden="true"></div>
+      </div>
+
+      <div id="listFooter" class="list-footer hidden"></div>
+    </main>
+  </div>
+
+  <!-- Text Detail Modal -->
+  <div id="textModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="textModalTitle">
+    <div class="modal-backdrop" data-close-modal="textModal"></div>
+    <div class="modal-dialog text-dialog">
+      <div class="modal-header">
+        <div class="modal-heading">
+          <h2 id="textModalTitle" class="modal-title">文本详情 · Text</h2>
+          <div id="textModalMeta" class="modal-meta"></div>
+        </div>
+        <button id="textModalClose" class="icon-btn" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div id="textModalBody" class="modal-body text-modal-body">
+        <div id="textModalLoading" class="modal-state hidden">
+          <div class="spinner" aria-hidden="true"></div>
+          <span>读取全文… / Loading…</span>
+        </div>
+        <div id="textModalError" class="modal-state error-text hidden"></div>
+        <pre id="textModalPre" class="detail-pre hidden"></pre>
+      </div>
+      <div class="modal-footer">
+        <button id="textModalFillBtn" class="btn btn-primary" type="button">填入终端 Fill</button>
+        <button id="textModalFillFirstLineBtn" class="btn hidden" type="button">填入首行 1st Line</button>
+        <button id="textModalCopyBtn" class="btn" type="button">复制 Copy</button>
+        <button id="textModalPinBtn" class="btn" type="button">置顶 Pin</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Image Lightbox Modal -->
+  <div id="imageLightbox" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="lightboxTitle">
+    <div class="modal-backdrop" data-close-modal="imageLightbox"></div>
+    <div class="modal-dialog lightbox-dialog">
+      <div class="modal-header">
+        <div class="modal-heading">
+          <h2 id="lightboxTitle" class="modal-title">图片预览 · Image</h2>
+          <div id="lightboxMeta" class="modal-meta"></div>
+        </div>
+        <button id="lightboxClose" class="icon-btn" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div id="lightboxStage" class="modal-body lightbox-stage">
+        <div id="lightboxLoading" class="modal-state hidden">
+          <div class="spinner" aria-hidden="true"></div>
+          <span>加载原图… / Loading image…</span>
+        </div>
+        <div id="lightboxError" class="modal-state error-text hidden"></div>
+        <img id="lightboxImg" class="lightbox-img hidden" alt="Pasted image preview" />
+      </div>
+      <div class="modal-footer">
+        <button id="lightboxFillPathBtn" class="btn btn-primary" type="button">填入路径 Fill Path</button>
+        <button id="lightboxPinBtn" class="btn" type="button">置顶 Pin</button>
+        <button id="lightboxZoomBtn" class="btn" type="button">100%</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Clear Confirmation Modal (in-DOM; WKWebView has no window.confirm UI delegate) -->
+  <div id="clearModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="clearModalTitle">
+    <div class="modal-backdrop" data-close-modal="clearModal"></div>
+    <div class="modal-dialog confirm-dialog">
+      <div class="modal-header">
+        <h2 id="clearModalTitle" class="modal-title">清空粘贴历史 · Clear History</h2>
+        <button id="clearModalClose" class="icon-btn" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body confirm-body">
+        <p class="confirm-text">确定要清空所有文本与图片粘贴历史吗？置顶标记也会一并清除。</p>
+        <p class="confirm-sub">Clear all text &amp; image paste history and pinned items? This cannot be undone.</p>
+      </div>
+      <div class="modal-footer">
+        <button id="clearCancelBtn" class="btn" type="button">取消 Cancel</button>
+        <button id="clearConfirmBtn" class="btn btn-danger" type="button">确认清空 Clear</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating Toast -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite">
+    <span id="toastText" class="toast-text"></span>
+    <button id="toastAction" class="toast-action hidden" type="button"></button>
+    <button id="toastClose" class="toast-close" type="button" aria-label="Dismiss">&times;</button>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

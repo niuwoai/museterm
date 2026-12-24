@@ -1,0 +1,42 @@
+{
+  "name": "@niuwoai/museterm-pet-gummy-bunny",
+  "version": "1.0.0",
+  "description": "Gummy Bunny desktop pet plugin for MuseTerm: floating companion for gentle reminders, agent approval alerts, and interactive terminal tips.",
+  "license": "MIT",
+  "private": true,
+  "museterm": {
+    "schemaVersion": 1,
+    "engines": {
+      "museterm": ">=1.274.0"
+    },
+    "defaultEnabled": true,
+    "displayName": {
+      "en": "Desktop Pet Companion",
+      "zh-Hans": "桌面宠物伴侣"
+    },
+    "description": {
+      "en": "Floating desktop companion with 26 selectable pets (Bear Hoodie Girl default), reminders, tips, and WillDeep AI chat.",
+      "zh-Hans": "全桌面悬浮宠物伴侣（默认熊耳妹，内置 26 款可选角色）：温和提醒审批与任务、新手引导与 WillDeep AI 对话。"
+    },
+    "permissions": [
+      "ui.stage",
+      "app.guide",
+      "storage"
+    ],
+    "stageWidgets": [
+      {
+        "id": "gummy-bunny",
+        "title": {
+          "en": "Desktop Pet",
+          "zh-Hans": "桌面宠物"
+        },
+        "symbol": "pawprint",
+        "webEntry": "web/index.html",
+        "defaultCorner": "bottomRight",
+        "width": 392,
+        "height": 550,
+        "priority": 300
+      }
+    ]
+  }
+}

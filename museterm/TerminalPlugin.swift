@@ -62,6 +62,7 @@ nonisolated struct TerminalPluginScreenProvider: Equatable, Sendable {
 
 /// A sidecar panel declared by a plugin manifest. Can render either via MuseTerm's
 /// native SwiftUI chat UI (`chat`) or a sandboxed local WebView (`webview`).
+/// Pure-WebView panels (`kind == .webview` with empty `exportName`) run without spawning a worker process.
 nonisolated struct TerminalPluginSidecarPanel: Identifiable, Equatable, Sendable {
     nonisolated enum Kind: String, Codable, Equatable, Sendable {
         case chat
@@ -74,6 +75,45 @@ nonisolated struct TerminalPluginSidecarPanel: Identifiable, Equatable, Sendable
     let kind: Kind
     let exportName: String
     let webEntry: String?
+    let priority: Int
+    var minWidth: Double? = nil
+    var defaultWidth: Double? = nil
+
+    var isPureWebView: Bool {
+        kind == .webview && exportName.isEmpty
+    }
+}
+
+/// A centered overlay modal surface declared by a plugin manifest (e.g. onboarding guide).
+/// Rendered in a sandboxed non-persistent WebView; third-party plugins cannot auto-open.
+nonisolated struct TerminalPluginModalSurface: Identifiable, Equatable, Sendable {
+    let id: String
+    let title: String
+    let symbol: String
+    let webEntry: String
+    let width: Double
+    let height: Double
+    let autoOpenOnFirstLaunch: Bool
+    let priority: Int
+}
+
+/// A floating desktop stage widget declared by a plugin manifest (e.g. interactive pet companion).
+/// Hosted in a transparent click-through NSPanel managed by MuseTerm core.
+nonisolated struct TerminalPluginStageWidget: Identifiable, Equatable, Sendable {
+    nonisolated enum Corner: String, Codable, Equatable, Sendable {
+        case bottomRight
+        case bottomLeft
+        case topRight
+        case topLeft
+    }
+
+    let id: String
+    let title: String
+    let symbol: String
+    let webEntry: String
+    let defaultCorner: Corner
+    let width: Double
+    let height: Double
     let priority: Int
 }
 
@@ -92,6 +132,9 @@ nonisolated struct TerminalPlugin: Identifiable, Equatable, Sendable {
     let autoRespondProviders: [TerminalPluginAutoRespondProvider]
     let keyRemaps: [TerminalPluginKeyRemap]
     let sidecarPanels: [TerminalPluginSidecarPanel]
+    let modalSurfaces: [TerminalPluginModalSurface]
+    let stageWidgets: [TerminalPluginStageWidget]
+    let defaultEnabled: Bool
     let suggestExport: String?
     let recordingExport: String?
     var enabled: Bool
@@ -124,6 +167,9 @@ nonisolated struct TerminalPlugin: Identifiable, Equatable, Sendable {
         autoRespondProviders: [TerminalPluginAutoRespondProvider],
         keyRemaps: [TerminalPluginKeyRemap] = [],
         sidecarPanels: [TerminalPluginSidecarPanel] = [],
+        modalSurfaces: [TerminalPluginModalSurface] = [],
+        stageWidgets: [TerminalPluginStageWidget] = [],
+        defaultEnabled: Bool = false,
         suggestExport: String?,
         recordingExport: String?,
         enabled: Bool,
@@ -144,6 +190,9 @@ nonisolated struct TerminalPlugin: Identifiable, Equatable, Sendable {
         self.autoRespondProviders = autoRespondProviders
         self.keyRemaps = keyRemaps
         self.sidecarPanels = sidecarPanels
+        self.modalSurfaces = modalSurfaces
+        self.stageWidgets = stageWidgets
+        self.defaultEnabled = defaultEnabled
         self.suggestExport = suggestExport
         self.recordingExport = recordingExport
         self.enabled = enabled

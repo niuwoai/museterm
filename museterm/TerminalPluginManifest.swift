@@ -6,7 +6,8 @@ enum TerminalPluginManifest {
     static let permissions = [
         "palette", "terminal.fill", "ai.suggest", "recording.observe",
         "agent.screen.read", "agent.auto_respond", "agent.key_remap",
-        "sidecar.panel", "ai.chat", "terminal.read_context", "playbook.draft", "storage",
+        "sidecar.panel", "ai.chat", "terminal.read_context", "playbook.draft", "storage", "paste.history",
+        "ui.modal", "ui.stage", "app.guide",
     ]
     private static let lifecycleScripts = ["preinstall", "install", "postinstall", "prepare"]
     private static let dependencyFields = ["dependencies", "devDependencies", "optionalDependencies"]
@@ -67,6 +68,11 @@ enum TerminalPluginManifest {
             .compactMap(keyRemap)
         let sidecarPanels = ((manifest["sidecarPanels"] as? [[String: Any]]) ?? [])
             .compactMap(sidecarPanel)
+        let modalSurfaces = ((manifest["modalSurfaces"] as? [[String: Any]]) ?? [])
+            .compactMap(modalSurface)
+        let stageWidgets = ((manifest["stageWidgets"] as? [[String: Any]]) ?? [])
+            .compactMap(stageWidget)
+        let defaultEnabled = (manifest["defaultEnabled"] as? Bool) ?? false
         let runtime = TerminalPluginRuntimePreference(
             rawValue: string(manifest["runtime"]).lowercased()
         ) ?? .auto
@@ -88,6 +94,9 @@ enum TerminalPluginManifest {
             autoRespondProviders: autoRespondProviders,
             keyRemaps: keyRemaps,
             sidecarPanels: sidecarPanels,
+            modalSurfaces: modalSurfaces,
+            stageWidgets: stageWidgets,
+            defaultEnabled: defaultEnabled,
             suggestExport: string(ai?["suggest"]),
             recordingExport: string(recording?["onFinished"]),
             entry: string(manifest["entry"])
@@ -103,10 +112,13 @@ enum TerminalPluginManifest {
         let allowed = Set([
             "schemaVersion", "engines", "entry", "runtime", "displayName", "description", "permissions",
             "commands", "preferences", "ai", "recording", "screenProviders", "autoRespondProviders",
-            "keyRemaps", "sidecarPanels",
+            "keyRemaps", "sidecarPanels", "modalSurfaces", "stageWidgets", "defaultEnabled",
         ])
         for key in manifest.keys where !allowed.contains(key) {
             issues.append(issue(root, "\u{4e0d}\u{80fd}\u{6709}\u{989d}\u{5916}\u{5b57}\u{6bb5} \(key)"))
+        }
+        if let rawDefaultEnabled = manifest["defaultEnabled"], !(rawDefaultEnabled is Bool) {
+            issues.append(issue("\(root)/defaultEnabled", "defaultEnabled 必须是布尔值"))
         }
         if let rawRuntime = manifest["runtime"] {
             guard let text = rawRuntime as? String,
@@ -126,8 +138,29 @@ enum TerminalPluginManifest {
             issues.append(issue("\(root)/engines/museterm", "\u{7248}\u{672c}\u{8303}\u{56f4}\u{53ea}\u{63a5}\u{53d7}\u{7cbe}\u{786e}\u{7248}\u{672c}\u{3001}* \u{6216} >="))
         }
 
+        let commands = manifest["commands"] as? [[String: Any]] ?? []
+        let sidecarPanels = manifest["sidecarPanels"] as? [[String: Any]] ?? []
+        let hasSidecars = !sidecarPanels.isEmpty
+        let hasWorkerSidecars = sidecarPanels.contains { panel in
+            let kind = string(panel["kind"])
+            let export = string(panel["export"])
+            return kind == "chat" || !export.isEmpty
+        }
+        let hasModals = (manifest["modalSurfaces"] as? [[String: Any]])?.isEmpty == false
+        let hasStages = (manifest["stageWidgets"] as? [[String: Any]])?.isEmpty == false
+        let requiresWorkerEntry = !commands.isEmpty
+            || hasWorkerSidecars
+            || manifest["ai"] != nil
+            || manifest["recording"] != nil
+            || manifest["screenProviders"] != nil
+            || manifest["autoRespondProviders"] != nil
+
         let entry = string(manifest["entry"])
-        if entry.isEmpty || entry.count > 200 || entry.contains("..") || entry.hasPrefix("/") {
+        if entry.isEmpty {
+            if requiresWorkerEntry || (!hasModals && !hasStages && !hasSidecars) {
+                issues.append(issue("\(root)/entry", "entry \u{5fc5}\u{987b}\u{662f}\u{63d2}\u{4ef6}\u{76ee}\u{5f55}\u{5185}\u{7684}\u{76f8}\u{5bf9}\u{8def}\u{5f84}"))
+            }
+        } else if entry.count > 200 || entry.contains("..") || entry.hasPrefix("/") {
             issues.append(issue("\(root)/entry", "entry \u{5fc5}\u{987b}\u{662f}\u{63d2}\u{4ef6}\u{76ee}\u{5f55}\u{5185}\u{7684}\u{76f8}\u{5bf9}\u{8def}\u{5f84}"))
         }
         if localized(manifest["displayName"]) == nil {
@@ -145,9 +178,7 @@ enum TerminalPluginManifest {
             issues.append(issue("\(root)/permissions/\(offset)", "\u{6743}\u{9650}\u{4e0d}\u{5728}\u{5141}\u{8bb8}\u{8303}\u{56f4}\u{5185}"))
         }
 
-        let commands = manifest["commands"] as? [[String: Any]] ?? []
-        let hasSidecars = (manifest["sidecarPanels"] as? [[String: Any]])?.isEmpty == false
-        if (commands.isEmpty && !hasSidecars) || commands.count > 24 {
+        if (commands.isEmpty && !hasSidecars && !hasModals && !hasStages) || commands.count > 24 {
             issues.append(issue("\(root)/commands", "\u{547d}\u{4ee4}\u{6570}\u{91cf}\u{5fc5}\u{987b}\u{5728} 1 \u{5230} 24 \u{4e4b}\u{95f4}"))
         }
         if !declared.contains("palette") && !commands.isEmpty {
@@ -181,10 +212,18 @@ enum TerminalPluginManifest {
         if manifest["sidecarPanels"] != nil && !declared.contains("sidecar.panel") {
             issues.append(issue("\(root)/permissions", "声明了侧边面板就必须有 sidecar.panel 权限"))
         }
+        if manifest["modalSurfaces"] != nil && !declared.contains("ui.modal") {
+            issues.append(issue("\(root)/permissions", "声明了浮层界面就必须有 ui.modal 权限"))
+        }
+        if manifest["stageWidgets"] != nil && !declared.contains("ui.stage") {
+            issues.append(issue("\(root)/permissions", "声明了桌面舞台挂件就必须有 ui.stage 权限"))
+        }
         issues.append(contentsOf: screenProviderIssues(manifest["screenProviders"]))
         issues.append(contentsOf: autoRespondProviderIssues(manifest["autoRespondProviders"]))
         issues.append(contentsOf: keyRemapIssues(manifest["keyRemaps"], preferencesValue: manifest["preferences"]))
         issues.append(contentsOf: sidecarPanelIssues(manifest["sidecarPanels"]))
+        issues.append(contentsOf: modalSurfaceIssues(manifest["modalSurfaces"]))
+        issues.append(contentsOf: stageWidgetIssues(manifest["stageWidgets"]))
         return issues
     }
 
@@ -212,6 +251,9 @@ enum TerminalPluginManifest {
         let autoRespondProviders: [TerminalPluginAutoRespondProvider]
         let keyRemaps: [TerminalPluginKeyRemap]
         var sidecarPanels: [TerminalPluginSidecarPanel] = []
+        var modalSurfaces: [TerminalPluginModalSurface] = []
+        var stageWidgets: [TerminalPluginStageWidget] = []
+        var defaultEnabled: Bool = false
         let suggestExport: String
         let recordingExport: String
         let entry: String
@@ -227,7 +269,7 @@ enum TerminalPluginManifest {
         }
         var issues: [TerminalPluginIssue] = []
         var ids = Set<String>()
-        let allowed = Set(["id", "title", "symbol", "kind", "export", "webEntry", "priority"])
+        let allowed = Set(["id", "title", "symbol", "kind", "export", "webEntry", "priority", "minWidth", "defaultWidth"])
         for (offset, panel) in panels.enumerated() {
             let path = "/museterm/sidecarPanels/\(offset)"
             for key in panel.keys where !allowed.contains(key) {
@@ -247,7 +289,12 @@ enum TerminalPluginManifest {
                 issues.append(issue("\(path)/kind", "kind 必须是 chat 或 webview"))
                 continue
             }
-            if !matches(exportName, string(panel["export"])) {
+            let exportValue = string(panel["export"])
+            if kind == .chat {
+                if !matches(exportName, exportValue) {
+                    issues.append(issue("\(path)/export", "导出函数名格式不对"))
+                }
+            } else if !exportValue.isEmpty && !matches(exportName, exportValue) {
                 issues.append(issue("\(path)/export", "导出函数名格式不对"))
             }
             if kind == .webview {
@@ -256,6 +303,18 @@ enum TerminalPluginManifest {
                 if webEntry.isEmpty || webEntry.count > 200 || webEntry.contains("..") || webEntry.hasPrefix("/")
                     || (!lower.hasSuffix(".html") && !lower.hasSuffix(".htm")) {
                     issues.append(issue("\(path)/webEntry", "webview 面板必须声明插件目录内的相对 .html 文件路径"))
+                }
+            }
+            if let rawMinWidth = panel["minWidth"] {
+                guard let number = doubleNumber(rawMinWidth), (280...900).contains(number) else {
+                    issues.append(issue("\(path)/minWidth", "最小宽度必须在 280 到 900 之间"))
+                    continue
+                }
+            }
+            if let rawDefaultWidth = panel["defaultWidth"] {
+                guard let number = doubleNumber(rawDefaultWidth), (280...960).contains(number) else {
+                    issues.append(issue("\(path)/defaultWidth", "默认宽度必须在 280 到 960 之间"))
+                    continue
                 }
             }
             if let priority = panel["priority"] {
@@ -272,12 +331,15 @@ enum TerminalPluginManifest {
         guard let id = value["id"] as? String,
               let title = localized(value["title"]),
               let rawKind = value["kind"] as? String,
-              let kind = TerminalPluginSidecarPanel.Kind(rawValue: rawKind),
-              let export = value["export"] as? String else { return nil }
+              let kind = TerminalPluginSidecarPanel.Kind(rawValue: rawKind) else { return nil }
+        let export = string(value["export"])
+        if kind == .chat && export.isEmpty { return nil }
         let symbol = (value["symbol"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedSymbol = (symbol?.isEmpty == false) ? symbol! : "sidebar.right"
         let webEntry = (value["webEntry"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let priority = min(max(value["priority"] as? Int ?? 100, 0), TerminalPluginCommand.maximumPriority)
+        let minWidth = doubleNumber(value["minWidth"])
+        let defaultWidth = doubleNumber(value["defaultWidth"])
         return TerminalPluginSidecarPanel(
             id: id,
             title: title,
@@ -285,8 +347,177 @@ enum TerminalPluginManifest {
             kind: kind,
             exportName: export,
             webEntry: (webEntry?.isEmpty == false) ? webEntry : nil,
+            priority: priority,
+            minWidth: minWidth,
+            defaultWidth: defaultWidth
+        )
+    }
+
+    private static func modalSurfaceIssues(_ value: Any?) -> [TerminalPluginIssue] {
+        guard let value else { return [] }
+        guard let surfaces = value as? [[String: Any]] else {
+            return [issue("/museterm/modalSurfaces", "浮层界面必须是数组")]
+        }
+        if surfaces.isEmpty || surfaces.count > 4 {
+            return [issue("/museterm/modalSurfaces", "浮层界面数量必须在 1 到 4 之间")]
+        }
+        var issues: [TerminalPluginIssue] = []
+        var ids = Set<String>()
+        let allowed = Set(["id", "title", "symbol", "webEntry", "width", "height", "autoOpenOnFirstLaunch", "priority"])
+        for (offset, item) in surfaces.enumerated() {
+            let path = "/museterm/modalSurfaces/\(offset)"
+            for key in item.keys where !allowed.contains(key) {
+                issues.append(issue(path, "不能有额外字段 \(key)"))
+            }
+            let id = string(item["id"])
+            if !matches(commandID, id) {
+                issues.append(issue("\(path)/id", "浮层界面 id 格式不对"))
+            } else if !ids.insert(id).inserted {
+                issues.append(issue(path, "浮层界面 id 重复：\(id)"))
+            }
+            if localized(item["title"]) == nil {
+                issues.append(issue("\(path)/title", "标题必须同时有 en 和 zh-Hans"))
+            }
+            let webEntry = string(item["webEntry"])
+            let lower = webEntry.lowercased()
+            if webEntry.isEmpty || webEntry.count > 200 || webEntry.contains("..") || webEntry.hasPrefix("/")
+                || (!lower.hasSuffix(".html") && !lower.hasSuffix(".htm")) {
+                issues.append(issue("\(path)/webEntry", "浮层界面必须声明插件目录内的相对 .html 文件路径"))
+            }
+            if let width = item["width"] {
+                guard let number = doubleNumber(width), (420...1040).contains(number) else {
+                    issues.append(issue("\(path)/width", "width 必须在 420 到 1040 之间"))
+                    continue
+                }
+            }
+            if let height = item["height"] {
+                guard let number = doubleNumber(height), (320...760).contains(number) else {
+                    issues.append(issue("\(path)/height", "height 必须在 320 到 760 之间"))
+                    continue
+                }
+            }
+            if let autoOpen = item["autoOpenOnFirstLaunch"], !(autoOpen is Bool) {
+                issues.append(issue("\(path)/autoOpenOnFirstLaunch", "autoOpenOnFirstLaunch 必须是布尔值"))
+            }
+            if let priority = item["priority"] {
+                guard let number = priority as? Int, (0...TerminalPluginCommand.maximumPriority).contains(number) else {
+                    issues.append(issue("\(path)/priority", "优先级必须在 0 到 \(TerminalPluginCommand.maximumPriority)"))
+                    continue
+                }
+            }
+        }
+        return issues
+    }
+
+    private static func modalSurface(_ value: [String: Any]) -> TerminalPluginModalSurface? {
+        guard let id = value["id"] as? String,
+              let title = localized(value["title"]),
+              let webEntry = value["webEntry"] as? String else { return nil }
+        let symbol = (value["symbol"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedSymbol = (symbol?.isEmpty == false) ? symbol! : "sparkles.rectangle.stack"
+        let width = min(max(doubleNumber(value["width"]) ?? 760, 420), 1040)
+        let height = min(max(doubleNumber(value["height"]) ?? 490, 320), 760)
+        let autoOpen = (value["autoOpenOnFirstLaunch"] as? Bool) ?? false
+        let priority = min(max(value["priority"] as? Int ?? 100, 0), TerminalPluginCommand.maximumPriority)
+        return TerminalPluginModalSurface(
+            id: id,
+            title: title,
+            symbol: resolvedSymbol,
+            webEntry: webEntry.trimmingCharacters(in: .whitespacesAndNewlines),
+            width: width,
+            height: height,
+            autoOpenOnFirstLaunch: autoOpen,
             priority: priority
         )
+    }
+
+    private static func stageWidgetIssues(_ value: Any?) -> [TerminalPluginIssue] {
+        guard let value else { return [] }
+        guard let widgets = value as? [[String: Any]] else {
+            return [issue("/museterm/stageWidgets", "桌面舞台挂件必须是数组")]
+        }
+        if widgets.isEmpty || widgets.count > 4 {
+            return [issue("/museterm/stageWidgets", "桌面舞台挂件数量必须在 1 到 4 之间")]
+        }
+        var issues: [TerminalPluginIssue] = []
+        var ids = Set<String>()
+        let allowed = Set(["id", "title", "symbol", "webEntry", "defaultCorner", "width", "height", "priority"])
+        for (offset, item) in widgets.enumerated() {
+            let path = "/museterm/stageWidgets/\(offset)"
+            for key in item.keys where !allowed.contains(key) {
+                issues.append(issue(path, "不能有额外字段 \(key)"))
+            }
+            let id = string(item["id"])
+            if !matches(commandID, id) {
+                issues.append(issue("\(path)/id", "桌面舞台挂件 id 格式不对"))
+            } else if !ids.insert(id).inserted {
+                issues.append(issue(path, "桌面舞台挂件 id 重复：\(id)"))
+            }
+            if localized(item["title"]) == nil {
+                issues.append(issue("\(path)/title", "标题必须同时有 en 和 zh-Hans"))
+            }
+            let webEntry = string(item["webEntry"])
+            let lower = webEntry.lowercased()
+            if webEntry.isEmpty || webEntry.count > 200 || webEntry.contains("..") || webEntry.hasPrefix("/")
+                || (!lower.hasSuffix(".html") && !lower.hasSuffix(".htm")) {
+                issues.append(issue("\(path)/webEntry", "桌面舞台挂件必须声明插件目录内的相对 .html 文件路径"))
+            }
+            if let cornerRaw = item["defaultCorner"] {
+                guard let text = cornerRaw as? String,
+                      TerminalPluginStageWidget.Corner(rawValue: text) != nil else {
+                    issues.append(issue("\(path)/defaultCorner", "defaultCorner 必须是 bottomRight、bottomLeft、topRight 或 topLeft"))
+                    continue
+                }
+            }
+            if let width = item["width"] {
+                guard let number = doubleNumber(width), (120...460).contains(number) else {
+                    issues.append(issue("\(path)/width", "width 必须在 120 到 460 之间"))
+                    continue
+                }
+            }
+            if let height = item["height"] {
+                guard let number = doubleNumber(height), (120...580).contains(number) else {
+                    issues.append(issue("\(path)/height", "height 必须在 120 到 580 之间"))
+                    continue
+                }
+            }
+            if let priority = item["priority"] {
+                guard let number = priority as? Int, (0...TerminalPluginCommand.maximumPriority).contains(number) else {
+                    issues.append(issue("\(path)/priority", "优先级必须在 0 到 \(TerminalPluginCommand.maximumPriority)"))
+                    continue
+                }
+            }
+        }
+        return issues
+    }
+
+    private static func stageWidget(_ value: [String: Any]) -> TerminalPluginStageWidget? {
+        guard let id = value["id"] as? String,
+              let title = localized(value["title"]),
+              let webEntry = value["webEntry"] as? String else { return nil }
+        let symbol = (value["symbol"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedSymbol = (symbol?.isEmpty == false) ? symbol! : "hare"
+        let corner = (value["defaultCorner"] as? String)
+            .flatMap(TerminalPluginStageWidget.Corner.init(rawValue:)) ?? .bottomRight
+        let width = min(max(doubleNumber(value["width"]) ?? 390, 120), 460)
+        let height = min(max(doubleNumber(value["height"]) ?? 540, 120), 580)
+        let priority = min(max(value["priority"] as? Int ?? 100, 0), TerminalPluginCommand.maximumPriority)
+        return TerminalPluginStageWidget(
+            id: id,
+            title: title,
+            symbol: resolvedSymbol,
+            webEntry: webEntry.trimmingCharacters(in: .whitespacesAndNewlines),
+            defaultCorner: corner,
+            width: width,
+            height: height,
+            priority: priority
+        )
+    }
+
+    private static func doubleNumber(_ value: Any?) -> Double? {
+        if let n = value as? Double { return n }
+        if let n = value as? Int { return Double(n) }
+        return nil
     }
 
     private static func screenProviderIssues(_ value: Any?) -> [TerminalPluginIssue] {

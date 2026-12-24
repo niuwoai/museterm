@@ -292,6 +292,7 @@ final class TerminalSession: ObservableObject, Identifiable {
     }
 
     let id: UUID
+    var shortID: String { TabShortID.encode(id) }
     let sequence: Int
     let createdAt = Date()
     let launchConfiguration: TerminalLaunchConfiguration
@@ -1156,6 +1157,7 @@ final class TerminalSession: ObservableObject, Identifiable {
         let now = Date()
         recorder = TerminalShortcutRecorder(startedAt: now)
         activeRecordingStartedAt = now
+        PluginUIEventBus.shared.emitRecordingUsed()
     }
 
     func stopRecording(defaultTitle: String? = nil) -> TerminalShortcut? {
@@ -1472,12 +1474,14 @@ final class TerminalSession: ObservableObject, Identifiable {
         guard case .running = state else { return }
         startProcessIfNeeded()
         controller.startZModemUpload(fileURLs: fileURLs)
+        PluginUIEventBus.shared.emitFileTransferUsed()
     }
 
     func startZModemDownload(remotePath: String, destinationFile: URL) {
         guard case .running = state else { return }
         startProcessIfNeeded()
         controller.startZModemDownload(remotePath: remotePath, destinationFile: destinationFile)
+        PluginUIEventBus.shared.emitFileTransferUsed()
     }
 
     func cancelFileTransfer() {
@@ -1494,6 +1498,7 @@ final class TerminalSession: ObservableObject, Identifiable {
     }
 
     func startSessionTunnel(configuration: SessionTunnelConfiguration, owner: String? = nil) throws {
+        PluginUIEventBus.shared.emitSessionTunnelUsed()
         if let aiLease {
             guard let owner, aiLease.owner == owner else {
                 throw owner == nil ? TerminalAIControlError.busy : TerminalAIControlError.owned
@@ -3148,8 +3153,16 @@ final class TerminalWorkspace: ObservableObject {
             throw TerminalToolError.tabNotFound("selected")
         }
 
-        // Detached sessions remain addressable by exact UUID; visible indexes keep their meaning.
+        // Detached sessions remain addressable by exact UUID or unique 4-char shortID;
+        // visible indexes keep their meaning.
         if let id = UUID(uuidString: cleaned), let session = sessionRegistry.sessions[id] { return session }
+
+        if let shortCandidate = TabShortID.normalizedCandidate(cleaned) {
+            let matches = sessionRegistry.sessions.values.filter { $0.shortID == shortCandidate }
+            if matches.count == 1, let only = matches.first {
+                return only
+            }
+        }
 
         if let index = Int(cleaned), tabs.indices.contains(index - 1) {
             return tabs[index - 1]

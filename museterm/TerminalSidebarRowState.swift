@@ -23,6 +23,7 @@ final class TerminalSidebarRowState: ObservableObject {
     }
 
     let id: UUID
+    var shortID: String { TabShortID.encode(id) }
     let environment: TerminalEnvironmentKind
     @Published private(set) var value: Value
 

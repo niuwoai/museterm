@@ -308,3 +308,15 @@ P0 的校验已经能拒绝：缺字段、缺 `en` 或 `zh-Hans`、四项之外�
     - `kind: "webview"`：非持久化 `WKWebView` 沙箱，仅允许加载插件目录内声明的本地 HTML，通过 `window.museterm` 与后台 Bun 进程双向通信。
   - 宿主通过反向 JSON-RPC 2.0 代理 `host.ai.streamChat`（使用 `AIExplainClient`，绝不向插件暴露 API Key）、脱敏后的 `host.terminal.getContext`、经确认门禁的 `host.terminal.fill`、`host.playbook.submitDraft` 以及每插件独立隔离的 `PluginData/<id>/kv.json`。
 - **参考插件**：[examples/museterm-sidecar-chat](../examples/museterm-sidecar-chat) 提供纯 TypeScript + Bun 编写的 Sidecar AI 聊天栏与 WebView 上下文检查器示例。
+
+## v3 扩展：通用浮层容器、全桌面宠物舞台与零运行时纯 WebView 插件
+
+为了让新手引导、桌面宠物等偏界面/陪伴型体验完全脱离核心代码，宿主额外提供两类极薄的通用界面容器与脱敏引导桥：
+
+- **零运行时纯 WebView 插件模式**：只声明 `modalSurfaces` 或 `stageWidgets` 的插件可省略 `entry`，无需本机安装 Node 或 Bun 即可开箱即用；前端在非持久化沙箱 `WKWebView` 内通过 `window.museterm.invoke` 直接调用经权限校验的 `TerminalPluginHostBridge`，并实时同步 MuseTerm 40 套皮肤的 `--mt-*` CSS 变量。
+- **居中浮层容器（`modalSurfaces` + `ui.modal`）**（`PluginModalOverlayView.swift`）：支持居中磨砂浮层、原生 `Esc` 与点击外部关闭；仅官方内置签名插件（`isBundled`）支持 `defaultEnabled: true` 与 `autoOpenOnFirstLaunch: true`，第三方插件始终保持安装后默认关闭与显式授权。
+- **全桌面透明宠物容器（`stageWidgets` + `ui.stage`）**（`PluginDesktopPetManager.swift`、`PluginSurfaceWebView.swift`）：基于无边框、透明、`.nonactivatingPanel` 级 `NSPanel` 跨桌面悬浮；插件通过 `window.museterm.setHitRegions` 上报可交互矩形，其余区域在 AppKit `hitTest` 层 100% 鼠标穿透且绝不抢夺终端键盘焦点；支持跨屏拖拽与边缘磁吸，并由宿主右键菜单提供不可绕过的「勿扰 1 小时 / 隐藏宠物 / 管理插件」门禁。
+- **脱敏引导状态与语义事件总线（`app.guide`）**（`PluginUIEventBus.swift`、`TerminalPluginHostBridge.swift`）：只暴露布尔/计数级就绪状态与安全原生跳转（`host.ui.openSettings`、`host.ui.openAIAssistant`、`host.ui.openPluginCenter`、`host.ui.openCommandPalette`、`host.ui.focusTab`），绝不泄露密钥、命令原文或 PTY 字节。
+- **随包内置官方伴侣插件**：
+  - `@niuwoai/museterm-onboarding`（[examples/museterm-onboarding](../examples/museterm-onboarding)）：交互式首分钟新手引导台（配置 AI、现场试玩与真机唤起 AI 命令助手、探索插件生态，收起时平滑交接给桌面宠物）。
+  - `@niuwoai/museterm-pet-gummy-bunny`（[examples/museterm-pet-gummy-bunny](../examples/museterm-pet-gummy-bunny)）：软糖小兔全桌面宠物，承接后台 Agent 审批提醒、长命令完工、连续报错协助、渐进式终端小课堂与空闲打盹。

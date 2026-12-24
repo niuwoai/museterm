@@ -1,0 +1,1347 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;" />
+<title>MuseTerm Onboarding Checklist</title>
+<style>
+  :root {
+    --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+    --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+    --mt-is-dark: 0;
+    --mt-accent: #4c8669;
+    --mt-accent-2: #e39887;
+    --mt-panel: rgba(255, 252, 245, 0.95);
+    --mt-control: rgba(36, 76, 60, 0.06);
+    --mt-hover: rgba(36, 76, 60, 0.10);
+    --mt-hairline: rgba(36, 76, 60, 0.14);
+    --mt-fg: #1f362c;
+    --mt-bg: #fff9ec;
+    --card-bg: color-mix(in srgb, var(--mt-control) 85%, transparent);
+    --card-border: var(--mt-hairline);
+    --text-main: var(--mt-fg);
+    --text-muted: color-mix(in srgb, var(--mt-fg) 62%, transparent);
+    --ok: #3c925e;
+    --ok-soft: rgba(60, 146, 94, 0.15);
+    --warn-bg: rgba(235, 165, 58, 0.11);
+    --warn-border: rgba(220, 152, 46, 0.32);
+    --warn-fg: #c27816;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--text-main);
+    background: transparent;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+
+  .shell {
+    display: grid;
+    grid-template-columns: 326px minmax(0, 1fr);
+    width: 100%;
+    height: 100%;
+    background: var(--mt-panel);
+  }
+
+  /* Left Todo Rail */
+  .rail {
+    display: flex;
+    flex-direction: column;
+    padding: 18px 14px 14px 18px;
+    border-right: 1px solid var(--card-border);
+    background: color-mix(in srgb, var(--mt-control) 52%, transparent);
+    min-height: 0;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+
+  .bunny-badge {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    background: linear-gradient(145deg, #fff6df, #fbe8d8);
+    border: 1.5px solid rgba(36, 76, 60, 0.16);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    box-shadow: 0 3px 10px rgba(36, 76, 60, 0.08);
+  }
+
+  .bunny-badge svg { width: 30px; height: 30px; overflow: visible; }
+  .ear-anim { transform-box: fill-box; transform-origin: 50% 90%; animation: earWiggle 4s ease-in-out infinite; }
+  @keyframes earWiggle {
+    0%, 84%, 100% { transform: rotate(0deg); }
+    89% { transform: rotate(-9deg); }
+    94% { transform: rotate(5deg); }
+  }
+
+  .brand-title { font-size: 14.8px; font-weight: 700; letter-spacing: -0.015em; line-height: 1.25; }
+  .brand-sub { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+
+  .progress-wrap { margin-bottom: 10px; }
+  .progress-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11.5px;
+    color: var(--text-muted);
+    margin-bottom: 5px;
+  }
+  .progress-meta strong { color: var(--text-main); font-weight: 700; font-variant-numeric: tabular-nums; }
+  .progress-track { height: 5.5px; border-radius: 99px; background: var(--mt-control); overflow: hidden; }
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 99px;
+    background: linear-gradient(90deg, var(--mt-accent), #8cb869);
+    transition: width 320ms var(--ease-out);
+  }
+
+  .todo-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 1;
+    overflow-y: auto;
+    padding-right: 4px;
+  }
+
+  .todo-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border-radius: 11px;
+    border: 1px solid transparent;
+    padding: 7.5px 8px 7.5px 9px;
+    background: transparent;
+    transition: background-color 140ms ease, border-color 140ms ease;
+    cursor: pointer;
+  }
+
+  .todo-row:hover { background: var(--mt-hover); }
+
+  .todo-row.selected {
+    background: var(--mt-bg);
+    border-color: color-mix(in srgb, var(--mt-accent) 46%, var(--card-border));
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+  }
+
+  .check-box {
+    width: 19px;
+    height: 19px;
+    border-radius: 6px;
+    border: 1.6px solid color-mix(in srgb, var(--mt-fg) 28%, transparent);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    font-size: 10.5px;
+    font-weight: 800;
+    color: transparent;
+    transition: background-color 200ms var(--ease-out), border-color 200ms var(--ease-out), transform 260ms var(--ease-spring);
+  }
+
+  .todo-row.done .check-box {
+    background: var(--ok);
+    border-color: var(--ok);
+    color: #ffffff;
+    transform: scale(1.06);
+  }
+
+  .todo-copy { min-width: 0; flex: 1; }
+  .todo-title {
+    font-size: 12.5px;
+    font-weight: 620;
+    line-height: 1.28;
+    transition: opacity 160ms ease;
+  }
+  .todo-row.done .todo-title {
+    text-decoration: line-through;
+    opacity: 0.66;
+  }
+  .todo-sub {
+    font-size: 10.8px;
+    color: var(--text-muted);
+    margin-top: 1px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Explicit per-todo `?` illustrated guide button */
+  .help-q {
+    width: 23px;
+    height: 23px;
+    border-radius: 50%;
+    border: 1px solid var(--card-border);
+    background: var(--mt-control);
+    color: var(--text-muted);
+    font-size: 11.5px;
+    font-weight: 750;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 120ms var(--ease-out);
+  }
+
+  .help-q:hover {
+    background: var(--mt-hover);
+    color: var(--text-main);
+    border-color: color-mix(in srgb, var(--mt-accent) 45%, var(--card-border));
+  }
+  .help-q:active { transform: scale(0.92); }
+  .todo-row.selected .help-q {
+    background: var(--mt-accent);
+    border-color: var(--mt-accent);
+    color: #ffffff;
+  }
+
+  .celebrate-card {
+    margin-top: 8px;
+    padding: 9px 11px;
+    border-radius: 11px;
+    border: 1px solid color-mix(in srgb, var(--ok) 40%, var(--card-border));
+    background: var(--ok-soft);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .celebrate-card[hidden] { display: none; }
+  .celebrate-card strong { display: block; font-size: 12px; color: var(--ok); }
+  .celebrate-card span { display: block; font-size: 10.5px; color: var(--text-muted); }
+
+  .replay-btn {
+    border: none;
+    background: var(--ok);
+    color: #ffffff;
+    border-radius: 8px;
+    padding: 5.5px 9px;
+    font-size: 11px;
+    font-weight: 650;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .replay-btn:active { transform: scale(0.96); }
+
+  .rail-foot {
+    padding-top: 9px;
+    margin-top: 7px;
+    border-top: 1px solid var(--card-border);
+    font-size: 10.8px;
+    color: var(--text-muted);
+    line-height: 1.45;
+  }
+
+  .kbd {
+    display: inline-block;
+    padding: 0 5px;
+    border-radius: 5px;
+    border: 1px solid var(--card-border);
+    background: var(--mt-bg);
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 10.5px;
+    color: var(--text-main);
+    line-height: 1.62;
+  }
+
+  /* Right Illustrated Help Panel */
+  .stage {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    padding: 16px 22px 16px 24px;
+  }
+
+  .stage-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 11px;
+  }
+
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    font-weight: 650;
+    padding: 4px 10px;
+    border-radius: 99px;
+    background: var(--mt-control);
+    color: var(--text-muted);
+  }
+  .status-pill.ready { background: var(--ok-soft); color: var(--ok); }
+  .status-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+  .top-actions { display: flex; align-items: center; gap: 8px; }
+
+  .handoff-btn {
+    border: 1px solid var(--card-border);
+    background: var(--mt-control);
+    color: var(--text-main);
+    border-radius: 99px;
+    padding: 5px 12px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 140ms ease, transform 120ms var(--ease-out);
+  }
+  .handoff-btn:hover { background: var(--mt-hover); }
+  .handoff-btn:active { transform: scale(0.97); }
+
+  .close-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    border: 1px solid var(--card-border);
+    background: transparent;
+    color: var(--text-muted);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+  }
+  .close-btn:hover { background: var(--mt-hover); color: var(--text-main); }
+
+  .guide-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 4px;
+    animation: fadeIn 180ms var(--ease-out);
+  }
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  .guide-header h1 {
+    margin: 0;
+    font-size: 18.5px;
+    font-weight: 720;
+    letter-spacing: -0.02em;
+    line-height: 1.28;
+  }
+  .guide-header p {
+    margin: 4px 0 11px;
+    font-size: 12.5px;
+    color: var(--text-muted);
+  }
+
+  .visual-card {
+    border-radius: 14px;
+    border: 1px solid var(--card-border);
+    background: color-mix(in srgb, var(--mt-bg) 92%, var(--mt-accent) 4%);
+    padding: 10px 12px;
+    margin-bottom: 11px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .visual-card svg {
+    width: 100%;
+    height: 112px;
+    display: block;
+  }
+
+  .info-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+
+  .info-box {
+    border-radius: 12px;
+    border: 1px solid var(--card-border);
+    background: var(--card-bg);
+    padding: 10px 12px;
+  }
+
+  .info-box h3 {
+    margin: 0 0 6px;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--mt-accent);
+  }
+
+  .info-box ul {
+    margin: 0;
+    padding-left: 16px;
+    font-size: 12px;
+    color: var(--text-main);
+    line-height: 1.54;
+  }
+  .info-box li + li { margin-top: 4px; }
+
+  .entry-line {
+    font-size: 12px;
+    line-height: 1.58;
+    color: var(--text-main);
+  }
+  .entry-line + .entry-line { margin-top: 4px; }
+
+  .pitfall-box {
+    border-radius: 12px;
+    border: 1px solid var(--warn-border);
+    background: var(--warn-bg);
+    padding: 10px 12px;
+    margin-bottom: 8px;
+  }
+
+  .pitfall-box h3 {
+    margin: 0 0 5px;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--warn-fg);
+  }
+
+  .pitfall-box ul {
+    margin: 0;
+    padding-left: 16px;
+    font-size: 12px;
+    color: var(--text-main);
+    line-height: 1.52;
+  }
+  .pitfall-box li + li { margin-top: 3px; }
+
+  .try-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+
+  .try-chip {
+    border: 1px solid var(--card-border);
+    background: var(--card-bg);
+    color: var(--text-main);
+    border-radius: 99px;
+    padding: 5px 11px;
+    font-size: 11.8px;
+    font-weight: 550;
+    cursor: pointer;
+    transition: border-color 140ms ease, background-color 140ms ease;
+  }
+  .try-chip:hover { background: var(--mt-hover); }
+  .try-chip[aria-pressed="true"] {
+    border-color: var(--mt-accent);
+    background: color-mix(in srgb, var(--mt-accent) 15%, transparent);
+    font-weight: 650;
+  }
+
+  .stage-footer {
+    margin-top: 8px;
+    padding-top: 11px;
+    border-top: 1px solid var(--card-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .cta-group { display: flex; align-items: center; gap: 8px; }
+
+  .btn-primary {
+    border: none;
+    background: var(--mt-accent);
+    color: #ffffff;
+    border-radius: 10px;
+    padding: 8.5px 15px;
+    font-size: 12.8px;
+    font-weight: 650;
+    cursor: pointer;
+    transition: filter 140ms ease, transform 120ms var(--ease-out);
+  }
+  .btn-primary:hover { filter: brightness(1.07); }
+  .btn-primary:active { transform: scale(0.97); }
+
+  .btn-secondary {
+    border: 1px solid var(--card-border);
+    background: var(--mt-control);
+    color: var(--text-main);
+    border-radius: 10px;
+    padding: 8px 13px;
+    font-size: 12.2px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn-secondary:hover { background: var(--mt-hover); }
+
+  .btn-link {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 12px;
+    font-weight: 550;
+    cursor: pointer;
+    padding: 6px 8px;
+    border-radius: 8px;
+  }
+  .btn-link:hover { color: var(--text-main); background: var(--mt-hover); }
+
+  button:focus-visible { outline: 2px solid var(--mt-accent); outline-offset: 2px; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ear-anim, .guide-scroll { animation: none !important; }
+    .progress-fill, .check-box { transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="rail" aria-label="Onboarding Todo Checklist">
+    <div class="brand">
+      <div class="bunny-badge" aria-hidden="true">
+        <svg viewBox="0 0 64 68">
+          <g class="ear-anim">
+            <path d="M21 30C12 10 17 2 24 12C27 17 28 24 27 31Z" fill="#fff9ec" stroke="#244c3c" stroke-width="2.6" stroke-linejoin="round"/>
+            <path d="M21 15L23 27" stroke="#f3b0a3" stroke-width="3.2" stroke-linecap="round"/>
+          </g>
+          <path d="M36 30C35 16 42 5 47 13C51 19 45 27 41 32Z" fill="#fff9ec" stroke="#244c3c" stroke-width="2.6" stroke-linejoin="round"/>
+          <path d="M41 16L39 27" stroke="#f3b0a3" stroke-width="3.2" stroke-linecap="round"/>
+          <path d="M14 44C12 31 22 25 33 25C46 25 54 33 52 46C50 57 42 61 32 61C21 61 15 55 14 44Z" fill="#fff9ec" stroke="#244c3c" stroke-width="2.6" stroke-linejoin="round"/>
+          <ellipse cx="22" cy="46" rx="4.2" ry="2.6" fill="#f3b0a3" opacity="0.8"/>
+          <ellipse cx="43" cy="46" rx="4.2" ry="2.6" fill="#f3b0a3" opacity="0.8"/>
+          <circle cx="26" cy="40" r="2.3" fill="#244c3c"/>
+          <circle cx="39" cy="40" r="2.3" fill="#244c3c"/>
+          <path d="M30 45q2.5 2.5 5 0" fill="none" stroke="#244c3c" stroke-width="2" stroke-linecap="round"/>
+          <path d="M49 20l1.6 3.2 3.5.5-2.5 2.5.6 3.5-3.2-1.7-3.2 1.7.6-3.5-2.5-2.5 3.5-.5Z" fill="#f3cf72" stroke="#856f2a" stroke-width="1.2" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title" id="brandTitle"></div>
+        <div class="brand-sub" id="brandSub"></div>
+      </div>
+    </div>
+
+    <div class="progress-wrap">
+      <div class="progress-meta">
+        <span id="progressLabel"></span>
+        <strong id="progressCount">0 / 8</strong>
+      </div>
+      <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+    </div>
+
+    <div class="todo-list" id="todoList" role="list"></div>
+
+    <div class="celebrate-card" id="celebrateCard" hidden>
+      <div>
+        <strong id="celebrateTitle"></strong>
+        <span id="celebrateSub"></span>
+      </div>
+      <button class="replay-btn" id="replayConfettiBtn" type="button"></button>
+    </div>
+
+    <div class="rail-foot" id="railFoot"></div>
+  </aside>
+
+  <main class="stage">
+    <div class="stage-top">
+      <div class="status-pill" id="statusPill"><span class="status-dot"></span><span id="statusText"></span></div>
+      <div class="top-actions">
+        <button class="handoff-btn" id="handoffBtn" type="button"></button>
+        <button class="close-btn" id="closeBtn" type="button" aria-label="Close">✕</button>
+      </div>
+    </div>
+
+    <div class="guide-scroll" id="guideScroll"></div>
+    <div class="stage-footer" id="stageFooter"></div>
+  </main>
+</div>
+
+<script>
+(() => {
+  const isZh = (window.museterm?.locale || navigator.language || "zh").toLowerCase().startsWith("zh");
+
+  const ILLUSTRATIONS = {
+    ai: `
+      <svg viewBox="0 0 460 112" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <rect x="8" y="12" width="132" height="88" rx="12" fill="var(--mt-control)" stroke="var(--card-border)" stroke-width="1.4"/>
+        <rect x="20" y="26" width="58" height="10" rx="5" fill="var(--mt-hairline)"/>
+        <rect x="20" y="46" width="106" height="22" rx="7" fill="var(--mt-accent)" opacity="0.22" stroke="var(--mt-accent)" stroke-width="1.2"/>
+        <text x="30" y="61" font-size="11" font-weight="700" fill="var(--text-main)">⌘,  设置 › AI</text>
+        <rect x="20" y="76" width="84" height="10" rx="5" fill="var(--mt-hairline)" opacity="0.6"/>
+        <path d="M148 56h30m-6-6 6 6-6 6" fill="none" stroke="var(--mt-accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="188" y="12" width="150" height="88" rx="12" fill="var(--mt-bg)" stroke="var(--card-border)" stroke-width="1.4"/>
+        <text x="202" y="33" font-size="11" font-weight="700" fill="var(--text-main)">云端 API / 本地 Ollama</text>
+        <rect x="202" y="42" width="54" height="20" rx="6" fill="var(--mt-control)" stroke="var(--card-border)"/>
+        <text x="210" y="55" font-size="10" fill="var(--text-muted)">OpenAI</text>
+        <rect x="262" y="42" width="60" height="20" rx="6" fill="var(--mt-control)" stroke="var(--card-border)"/>
+        <text x="272" y="55" font-size="10" fill="var(--text-muted)">Ollama</text>
+        <rect x="202" y="69" width="120" height="20" rx="6" fill="var(--mt-control)" stroke="var(--mt-accent)" stroke-dasharray="3 2"/>
+        <text x="210" y="83" font-size="10" font-family="ui-monospace, Menlo, monospace" fill="var(--mt-accent)">sk-••••••••••••</text>
+        <path d="M346 56h26m-6-6 6 6-6 6" fill="none" stroke="var(--ok)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="380" y="22" width="70" height="68" rx="14" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="1.4"/>
+        <path d="M415 39a8 8 0 0 0-8 8v5h16v-5a8 8 0 0 0-8-8Zm-11 13h22v17a4 4 0 0 1-4 4h-14a4 4 0 0 1-4-4Z" fill="none" stroke="var(--ok)" stroke-width="1.8" stroke-linejoin="round"/>
+        <text x="415" y="84" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--ok)">Keychain</text>
+      </svg>`,
+    "try-ai": `
+      <svg viewBox="0 0 460 112" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <rect x="10" y="26" width="58" height="34" rx="8" fill="var(--mt-bg)" stroke="var(--card-border)" stroke-width="1.5"/>
+        <text x="39" y="47" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--text-main)">⌃ Ctrl</text>
+        <text x="77" y="47" text-anchor="middle" font-size="11" font-weight="700" fill="var(--mt-accent)">×2</text>
+        <text x="46" y="78" text-anchor="middle" font-size="10" fill="var(--text-muted)">0.4s 内连按</text>
+        <path d="M96 43h22m-5-5 5 5-5 5" fill="none" stroke="var(--mt-accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="126" y="10" width="322" height="92" rx="12" fill="var(--mt-bg)" stroke="var(--mt-accent)" stroke-width="1.5"/>
+        <rect x="138" y="22" width="298" height="24" rx="7" fill="var(--mt-control)"/>
+        <text x="148" y="38" font-size="11" fill="var(--text-main)">“帮我找出占用 8080 端口的进程”</text>
+        <rect x="138" y="54" width="214" height="24" rx="7" fill="var(--mt-control)" stroke="var(--card-border)"/>
+        <text x="148" y="70" font-size="10.5" font-family="ui-monospace, Menlo, monospace" fill="var(--mt-accent)">$ lsof -iTCP:8080 -sTCP:LISTEN</text>
+        <rect x="358" y="54" width="78" height="24" rx="7" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="1.1"/>
+        <text x="397" y="70" text-anchor="middle" font-size="10" font-weight="700" fill="var(--ok)">仅填入不回车</text>
+        <text x="142" y="93" font-size="9.5" fill="var(--text-muted)">自动带入当前目录 / Shell / SSH 环境上下文 · 高危命令二次确认</text>
+      </svg>`,
+    palette: `
+      <svg viewBox="0 0 460 112" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <rect x="10" y="34" width="32" height="32" rx="7" fill="var(--mt-bg)" stroke="var(--card-border)" stroke-width="1.5"/>
+        <text x="26" y="55" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-main)">⇧</text>
+        <rect x="46" y="34" width="32" height="32" rx="7" fill="var(--mt-bg)" stroke="var(--card-border)" stroke-width="1.5"/>
+        <text x="62" y="55" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-main)">⌘</text>
+        <rect x="82" y="34" width="32" height="32" rx="7" fill="var(--mt-bg)" stroke="var(--card-border)" stroke-width="1.5"/>
+        <text x="98" y="55" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-main)">P</text>
+        <path d="M122 50h20m-5-5 5 5-5 5" fill="none" stroke="var(--mt-accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="150" y="10" width="298" height="92" rx="12" fill="var(--mt-bg)" stroke="var(--card-border)" stroke-width="1.5"/>
+        <rect x="162" y="20" width="274" height="22" rx="6" fill="var(--mt-control)"/>
+        <text x="172" y="35" font-size="11" fill="var(--text-muted)">搜索标签、SSH 主机、录制捷径、高频命令、插件…</text>
+        <rect x="162" y="48" width="274" height="20" rx="6" fill="var(--mt-accent)" opacity="0.18"/>
+        <text x="172" y="62" font-size="10.5" font-weight="650" fill="var(--text-main)">▸ prod-api-01 (SSH)   ·   回车直连</text>
+        <rect x="162" y="73" width="274" height="20" rx="6" fill="var(--mt-control)" opacity="0.7"/>
+        <text x="172" y="87" font-size="10.5" fill="var(--text-muted)">▸ 快捷录制 / 插件动作 / 常用目录</text>
+      </svg>`,
+    tunnel: `
+      <svg viewBox="0 0 460 112" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <rect x="10" y="24" width="114" height="64" rx="12" fill="var(--mt-bg)" stroke="var(--mt-accent)" stroke-width="1.5"/>
+        <text x="67" y="49" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text-main)">本机 Mac</text>
+        <text x="67" y="68" text-anchor="middle" font-size="10" font-family="ui-monospace, Menlo, monospace" fill="var(--mt-accent)">127.0.0.1:13306</text>
+        <path d="M130 56h42" stroke="var(--mt-accent)" stroke-width="2.2" stroke-dasharray="4 3"/>
+        <rect x="178" y="20" width="114" height="72" rx="12" fill="var(--mt-control)" stroke="var(--card-border)" stroke-width="1.4"/>
+        <text x="235" y="44" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--text-main)">当前 SSH 会话</text>
+        <text x="235" y="61" text-anchor="middle" font-size="9.5" fill="var(--text-muted)">二跳 / 三跳堡垒机</text>
+        <text x="235" y="78" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--ok)">自动下发静态助手</text>
+        <path d="M298 56h42m-6-6 6 6-6 6" fill="none" stroke="var(--ok)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="346" y="24" width="104" height="64" rx="12" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="1.4"/>
+        <text x="398" y="49" text-anchor="middle" font-size="11" font-weight="700" fill="var(--ok)">内网目标服务</text>
+        <text x="398" y="68" text-anchor="middle" font-size="10" font-family="ui-monospace, Menlo, monospace" fill="var(--text-main)">db:3306 / Redis</text>
+      </svg>`,
+    transfer: `
+      <svg viewBox="0 0 460 112" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <rect x="14" y="20" width="122" height="72" rx="12" fill="var(--mt-bg)" stroke="var(--card-border)" stroke-width="1.5"/>
+        <text x="75" y="48" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--text-main)">本机文件</text>
+        <text x="75" y="68" text-anchor="middle" font-size="10" fill="var(--text-muted)">build.tar.gz / 日志</text>
+        <path d="M148 44h154m-6-6 6 6-6 6" fill="none" stroke="var(--mt-accent)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <text x="225" y="36" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--mt-accent)">上传 · sz -b -e</text>
+        <path d="M302 70H148m6-6-6 6 6 6" fill="none" stroke="var(--ok)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <text x="225" y="89" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--ok)">下载 · rz 自动防覆盖落盘</text>
+        <rect x="318" y="20" width="128" height="72" rx="12" fill="var(--mt-control)" stroke="var(--card-border)" stroke-width="1.5"/>
+        <text x="382" y="48" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--text-main)">远端服务器</text>
+        <text x="382" y="68" text-anchor="middle" font-size="10" fill="var(--text-muted)">直通当前 SSH 通道</text>
+      </svg>`,
+    recording: `
+      <svg viewBox="0 0 460 112" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <rect x="12" y="18" width="132" height="76" rx="12" fill="var(--mt-bg)" stroke="#d95c50" stroke-width="1.4"/>
+        <circle cx="34" cy="40" r="6" fill="#e05246"/>
+        <text x="48" y="44" font-size="11" font-weight="700" fill="var(--text-main)">录制操作</text>
+        <text x="26" y="66" font-size="9.8" font-family="ui-monospace, Menlo, monospace" fill="var(--text-muted)">$ deploy && tail</text>
+        <text x="26" y="82" font-size="9.5" fill="var(--ok)">密码自动转加密引用</text>
+        <path d="M152 56h24m-5-5 5 5-5 5" fill="none" stroke="var(--mt-accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="184" y="18" width="132" height="76" rx="12" fill="var(--mt-control)" stroke="var(--card-border)" stroke-width="1.4"/>
+        <text x="250" y="42" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text-main)">捷径 / 自动化剧本</text>
+        <text x="250" y="62" text-anchor="middle" font-size="10" fill="var(--text-muted)">单键回放 · 多机编排</text>
+        <text x="250" y="79" text-anchor="middle" font-size="9.5" fill="var(--mt-accent)">支持 Ansible YAML</text>
+        <path d="M324 56h24m-5-5 5 5-5 5" fill="none" stroke="var(--ok)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="356" y="22" width="92" height="68" rx="13" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="1.4"/>
+        <text x="402" y="51" text-anchor="middle" font-size="11" font-weight="700" fill="var(--ok)">Touch ID</text>
+        <text x="402" y="69" text-anchor="middle" font-size="9.5" fill="var(--text-muted)">回放前本人确认</text>
+      </svg>`,
+    plugin: `
+      <svg viewBox="0 0 460 112" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <rect x="12" y="14" width="136" height="84" rx="12" fill="var(--mt-control)" stroke="var(--mt-accent)" stroke-dasharray="4 3" stroke-width="1.4"/>
+        <text x="80" y="48" text-anchor="middle" font-size="12" font-weight="700" fill="var(--mt-accent)">拖入 .zip 包</text>
+        <text x="80" y="67" text-anchor="middle" font-size="10" fill="var(--text-muted)">或从官方源一键安装</text>
+        <path d="M156 56h26m-5-5 5 5-5 5" fill="none" stroke="var(--mt-accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="190" y="14" width="166" height="84" rx="12" fill="var(--mt-bg)" stroke="var(--card-border)" stroke-width="1.4"/>
+        <text x="204" y="35" font-size="11" font-weight="700" fill="var(--text-main)">设置 › 插件中心</text>
+        <rect x="204" y="45" width="138" height="22" rx="7" fill="var(--mt-control)"/>
+        <text x="212" y="60" font-size="10.5" fill="var(--text-main)">AGY 优化器 / 侧边栏</text>
+        <rect x="314" y="50" width="22" height="12" rx="6" fill="var(--ok)"/>
+        <circle cx="330" cy="56" r="4.5" fill="#fff"/>
+        <text x="204" y="84" font-size="9.5" fill="var(--text-muted)">手动拨动开关并确认权限</text>
+        <rect x="368" y="20" width="80" height="72" rx="13" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="1.4"/>
+        <path d="M408 33l16 6v13c0 10-7 16-16 19-9-3-16-9-16-19V39Z" fill="none" stroke="var(--ok)" stroke-width="1.8" stroke-linejoin="round"/>
+        <text x="408" y="83" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--ok)">Seatbelt 沙箱</text>
+      </svg>`,
+    skin: `
+      <svg viewBox="0 0 460 112" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <rect x="14" y="14" width="76" height="84" rx="12" fill="#fff9ec" stroke="#d4c9ad" stroke-width="1.5"/>
+        <circle cx="52" cy="44" r="14" fill="#4c8669"/>
+        <text x="52" y="78" text-anchor="middle" font-size="10" font-weight="700" fill="#244c3c">海盐 / 抹茶</text>
+        <rect x="102" y="14" width="76" height="84" rx="12" fill="#fff2f4" stroke="#e5c1ca" stroke-width="1.5"/>
+        <circle cx="140" cy="44" r="14" fill="#d9778c"/>
+        <text x="140" y="78" text-anchor="middle" font-size="10" font-weight="700" fill="#5e2d3b">樱花浅粉</text>
+        <rect x="190" y="14" width="76" height="84" rx="12" fill="#1e1e2e" stroke="#45475a" stroke-width="1.5"/>
+        <circle cx="228" cy="44" r="14" fill="#cba6f7"/>
+        <text x="228" y="78" text-anchor="middle" font-size="10" font-weight="700" fill="#cdd6f4">Catppuccin</text>
+        <rect x="278" y="14" width="76" height="84" rx="12" fill="#1a1b26" stroke="#3b4261" stroke-width="1.5"/>
+        <circle cx="316" cy="44" r="14" fill="#7aa2f7"/>
+        <text x="316" y="78" text-anchor="middle" font-size="10" font-weight="700" fill="#c0caf5">Tokyo Night</text>
+        <rect x="366" y="14" width="80" height="84" rx="12" fill="var(--mt-control)" stroke="var(--mt-accent)" stroke-width="1.5"/>
+        <text x="406" y="48" text-anchor="middle" font-size="16" font-weight="800" fill="var(--mt-accent)">40+</text>
+        <text x="406" y="68" text-anchor="middle" font-size="9.5" fill="var(--text-muted)">皮肤与宠物</text>
+        <text x="406" y="82" text-anchor="middle" font-size="9.5" fill="var(--text-muted)">实时同步配色</text>
+      </svg>`
+  };
+
+  const COPY = isZh ? {
+    brandTitle: "MuseTerm 必体验清单",
+    brandSub: "触发即自动打勾 · 点 ? 看图文攻略",
+    progressLabel: "通关进度",
+    railFoot: "随时按 <span class=\"kbd\">Esc</span> 收起，桌面宠物（默认熊耳妹，26 款可切换）会同步 Todo 进度与 WillDeep 对话。",
+    handoff: "收起交给桌面宠物",
+    doneBadge: "已触发并打勾",
+    pendingBadge: "待体验 · 点下方按钮立即触发",
+    celebrateTitle: "全部 8 项已通关！",
+    celebrateSub: "MuseTerm 核心能力已全解锁",
+    replayConfetti: "再撒一次花",
+    secEntry: "入口与快捷键",
+    secValue: "有什么作用",
+    secPitfalls: "常见错误与避坑",
+    nextTodo: "看下一项 ›",
+    finishAll: "全部完成，开始使用",
+    scenarios: [
+      { label: "查 8080 端口占用", prompt: "帮我找出占用 8080 端口的进程" },
+      { label: "找当前目录最大 5 文件", prompt: "找出当前目录下体积最大的 5 个文件或文件夹" },
+      { label: "图形看最近 5 次 Git 提交", prompt: "用简洁图形显示最近 5 次 Git 提交记录" }
+    ],
+    todos: [
+      {
+        id: "ai",
+        title: "配置 AI 模型服务",
+        shortDesc: "填入云端 Key 或选本地 Ollama / Magpie",
+        lead: "接通任意一家模型服务后，终端里的命令生成、报错解释和自动化剧本草稿都会立即激活。",
+        entries: [
+          "菜单栏 <span class=\"kbd\">MuseTerm</span> › <span class=\"kbd\">设置</span>（<span class=\"kbd\">⌘ ,</span>）› 左侧 <span class=\"kbd\">AI</span>",
+          "支持 OpenAI / Anthropic / Google / OpenRouter / SomeIM；零成本可直接选本机 <span class=\"kbd\">Ollama</span> 或 <span class=\"kbd\">Magpie</span>"
+        ],
+        values: [
+          "API Key 仅存入本机 macOS 钥匙串，所有插件与远端终端都无法读取明文。",
+          "配好一次，AI 命令助手、剧本起草器与侧边 AI 聊天插件都能共用。"
+        ],
+        pitfalls: [
+          "填完 API Key 后别忘了点「保存」或按回车确认，否则关闭设置不会生效。",
+          "使用本地 Ollama 时若连不上，先确认已运行 ollama serve 并拉取了所选模型。"
+        ],
+        ctaLabel: "打开 AI 设置",
+        ctaAction: "openSettingsAI"
+      },
+      {
+        id: "try-ai",
+        title: "用 AI 生成一条 Shell 命令",
+        shortDesc: "双击 Control 说人话，只填入不误执行",
+        lead: "忘了复杂参数时，直接在终端用中文描述你想做什么，AI 会结合当前目录、SSH 与 Shell 生成最匹配的命令。",
+        entries: [
+          "在终端内快速双击 <span class=\"kbd\">⌃ Control</span>（可在设置 › 行为改为双击 Shift）",
+          "或菜单栏 <span class=\"kbd\">标签</span> › <span class=\"kbd\">AI 命令辅助</span>"
+        ],
+        values: [
+          "自动附带本地/SSH、目录与 Shell 类型，生成结果按风险等级标注。",
+          "默认「只填入终端、不自动按回车」，生产环境还会额外提示确认。"
+        ],
+        pitfalls: [
+          "双击 Control 没反应：两次按键间隔需在 0.4 秒内，且不能同时按住其他字母键。",
+          "生成后以为已经执行：MuseTerm 刻意不代按回车，核对无误后请自己按 Return 执行。"
+        ],
+        ctaLabel: "在真实终端里试这句",
+        ctaSecondaryLabel: "先去配置 AI",
+        ctaAction: "openAIAssistant"
+      },
+      {
+        id: "palette",
+        title: "打开全局命令面板",
+        shortDesc: "⇧⌘P 秒搜标签、SSH、录制与插件",
+        lead: "双手不离键盘即可瞬间搜索和切换标签页、连接 SSH 主机、回放录制捷径或执行插件动作。",
+        entries: [
+          "默认快捷键 <span class=\"kbd\">⇧ ⌘ P</span>（可在「设置 › 行为」自定义）",
+          "或点击菜单栏 <span class=\"kbd\">标签</span> › <span class=\"kbd\">命令面板</span>"
+        ],
+        values: [
+          "支持模糊搜索与高频命令自动学习（同一上下文成功执行多次后自动收纳）。",
+          "高频操作零动画延迟，标签开得再多也能一秒定位。"
+        ],
+        pitfalls: [
+          "选中写操作或高危已学习命令不会直接运行，会先弹风险确认框，属于安全护栏。",
+          "若与其他软件快捷键冲突，可在设置里重新绑定顺手的组合键。"
+        ],
+        ctaLabel: "立即打开命令面板 (⇧⌘P)",
+        ctaAction: "openPalette"
+      },
+      {
+        id: "tunnel",
+        title: "体验会话隧道（Session Tunnel）",
+        shortDesc: "多跳 SSH 会话直接变身本机 TCP 端口转发",
+        lead: "哪怕你已经通过堡垒机手工 SSH 跳进了二跳、三跳内网服务器，也能一键把当前终端转成 TCP 隧道访问内网 DB/Redis/Web。",
+        entries: [
+          "侧栏顶部工具栏点击「会话隧道」图标，或直接点下方按钮弹出创建面板",
+          "输入目标内网主机:端口与本机 <span class=\"kbd\">127.0.0.1</span> 监听端口即可建立转发"
+        ],
+        values: [
+          "无需重新配置 ProxyJump，自动探测远端架构并下发安全静态助手（或自动回退 Python 3）。",
+          "最近使用的 12 组隧道预设会自动记忆，下次一键回填，右侧检查器实时看流量与连接。"
+        ],
+        pitfalls: [
+          "隧道运行期间当前终端会锁定并展示蒙版，请在新标签或本机客户端连 127.0.0.1 对应端口。",
+          "如果本机端口已被占用，换一个高位端口（如 13306 / 16379）；停止隧道会自动清理远端临时助手。"
+        ],
+        ctaLabel: "打开创建会话隧道面板",
+        ctaAction: "openSessionTunnel"
+      },
+      {
+        id: "transfer",
+        title: "体验文件上传与下载（rz / sz）",
+        shortDesc: "通过当前终端连接直接双向传文件",
+        lead: "在 SSH 会话里无需另开 scp/sftp，直接通过当前终端的 ZModem（rz/sz）协议把文件传上服务器或下载回 Mac。",
+        entries: [
+          "展开左侧栏 <span class=\"kbd\">文件传输</span> 分区，点击「上传文件」或「下载文件」",
+          "下载时先填远端文件路径再选本地目录，同名文件自动递增编号防覆盖"
+        ],
+        values: [
+          "穿透多跳 SSH 同样可用，实时显示传输进度、总字节与平均速度。",
+          "支持流控背压与安全取消恢复，大文件传输不会卡死终端。"
+        ],
+        pitfalls: [
+          "提示找不到 sz / rz：本机需安装 lrzsz（brew install lrzsz），远端 Linux 也需安装 lrzsz。",
+          "传大文件时若终端正在跑交互式程序（如 vim / top），请先退回普通 shell 提示符再发起传输。"
+        ],
+        ctaLabel: "展开侧栏文件传输区",
+        ctaAction: "openFileTransfer"
+      },
+      {
+        id: "recording",
+        title: "体验快捷录制与自动化剧本",
+        shortDesc: "录制终端操作一键回放，密码自动加密",
+        lead: "把重复部署、排查或登录步骤录制成捷径，支持单键回放、Touch ID 验证，也可进阶编写多机自动化剧本。",
+        entries: [
+          "展开左侧栏 <span class=\"kbd\">录制捷径</span> 分区，点「开始录制」记录当前终端输入，完成后点停止保存",
+          "在录制捷径内可点击「自动化剧本」用自然语言让 AI 起草多步骤运维剧本"
+        ],
+        values: [
+          "录制中遇到关闭回显的密码输入会自动加密进私有密钥库，JSON 中绝不存明文。",
+          "可按条开启「回放前验证 Touch ID」与「禁止 AI 自动回放」，安全可控。"
+        ],
+        pitfalls: [
+          "点击开始录制后记得点「停止录制」才会生成可回放条目。",
+          "涉及生产环境或修改状态的自动化剧本步骤，运行前都会强制弹窗二次确认。"
+        ],
+        ctaLabel: "展开录制区并开始一次录制",
+        ctaAction: "startRecording"
+      },
+      {
+        id: "plugin",
+        title: "启用或安装一个扩展插件",
+        shortDesc: "体验沙箱插件：AGY 优化器、AI 侧边栏与宠物",
+        lead: "新手引导、桌面宠物、粘贴历史侧边栏、AGY 审批优化器全都基于独立插件构建，让本体始终轻快。",
+        entries: [
+          "打开 <span class=\"kbd\">设置 (⌘ ,)</span> › 左侧 <span class=\"kbd\">插件</span>（插件中心）",
+          "可直接开启随包内置的 <span class=\"kbd\">AGY 优化器</span>，或从索引源一键安装 / 直接把 <span class=\"kbd\">.zip</span> 拖进窗口"
+        ],
+        values: [
+          "插件运行在 Seatbelt 沙箱与非持久化 WebView 中，读不到密码库与 API Key。",
+          "支持 Bun + TypeScript 原生驱动，也支持安装社区桌面宠物一键切换。"
+        ],
+        pitfalls: [
+          "装完第三方插件没生效：出于安全，第三方插件安装后默认关闭，需手动拨开开关并确认权限。",
+          "脚本型 Sidecar 插件若提示缺运行时，安装 Bun 或在设置中指定 Node 22+ 绝对路径即可。"
+        ],
+        ctaLabel: "打开插件中心",
+        ctaAction: "openPluginCenter"
+      },
+      {
+        id: "skin",
+        title: "切换一套喜欢的终端皮肤",
+        shortDesc: "40+ 精选浅/深色皮肤，全界面与宠物同步配色",
+        lead: "MuseTerm 内置 40 余套浅色与深色皮肤，每一套都自带配套 ANSI 16 色与毛玻璃协调配色。",
+        entries: [
+          "打开 <span class=\"kbd\">设置 (⌘ ,)</span> › 左侧 <span class=\"kbd\">外观</span>",
+          "按浅色/深色筛选，点击色卡即时生效，右键任意皮肤还能复制自定义"
+        ],
+        values: [
+          "终端、侧边栏、引导清单与桌面宠物卡片全部实时同步主题色。",
+          "内置 Catppuccin、Tokyo Night、Rosé Pine、抹茶、樱花等经典与原创皮肤。"
+        ],
+        pitfalls: [
+          "觉得背景太透看不清字：请到「设置 › 毛玻璃」调高不透明度或关闭毛玻璃。",
+          "如果 vim/tmux 色彩发灰，确保在配置里启用了 24-bit truecolor。"
+        ],
+        ctaLabel: "去外观里挑一款皮肤",
+        ctaAction: "openAppearance"
+      }
+    ]
+  } : {
+    brandTitle: "MuseTerm Checklist",
+    brandSub: "Auto-checks on trigger · Click ? for visual guide",
+    progressLabel: "Progress",
+    railFoot: "Press <span class=\"kbd\">Esc</span> anytime — Desktop Pet (Bear-Ear Girl & 25 more) syncs your checklist & WillDeep chat.",
+    handoff: "Hand off to Pet",
+    doneBadge: "Completed",
+    pendingBadge: "Pending · Click below to try",
+    celebrateTitle: "All 8 Todos Complete!",
+    celebrateSub: "You've unlocked MuseTerm's full power",
+    replayConfetti: "Replay Confetti",
+    secEntry: "Where & Shortcut",
+    secValue: "Why it helps",
+    secPitfalls: "Common mistakes & fixes",
+    nextTodo: "Next item ›",
+    finishAll: "Done, start using MuseTerm",
+    scenarios: [
+      { label: "Port 8080 process", prompt: "Find which process is listening on port 8080" },
+      { label: "Top 5 largest files", prompt: "Show the 5 largest files or directories here" },
+      { label: "Last 5 git commits", prompt: "Show the last 5 git commits as a compact graph" }
+    ],
+    todos: [
+      {
+        id: "ai",
+        title: "Configure an AI Provider",
+        shortDesc: "Cloud API key or local Ollama / Magpie",
+        lead: "Connect any provider to unlock natural-language shell commands, error explanations, and playbook drafts.",
+        entries: [
+          "Open <span class=\"kbd\">Settings</span> (<span class=\"kbd\">⌘ ,</span>) › <span class=\"kbd\">AI</span>",
+          "Supports OpenAI, Anthropic, Google, OpenRouter, or free local <span class=\"kbd\">Ollama</span> / <span class=\"kbd\">Magpie</span>"
+        ],
+        values: [
+          "API keys stay strictly inside macOS Keychain — plugins and remote hosts never see them.",
+          "Shared across AI Command Assistant, Playbook drafts, and AI Sidecar plugins."
+        ],
+        pitfalls: [
+          "Click Save (or press Return) after entering your API key so it persists.",
+          "For Ollama, make sure ollama serve is running locally and your model is pulled."
+        ],
+        ctaLabel: "Open AI Settings",
+        ctaAction: "openSettingsAI"
+      },
+      {
+        id: "try-ai",
+        title: "Generate a Shell Command with AI",
+        shortDesc: "Double-tap Control · fills safely without Return",
+        lead: "Describe what you want in plain language and let AI draft an exact command tailored to your directory and shell.",
+        entries: [
+          "Double-tap <span class=\"kbd\">⌃ Control</span> inside any tab (or switch to double Shift in Settings)",
+          "Or choose <span class=\"kbd\">Tab</span> › <span class=\"kbd\">AI Command Assistant</span>"
+        ],
+        values: [
+          "Includes local/SSH context, directory, and shell with local risk scoring.",
+          "Fills without pressing Return so you always stay in control."
+        ],
+        pitfalls: [
+          "Double-tap within 0.4s without pressing another key in between.",
+          "Commands never auto-execute — review and press Return yourself."
+        ],
+        ctaLabel: "Try this in real terminal",
+        ctaSecondaryLabel: "Configure AI First",
+        ctaAction: "openAIAssistant"
+      },
+      {
+        id: "palette",
+        title: "Open Command Palette",
+        shortDesc: "⇧⌘P to jump tabs, SSH, recordings & plugins",
+        lead: "Search tabs, SSH hosts, learned commands, recordings, and plugins without leaving the keyboard.",
+        entries: [
+          "Press <span class=\"kbd\">⇧ ⌘ P</span> anywhere in MuseTerm",
+          "Or open <span class=\"kbd\">Tab</span> › <span class=\"kbd\">Command Palette</span>"
+        ],
+        values: [
+          "Instant fuzzy search with auto-learned frequent commands per context.",
+          "Zero animation lag for high-frequency keyboard workflows."
+        ],
+        pitfalls: [
+          "Risky learned commands always prompt for confirmation before executing.",
+          "Remap the shortcut under Settings › Behavior if it conflicts with another tool."
+        ],
+        ctaLabel: "Open Command Palette (⇧⌘P)",
+        ctaAction: "openPalette"
+      },
+      {
+        id: "tunnel",
+        title: "Try Session Tunnel",
+        shortDesc: "Turn any multi-hop SSH tab into a TCP tunnel",
+        lead: "Already SSH'd through two bastion hosts? Turn that live terminal into a local TCP forward to reach internal DB/Redis/HTTP.",
+        entries: [
+          "Click the Session Tunnel button in the sidebar toolbar, or launch it below",
+          "Pick the remote host:port and a local <span class=\"kbd\">127.0.0.1</span> port"
+        ],
+        values: [
+          "Auto-detects remote OS/arch and uploads a static helper (with Python 3 fallback).",
+          "Remembers your 12 most recent tunnel presets and shows live traffic in the inspector."
+        ],
+        pitfalls: [
+          "The active tab locks while tunneling — connect from another tab or local client to 127.0.0.1.",
+          "If a local port is busy, choose a higher port (e.g. 13306). Stopping cleans up remote files."
+        ],
+        ctaLabel: "Open Session Tunnel Sheet",
+        ctaAction: "openSessionTunnel"
+      },
+      {
+        id: "transfer",
+        title: "Try File Upload & Download (rz/sz)",
+        shortDesc: "Transfer files directly over your active SSH session",
+        lead: "Upload and download files over your current SSH connection via ZModem (rz/sz) without opening separate scp/sftp sessions.",
+        entries: [
+          "Expand <span class=\"kbd\">File Transfer</span> in the left sidebar and click Upload or Download",
+          "Downloads automatically avoid overwriting existing local files"
+        ],
+        values: [
+          "Works even across nested bastion hops with live progress and average speed.",
+          "Uses flow-controlled chunking and clean cancel recovery."
+        ],
+        pitfalls: [
+          "Missing sz/rz: install lrzsz on macOS (brew install lrzsz) and on the remote Linux host.",
+          "Exit interactive programs like vim or top back to a shell prompt before starting transfer."
+        ],
+        ctaLabel: "Open File Transfer Section",
+        ctaAction: "openFileTransfer"
+      },
+      {
+        id: "recording",
+        title: "Try Shortcut Recording & Playbooks",
+        shortDesc: "Record repeatable steps with encrypted secrets",
+        lead: "Record terminal interactions for one-click replay, Touch ID protection, or multi-host Automation Playbooks.",
+        entries: [
+          "Expand <span class=\"kbd\">Recorded Shortcuts</span> in the sidebar and click Record",
+          "Open Automation Playbooks inside the same section to draft multi-step workflows with AI"
+        ],
+        values: [
+          "Hidden password prompts are encrypted into MuseTerm's private vault — never plain text.",
+          "Supports per-shortcut Touch ID checks and optional AI playback blocking."
+        ],
+        pitfalls: [
+          "Remember to click Stop Recording when done to save the shortcut.",
+          "Production targets and state-changing playbook steps always require explicit confirmation."
+        ],
+        ctaLabel: "Start a Quick Recording",
+        ctaAction: "startRecording"
+      },
+      {
+        id: "plugin",
+        title: "Enable or Install a Plugin",
+        shortDesc: "Sandboxed AGY optimizer, AI sidecars & pets",
+        lead: "Onboarding, Desktop Pet, Paste History, and AGY Optimizer live cleanly outside core as plugins.",
+        entries: [
+          "Open <span class=\"kbd\">Settings (⌘ ,)</span> › <span class=\"kbd\">Plugins</span>",
+          "Toggle bundled <span class=\"kbd\">AGY Optimizer</span>, browse registries, or drop any <span class=\"kbd\">.zip</span> archive"
+        ],
+        values: [
+          "Seatbelt + non-persistent WebView isolation keeps Keychain and Vault unreachable.",
+          "Swap desktop pets or add Bun + TypeScript sidecars in one click."
+        ],
+        pitfalls: [
+          "Third-party plugins stay off after install until you review permissions and enable them.",
+          "Script-backed sidecars require Bun or Node 22+ configured in Plugin settings."
+        ],
+        ctaLabel: "Open Plugin Center",
+        ctaAction: "openPluginCenter"
+      },
+      {
+        id: "skin",
+        title: "Pick a Terminal Skin",
+        shortDesc: "40+ curated light & dark themes synced everywhere",
+        lead: "Choose from 40+ handcrafted skins with matched ANSI palettes that adapt terminals, modals, and pet bubbles.",
+        entries: [
+          "Open <span class=\"kbd\">Settings (⌘ ,)</span> › <span class=\"kbd\">Appearance</span>",
+          "Click any light or dark swatch to preview live without restarting sessions"
+        ],
+        values: [
+          "Synchronizes terminal colors, sidebar, onboarding cards, and Desktop Pet live.",
+          "Right-click any preset to duplicate and customize ANSI colors."
+        ],
+        pitfalls: [
+          "If glass feels too transparent on light skins, raise opacity in Settings › Glass.",
+          "Enable 24-bit truecolor in vim/tmux so nested tools respect the active skin."
+        ],
+        ctaLabel: "Browse Skins in Settings",
+        ctaAction: "openAppearance"
+      }
+    ]
+  };
+
+  let state = {
+    aiConfigured: false,
+    hasUsedAICommand: false,
+    hasUsedPalette: false,
+    hasUsedSessionTunnel: false,
+    hasUsedFileTransfer: false,
+    hasUsedRecording: false,
+    enabledExtraPluginCount: 0,
+    hasCustomizedSkin: false,
+    hasCelebratedAllTodos: false,
+    selectedId: "ai",
+    scenarioIndex: 0
+  };
+
+  document.getElementById("brandTitle").textContent = COPY.brandTitle;
+  document.getElementById("brandSub").textContent = COPY.brandSub;
+  document.getElementById("progressLabel").textContent = COPY.progressLabel;
+  document.getElementById("railFoot").innerHTML = COPY.railFoot;
+  document.getElementById("handoffBtn").textContent = COPY.handoff;
+  document.getElementById("celebrateTitle").textContent = COPY.celebrateTitle;
+  document.getElementById("celebrateSub").textContent = COPY.celebrateSub;
+  document.getElementById("replayConfettiBtn").textContent = COPY.replayConfetti;
+
+  function completionMap() {
+    return {
+      ai: Boolean(state.aiConfigured),
+      "try-ai": Boolean(state.hasUsedAICommand),
+      palette: Boolean(state.hasUsedPalette),
+      tunnel: Boolean(state.hasUsedSessionTunnel),
+      transfer: Boolean(state.hasUsedFileTransfer),
+      recording: Boolean(state.hasUsedRecording),
+      plugin: Boolean(state.enabledExtraPluginCount > 0),
+      skin: Boolean(state.hasCustomizedSkin)
+    };
+  }
+
+  function remainingCount() {
+    return Object.values(completionMap()).filter(v => !v).length;
+  }
+
+  function renderRail() {
+    const done = completionMap();
+    const total = COPY.todos.length;
+    const completed = Object.values(done).filter(Boolean).length;
+
+    document.getElementById("progressCount").textContent = `${completed} / ${total}`;
+    document.getElementById("progressFill").style.width = `${Math.round((completed / total) * 100)}%`;
+    document.getElementById("celebrateCard").hidden = completed < total;
+
+    const list = document.getElementById("todoList");
+    list.innerHTML = "";
+    COPY.todos.forEach((todo) => {
+      const isDone = done[todo.id];
+      const isSelected = state.selectedId === todo.id;
+
+      const row = document.createElement("div");
+      row.className = `todo-row ${isDone ? "done" : ""} ${isSelected ? "selected" : ""}`;
+      row.setAttribute("role", "listitem");
+      row.innerHTML = `
+        <span class="check-box" aria-hidden="true">${isDone ? "✓" : ""}</span>
+        <div class="todo-copy">
+          <div class="todo-title">${todo.title}</div>
+          <div class="todo-sub">${todo.shortDesc}</div>
+        </div>
+        <button class="help-q" type="button" title="${isZh ? "查看图文说明" : "Open visual guide"}" aria-label="${todo.title} ${isZh ? "说明" : "guide"}">?</button>
+      `;
+
+      const selectThis = () => {
+        state.selectedId = todo.id;
+        render();
+      };
+      row.addEventListener("click", selectThis);
+      row.querySelector(".help-q").addEventListener("click", (e) => {
+        e.stopPropagation();
+        selectThis();
+      });
+      list.appendChild(row);
+    });
+
+    const pill = document.getElementById("statusPill");
+    const currentDone = done[state.selectedId];
+    pill.className = `status-pill ${currentDone ? "ready" : ""}`;
+    document.getElementById("statusText").textContent = currentDone ? COPY.doneBadge : COPY.pendingBadge;
+  }
+
+  function renderGuide() {
+    const todo = COPY.todos.find(t => t.id === state.selectedId) || COPY.todos[0];
+    const scroll = document.getElementById("guideScroll");
+    scroll.style.animation = "none";
+    void scroll.offsetHeight;
+    scroll.style.animation = "";
+
+    const tryChipsHTML = todo.id === "try-ai" ? `<div class="try-chips" id="tryChips"></div>` : "";
+
+    scroll.innerHTML = `
+      <div class="guide-header">
+        <h1>${todo.title}</h1>
+        <p>${todo.lead}</p>
+      </div>
+      <div class="visual-card">${ILLUSTRATIONS[todo.id] || ""}</div>
+      ${tryChipsHTML}
+      <div class="info-grid">
+        <div class="info-box">
+          <h3>${COPY.secEntry}</h3>
+          ${todo.entries.map(line => `<div class="entry-line">${line}</div>`).join("")}
+        </div>
+        <div class="info-box">
+          <h3>${COPY.secValue}</h3>
+          <ul>${todo.values.map(v => `<li>${v}</li>`).join("")}</ul>
+        </div>
+      </div>
+      <div class="pitfall-box">
+        <h3>${COPY.secPitfalls}</h3>
+        <ul>${todo.pitfalls.map(p => `<li>${p}</li>`).join("")}</ul>
+      </div>
+    `;
+
+    if (todo.id === "try-ai") {
+      const chipsWrap = scroll.querySelector("#tryChips");
+      COPY.scenarios.forEach((sc, idx) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "try-chip";
+        btn.setAttribute("aria-pressed", String(idx === state.scenarioIndex));
+        btn.textContent = sc.label;
+        btn.addEventListener("click", () => {
+          state.scenarioIndex = idx;
+          renderGuide();
+        });
+        chipsWrap.appendChild(btn);
+      });
+    }
+
+    const footer = document.getElementById("stageFooter");
+    const currentIdx = COPY.todos.findIndex(t => t.id === todo.id);
+    const nextTodo = COPY.todos[(currentIdx + 1) % COPY.todos.length];
+    const allDone = remainingCount() === 0;
+
+    let secondaryHTML = "";
+    if (todo.id === "try-ai" && !state.aiConfigured) {
+      secondaryHTML = `<button class="btn-secondary" id="ctaSecondary" type="button">${todo.ctaSecondaryLabel}</button>`;
+    }
+
+    footer.innerHTML = `
+      <div class="cta-group">
+        <button class="btn-primary" id="ctaPrimary" type="button">${todo.ctaLabel}</button>
+        ${secondaryHTML}
+      </div>
+      <button class="btn-link" id="ctaNext" type="button">${allDone ? COPY.finishAll : COPY.nextTodo}</button>
+    `;
+
+    footer.querySelector("#ctaPrimary").addEventListener("click", () => runAction(todo.ctaAction));
+    footer.querySelector("#ctaSecondary")?.addEventListener("click", () => runAction("openSettingsAI"));
+    footer.querySelector("#ctaNext").addEventListener("click", () => {
+      if (allDone) {
+        window.museterm?.invoke("host.ui.closeModal", { handoffToPet: true, remainingSteps: 0 });
+      } else {
+        state.selectedId = nextTodo.id;
+        render();
+      }
+    });
+  }
+
+  function runAction(action) {
+    switch (action) {
+      case "openSettingsAI":
+        window.museterm?.invoke("host.ui.openSettings", { tab: "ai" });
+        break;
+      case "openAIAssistant": {
+        const sc = COPY.scenarios[state.scenarioIndex] || COPY.scenarios[0];
+        window.museterm?.invoke("host.ui.openAIAssistant", { prompt: sc.prompt });
+        break;
+      }
+      case "openPalette":
+        window.museterm?.invoke("host.ui.closeModal", { handoffToPet: false, remainingSteps: remainingCount() });
+        window.museterm?.invoke("host.ui.openCommandPalette", {});
+        break;
+      case "openSessionTunnel":
+        window.museterm?.invoke("host.ui.openSessionTunnel", {});
+        break;
+      case "openFileTransfer":
+        window.museterm?.invoke("host.ui.openFileTransfer", {});
+        break;
+      case "startRecording":
+        window.museterm?.invoke("host.ui.startRecording", {});
+        break;
+      case "openPluginCenter":
+        window.museterm?.invoke("host.ui.openPluginCenter", {});
+        break;
+      case "openAppearance":
+        window.museterm?.invoke("host.ui.openSettings", { tab: "appearance" });
+        break;
+      default:
+        break;
+    }
+  }
+
+  function render() {
+    renderRail();
+    renderGuide();
+  }
+
+  function maybeCelebrate() {
+    if (remainingCount() === 0 && !state.hasCelebratedAllTodos) {
+      state.hasCelebratedAllTodos = true;
+      window.museterm?.invoke("host.ui.celebrate", { markCompleted: true });
+    }
+  }
+
+  async function refreshState(allowCelebrate = false) {
+    try {
+      const guide = await window.museterm?.invoke("host.app.getGuideState", {});
+      if (guide) {
+        state.aiConfigured = Boolean(guide.aiConfigured);
+        state.hasUsedAICommand = Boolean(guide.hasUsedAICommand);
+        state.hasUsedPalette = Boolean(guide.hasUsedPalette);
+        state.hasUsedSessionTunnel = Boolean(guide.hasUsedSessionTunnel);
+        state.hasUsedFileTransfer = Boolean(guide.hasUsedFileTransfer);
+        state.hasUsedRecording = Boolean(guide.hasUsedRecording);
+        state.enabledExtraPluginCount = Number(guide.enabledExtraPluginCount || 0);
+        state.hasCustomizedSkin = Boolean(guide.hasCustomizedSkin);
+        state.hasCelebratedAllTodos = Boolean(guide.hasCelebratedAllTodos);
+      }
+    } catch {}
+    if (!allowCelebrate) {
+      const done = completionMap();
+      const firstPending = COPY.todos.find(t => !done[t.id]);
+      if (firstPending) state.selectedId = firstPending.id;
+    }
+    render();
+    if (allowCelebrate) maybeCelebrate();
+  }
+
+  document.getElementById("replayConfettiBtn").addEventListener("click", () => {
+    window.museterm?.invoke("host.ui.celebrate", { markCompleted: true });
+  });
+
+  document.getElementById("handoffBtn").addEventListener("click", () => {
+    window.museterm?.invoke("host.ui.closeModal", { handoffToPet: true, remainingSteps: remainingCount() });
+  });
+
+  document.getElementById("closeBtn").addEventListener("click", () => {
+    window.museterm?.invoke("host.ui.closeModal", { handoffToPet: true, remainingSteps: remainingCount() });
+  });
+
+  window.museterm?.onEvent((name) => {
+    if (
+      name === "app.ai.configured" ||
+      name === "app.ai.command_generated" ||
+      name === "app.palette.opened" ||
+      name === "app.tunnel.used" ||
+      name === "app.file_transfer.used" ||
+      name === "app.recording.used" ||
+      name === "app.plugin.changed" ||
+      name === "app.skin.changed"
+    ) {
+      refreshState(true);
+    }
+  });
+
+  render();
+  refreshState(false);
+})();
+</script>
+</body>
+</html>

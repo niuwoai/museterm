@@ -324,11 +324,105 @@
 				"$(SRCROOT)/scripts/bundle_builtin_plugins.rb",
 				"$(SRCROOT)/examples/museterm-agy-optimizer/package.json",
 				"$(SRCROOT)/examples/museterm-agy-optimizer/dist/index.js",
+				"$(SRCROOT)/examples/museterm-onboarding/package.json",
+				"$(SRCROOT)/examples/museterm-onboarding/web/index.html",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/package.json",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/index.html",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/bear-girl.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/code-shiba.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/moon-rabbit.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/robot-fox.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/penguin.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/fluffy-bear.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/kung-fu-panda.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/star-raccoon.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/plant-robot.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/space-sage.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/sea-singer.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/ape-commander.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/relic-explorer.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/neon-detective.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/desert-oracle.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/web-inventor.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/paranormal-tech.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/cyber-drifter.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/whistle-captain.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/antenna-botanist.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/cosmic-scholar.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/cosmic-downsizer.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/feral-mechanic.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/cloud-forge.png",
+				"$(SRCROOT)/examples/museterm-pet-gummy-bunny/web/pets/helpdesk-hero.png",
+				"$(SRCROOT)/examples/museterm-paste-history/package.json",
+				"$(SRCROOT)/examples/museterm-paste-history/src/index.ts",
+				"$(SRCROOT)/examples/museterm-paste-history/src/helpers.ts",
+				"$(SRCROOT)/examples/museterm-paste-history/src/types.ts",
+				"$(SRCROOT)/examples/museterm-paste-history/web/index.html",
+				"$(SRCROOT)/examples/museterm-paste-history/web/app.js",
+				"$(SRCROOT)/examples/museterm-paste-history/web/styles.css",
+				"$(SRCROOT)/examples/museterm-tetris/package.json",
+				"$(SRCROOT)/examples/museterm-tetris/web/index.html",
+				"$(SRCROOT)/examples/museterm-tetris/web/assets/index-BOy7_k0a.css",
+				"$(SRCROOT)/examples/museterm-tetris/web/assets/index-Cn3lgK6C.js",
+				"$(SRCROOT)/examples/museterm-arcade/package.json",
+				"$(SRCROOT)/examples/museterm-arcade/web/index.html",
+				"$(SRCROOT)/examples/museterm-arcade/web/assets/index-D_m_74di.css",
+				"$(SRCROOT)/examples/museterm-arcade/web/assets/index-HjViHO82.js",
+				"$(SRCROOT)/examples/museterm-arcade/web/assets/coastal-lighthouse-YRudbdM-.webp",
+				"$(SRCROOT)/examples/museterm-arcade/web/assets/moonlit-greenhouse-BkaCqT1X.webp",
+				"$(SRCROOT)/examples/museterm-arcade/web/assets/mountain-railway-B7VCKCse.webp",
 			);
 			name = "Bundle built-in plugins";
 			outputPaths = (
 				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-agy-optimizer/package.json",
 				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-agy-optimizer/dist/index.js",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-onboarding/package.json",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-onboarding/web/index.html",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/package.json",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/index.html",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/bear-girl.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/code-shiba.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/moon-rabbit.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/robot-fox.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/penguin.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/fluffy-bear.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/kung-fu-panda.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/star-raccoon.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/plant-robot.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/space-sage.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/sea-singer.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/ape-commander.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/relic-explorer.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/neon-detective.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/desert-oracle.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/web-inventor.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/paranormal-tech.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/cyber-drifter.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/whistle-captain.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/antenna-botanist.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/cosmic-scholar.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/cosmic-downsizer.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/feral-mechanic.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/cloud-forge.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-pet-gummy-bunny/web/pets/helpdesk-hero.png",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-paste-history/package.json",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-paste-history/src/index.ts",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-paste-history/src/helpers.ts",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-paste-history/src/types.ts",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-paste-history/web/index.html",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-paste-history/web/app.js",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-paste-history/web/styles.css",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-tetris/package.json",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-tetris/web/index.html",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-tetris/web/assets/index-BOy7_k0a.css",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-tetris/web/assets/index-Cn3lgK6C.js",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-arcade/package.json",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-arcade/web/index.html",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-arcade/web/assets/index-D_m_74di.css",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-arcade/web/assets/index-HjViHO82.js",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-arcade/web/assets/coastal-lighthouse-YRudbdM-.webp",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-arcade/web/assets/moonlit-greenhouse-BkaCqT1X.webp",
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/BundledPlugins/@niuwoai__museterm-arcade/web/assets/mountain-railway-B7VCKCse.webp",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
@@ -502,7 +596,7 @@
 				CODE_SIGN_ENTITLEMENTS = museterm/SecretsVault.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 457;
+				CURRENT_PROJECT_VERSION = 458;
 				DEVELOPMENT_TEAM = ZH2S7D6PL6;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -524,7 +618,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.277.0;
+				MARKETING_VERSION = 1.278.0;
 				PRODUCT_BUNDLE_IDENTIFIER = im.some.museterm;
 				PRODUCT_MODULE_NAME = museterm;
 				PRODUCT_NAME = MuseTerm;
@@ -546,7 +640,7 @@
 				CODE_SIGN_ENTITLEMENTS = museterm/SecretsVault.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 457;
+				CURRENT_PROJECT_VERSION = 458;
 				DEVELOPMENT_TEAM = ZH2S7D6PL6;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -568,7 +662,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.277.0;
+				MARKETING_VERSION = 1.278.0;
 				PRODUCT_BUNDLE_IDENTIFIER = im.some.museterm;
 				PRODUCT_MODULE_NAME = museterm;
 				PRODUCT_NAME = MuseTerm;
@@ -587,7 +681,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 457;
+				CURRENT_PROJECT_VERSION = 458;
 				GENERATE_INFOPLIST_FILE = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = im.some.musetermTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -605,7 +699,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 457;
+				CURRENT_PROJECT_VERSION = 458;
 				GENERATE_INFOPLIST_FILE = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = im.some.musetermTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -622,7 +716,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 457;
+				CURRENT_PROJECT_VERSION = 458;
 				GENERATE_INFOPLIST_FILE = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = im.some.musetermUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -639,7 +733,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 457;
+				CURRENT_PROJECT_VERSION = 458;
 				GENERATE_INFOPLIST_FILE = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = im.some.musetermUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";

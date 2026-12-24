@@ -22,6 +22,7 @@ nonisolated enum TerminalPluginSandbox {
         var homeDirectory: String
         var runtimeDirectory: String? = nil
         var storageDirectory: String? = nil
+        var pasteHistoryDirectory: String? = nil
     }
 
     static func profile(for paths: Paths) -> String {
@@ -37,6 +38,16 @@ nonisolated enum TerminalPluginSandbox {
         if let storage = paths.storageDirectory, !storage.isEmpty {
             extraReadRules += "\n            (subpath \(quoted(storage)))"
         }
+        if let pasteHistory = paths.pasteHistoryDirectory, !pasteHistory.isEmpty {
+            extraReadRules += "\n            (subpath \(quoted(pasteHistory)))"
+        }
+        let ancestorLiterals = ancestorDirectoryLiterals(
+            targets: [paths.pluginDirectory, paths.runtimeDirectory].compactMap { $0 },
+            underHome: home
+        )
+        let ancestorRule = ancestorLiterals.isEmpty
+            ? ""
+            : "\n        (allow file-read-data\n" + ancestorLiterals.map { "            (literal \(quoted($0)))" }.joined(separator: "\n") + ")"
         return """
         (version 1)
         (deny default)
@@ -61,7 +72,7 @@ nonisolated enum TerminalPluginSandbox {
             (regex "^\(escaped(home))($|/.*)$"))
         (allow file-read*
             (subpath \(quoted(paths.pluginDirectory)))
-            (subpath \(quoted(paths.temporaryDirectory)))\(extraReadRules))
+            (subpath \(quoted(paths.temporaryDirectory)))\(extraReadRules))\(ancestorRule)
         (deny file-read* file-write* (subpath \(quoted(paths.secretDirectory))))
 
         (deny network*)
@@ -72,7 +83,8 @@ nonisolated enum TerminalPluginSandbox {
     nonisolated static func paths(pluginDirectory: URL, temporaryDirectory: URL,
                                   context: Context,
                                   runtimeExecutable: URL? = nil,
-                                  storageDirectory: URL? = nil) -> Paths {
+                                  storageDirectory: URL? = nil,
+                                  pasteHistoryDirectory: URL? = nil) -> Paths {
         Paths(
             pluginDirectory: pluginDirectory.path,
             temporaryDirectory: temporaryDirectory.path,
@@ -81,7 +93,8 @@ nonisolated enum TerminalPluginSandbox {
             toolBridgeDirectory: context.toolBridgeDirectory,
             homeDirectory: context.homeDirectory,
             runtimeDirectory: runtimeExecutable?.deletingLastPathComponent().path,
-            storageDirectory: storageDirectory?.path
+            storageDirectory: storageDirectory?.path,
+            pasteHistoryDirectory: pasteHistoryDirectory?.path
         )
     }
 
@@ -100,6 +113,30 @@ nonisolated enum TerminalPluginSandbox {
         "\"" + path
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+
+    /// Returns exact directory literals from `home` down to each target's parent directory.
+    /// Bun's TypeScript ESM resolver opens ancestor directory descriptors when resolving relative
+    /// imports; granting `(literal ...)` permits only those directory nodes and never exposes
+    /// sibling files inside the user's home directory.
+    private static func ancestorDirectoryLiterals(targets: [String], underHome home: String) -> [String] {
+        let normalizedHome = URL(fileURLWithPath: home).standardizedFileURL.path
+        guard !normalizedHome.isEmpty else { return [] }
+        var seen = Set<String>()
+        var result: [String] = []
+        for raw in targets where !raw.isEmpty {
+            var current = URL(fileURLWithPath: raw).standardizedFileURL.deletingLastPathComponent().path
+            while current == normalizedHome || current.hasPrefix(normalizedHome + "/") {
+                if seen.insert(current).inserted {
+                    result.append(current)
+                }
+                if current == normalizedHome { break }
+                let parent = URL(fileURLWithPath: current).deletingLastPathComponent().path
+                if parent == current { break }
+                current = parent
+            }
+        }
+        return result.sorted()
     }
 
     /// Scheme regular expressions are ordinary double-quoted strings. A `#"..."#` marker is a

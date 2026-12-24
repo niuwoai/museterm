@@ -653,6 +653,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         maxHistoryCharacters: Int
     ) -> TerminalToolTabSnapshot {
         let recentCommandBlocks = Array(session?.commandBlocks.suffix(50) ?? [])
+        let resolvedSessionID = session?.id ?? UUID()
         return TerminalToolTabSnapshot(
             agent: session?.agentStatus,
             runtime: session?.runtimeInfo.map { .init(pid: $0.pid, generation: $0.generation,
@@ -666,7 +667,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             aiRequiresTakeover: session?.aiRequiresTakeover,
             aiLastLeaseReleaseReason: session?.lastAILeaseReleaseReason,
             aiHumanIntervened: session?.lastAILeaseHumanIntervened == true ? true : nil,
-            id: session?.id.uuidString ?? UUID().uuidString,
+            id: resolvedSessionID.uuidString,
+            shortID: TabShortID.encode(resolvedSessionID),
             index: index,
             title: session?.tabTitle ?? "",
             subtitle: session?.tabSubtitle,

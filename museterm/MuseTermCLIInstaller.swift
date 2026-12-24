@@ -560,21 +560,59 @@ def read_state
   redact_tool_payload(state)
 end
 
+TAB_UUID_PATTERN = /\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i
+TAB_SHORT_ID_PATTERN = /\A#?[0-9a-hjkmnp-z]{4}\z/i
+
+def normalized_tab_short_id(value)
+  return nil unless value.is_a?(String)
+  cleaned = value.strip.downcase
+  return nil unless cleaned.match?(TAB_SHORT_ID_PATTERN)
+  cleaned.start_with?("#") ? cleaned[1..] : cleaned
+end
+
+def resolve_tab_uuid_by_short_id(short_id, state = nil)
+  return nil unless short_id
+  current_state = state || (File.file?(STATE) ? read_state : nil)
+  return nil unless current_state.is_a?(Hash)
+  matches = current_state.fetch("tabs", []).select { |tab| tab["shortID"].to_s.downcase == short_id }
+  return matches[0]["id"] if matches.length == 1 && matches[0]["id"].is_a?(String)
+  nil
+end
+
+def resolve_explicit_tab_uuid(value, state = nil)
+  raise "Use an explicit tab UUID or 4-char shortID from list_tabs." unless value.is_a?(String)
+  cleaned = value.strip
+  return cleaned if cleaned.match?(TAB_UUID_PATTERN)
+  if (short_id = normalized_tab_short_id(cleaned))
+    resolved = resolve_tab_uuid_by_short_id(short_id, state)
+    return resolved if resolved
+  end
+  raise "Use an explicit tab UUID or 4-char shortID from list_tabs."
+end
+
 def selected_tab(state, selector)
   tabs = state.fetch("tabs", [])
   selector = "selected" if selector.nil? || selector.empty?
   return tabs.find { |tab| tab["isSelected"] } || tabs.first if selector == "selected"
+
+  downcased = selector.strip.downcase
+  if (exact = tabs.find { |tab| tab["id"].to_s.downcase == downcased })
+    return exact
+  end
+
+  if (short_id = normalized_tab_short_id(selector))
+    matches = tabs.select { |tab| tab["shortID"].to_s.downcase == short_id }
+    return matches[0] if matches.length == 1
+  end
 
   if selector =~ /\A\d+\z/
     index = selector.to_i
     return tabs.find { |tab| tab["index"] == index }
   end
 
-  downcased = selector.downcase
   tabs.find { |tab|
     tab_id = tab["id"].to_s.downcase
-    tab_id == downcased ||
-      tab_id.start_with?(downcased) ||
+    tab_id.start_with?(downcased) ||
       tab["title"] == selector
   }
 end
@@ -642,7 +680,7 @@ def text_payload(state, tab, field, chars)
 end
 
 def tab_summary_keys
-  ["id", "index", "title", "subtitle", "currentDirectory", "shellName", "sessionTunnelStatus", "aiControlled", "aiLeaseID", "aiLeaseExpiresAt", "aiRequiresTakeover", "aiLastLeaseReleaseReason", "aiHumanIntervened", "agent", "runtime", "isSelected", "state", "columns", "rows", "updatedAt"]
+  ["id", "shortID", "index", "title", "subtitle", "currentDirectory", "shellName", "sessionTunnelStatus", "aiControlled", "aiLeaseID", "aiLeaseExpiresAt", "aiRequiresTakeover", "aiLastLeaseReleaseReason", "aiHumanIntervened", "agent", "runtime", "isSelected", "state", "columns", "rows", "updatedAt"]
 end
 
 def tab_summaries(state)
@@ -1642,7 +1680,7 @@ def call_tool(name, args)
     tool_result_text(JSON.pretty_generate({
       "version" => "\#(AppVersion.value)",
       "workflow" => [
-        "Call list_tabs and read_screen/read_history/read_commands to inspect the target. Use its explicit UUID for every subsequent operation.",
+        "Call list_tabs and read_screen/read_history/read_commands to inspect the target. Use its explicit UUID or 4-char shortID for every subsequent operation.",
         "Call takeover_tab(tab: UUID) before operating. Requires paired tool write access in MuseTerm Settings. Each MCP process has a separate owner identity; another process cannot write or release your lease.",
         "Call send_text, send_key or send_mouse with the same tab UUID. For running shell commands (especially on SSH tabs), prefer send_text(tab: UUID, text: cmd, submit: true, idempotency_key: key): it writes text + one Enter (CR) atomically in a single PTY write, avoids text/Enter split and duplicate retries, and fails fast if the SSH/PTY is stalled or disconnected. Use send_text(submit: false) only for typing without executing, and send_key for control/navigation keys (ctrl-c, tab, escape, arrows). send_mouse clicks a 1-based terminal cell only while the terminal program has mouse tracking enabled and MuseTerm's mouse-reporting preference is on; it does not move the macOS pointer. Input does not select the tab or bring MuseTerm forward.",
         "The lease expires after 120 seconds without successful input or renew_tab_control. For long commands, renew every 60 seconds while monitoring output. Reads do not renew. Never resend commands just to renew.",
@@ -1656,8 +1694,7 @@ def call_tool(name, args)
       "tools" => mcp_tools
     }))
   when "takeover_tab", "renew_tab_control", "resume_tab_control", "release_tab"
-    tab = args.fetch("tab")
-    raise "Use an explicit tab UUID from list_tabs." unless tab.match?(/\A[0-9a-fA-F-]{36}\z/)
+    tab = resolve_explicit_tab_uuid(args.fetch("tab"))
     lease_id = args["lease_id"] || args["leaseID"]
     response = send_request(action: name, tab: tab, lease_id: lease_id, timeout_seconds: args["timeout"] || 6.0)
     raise_control_response_error!(response) unless response["ok"]
@@ -1811,9 +1848,14 @@ def call_tool(name, args)
   when "secret_capture_kubernetes"
     tool_result_text(JSON.generate(secret_capture_tool(args)))
   when "send_text"
-    tab = args["tab"].to_s.strip
+    raw_tab = args["tab"].to_s.strip
+    if (short_id = normalized_tab_short_id(raw_tab))
+      resolved = resolve_tab_uuid_by_short_id(short_id)
+      tab = resolved if resolved
+    end
+    tab ||= raw_tab
     if tab.empty? || tab == "selected" || tab.match?(/\A\d+\z/)
-      raise "Use an explicit tab UUID from list_tabs for send_text; positional tab indexes shift when tabs open, close, or detach."
+      raise "Use an explicit tab UUID or 4-char shortID from list_tabs for send_text; positional tab indexes shift when tabs open, close, or detach."
     end
     submit = args["submit"]
     if !submit.nil? && submit != true && submit != false
@@ -1837,9 +1879,14 @@ def call_tool(name, args)
     raise_control_response_error!(response) unless response["ok"]
     tool_result_text(args["metadata"] ? JSON.pretty_generate(response) : (response["message"] || "ok"))
   when "send_key"
-    tab = args["tab"].to_s.strip
+    raw_tab = args["tab"].to_s.strip
+    if (short_id = normalized_tab_short_id(raw_tab))
+      resolved = resolve_tab_uuid_by_short_id(short_id)
+      tab = resolved if resolved
+    end
+    tab ||= raw_tab
     if tab.empty? || tab == "selected" || tab.match?(/\A\d+\z/)
-      raise "Use an explicit tab UUID from list_tabs for send_key; positional tab indexes shift when tabs open, close, or detach."
+      raise "Use an explicit tab UUID or 4-char shortID from list_tabs for send_key; positional tab indexes shift when tabs open, close, or detach."
     end
     idempotency_key = args["idempotency_key"] || args["idempotencyKey"]
     if !idempotency_key.nil? && !idempotency_key.is_a?(String)
@@ -1855,8 +1902,7 @@ def call_tool(name, args)
     raise_control_response_error!(response) unless response["ok"]
     tool_result_text(args["metadata"] ? JSON.pretty_generate(response) : (response["message"] || "ok"))
   when "send_mouse"
-    tab = args.fetch("tab")
-    raise "Use an explicit tab UUID from list_tabs." unless tab.match?(/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z/)
+    tab = resolve_explicit_tab_uuid(args.fetch("tab"))
     raise "Call takeover_tab for this tab in the same MCP connection first." unless CONTROLLED_TABS.keys.any? { |id| id.downcase == tab.downcase }
     response = send_request(
       action: "send_mouse",

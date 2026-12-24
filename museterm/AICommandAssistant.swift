@@ -618,11 +618,15 @@ final class AICommandAssistantModel: ObservableObject {
         return all.first { $0.id == selectedCandidateID } ?? candidates.first
     }
 
-    func present(for tab: TerminalSession, preferences: TerminalPreferences = TerminalPreferences()) {
+    func present(
+        for tab: TerminalSession,
+        preferences: TerminalPreferences = TerminalPreferences(),
+        initialQuery: String = ""
+    ) {
         generationTask?.cancel()
         targetTab = tab
         context = AICommandContext(tab: tab)
-        query = ""
+        query = initialQuery
         candidates = []
         selectedCandidateID = nil
         errorMessage = ""
@@ -716,6 +720,7 @@ final class AICommandAssistantModel: ObservableObject {
                 self.pluginCandidates = TerminalPluginSuggestions.collect(request: request, context: context)
                 self.selectedCandidateID = parsed.first?.id
                 self.phase = .review
+                PluginUIEventBus.shared.emitAICommandGenerated()
             } catch is CancellationError {
                 return
             } catch {

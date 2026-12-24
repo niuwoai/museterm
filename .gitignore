@@ -3,6 +3,7 @@
 DerivedData/
 .build/
 .app-backups/
+.scratch/
 *.xcuserstate
 xcuserdata/
 .DS_Store
@@ -11,3 +12,5 @@ museterm/GeneratedAssets/
 node_modules/
 npm/museterm-plugin/dist/
 reports/release-ci/
+.agents/
+skills-lock.json

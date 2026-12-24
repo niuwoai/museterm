@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.278.0] - 2026-12-24
+
+### Added
+- **插件化新手引导 Todo 清单与全屏撒花**：
+  - 扩展插件平台：新增 `modalSurfaces`（居中浮层）、`stageWidgets`（全桌面透明点击穿透悬浮挂件）、零 Worker 纯 WebView 模式与 `app.guide` 脱敏状态桥接，支持 40 套皮肤 CSS 变量实时同步；仅内置官方插件允许声明 `defaultEnabled: true`，第三方插件仍保持默认关闭并需手动确认权限。
+  - 内置 `@niuwoai/museterm-onboarding`：包含 8 项自动打勾核心体验任务（AI 服务配置、双击 Control AI 生成 Shell 命令、`⇧⌘P` 命令面板、会话隧道、rz/sz 文件传输、快捷录制与剧本、插件安装、终端皮肤），每项附带 `?` 图文说明与一键体验入口，全部完成后触发全屏撒花庆祝。
+- **全桌面悬浮宠物伴侣（26 款可选，默认「熊耳妹」）与免配对 WillDeep 对话**：
+  - 内置 `@niuwoai/museterm-pet-gummy-bunny`：跨桌面空间悬浮，支持点击窗体任意区域平滑拖拽与多屏边缘磁吸，内置从 Xedit 移植的 25 款像素风宠物（默认「熊耳妹」）与原版矢量「软糖小兔」共 26 款一键切换。
+  - 宠物卡片内置「AI 对话」页签：本机安装 `willdeep` CLI 即可直接与当前 MuseTerm 标签对话（无需扫码配对），默认收起 Provider / Model 抽屉并可按需展开切换。
+- **内置粘贴历史与 Xedit 经典游戏侧边栏插件**：
+  - 内置 `@niuwoai/museterm-paste-history`（修复 Seatbelt 沙箱下 Bun ESM 解析），并新增左下角设置图标旁的「侧边栏」(`sidebar.right`) 与「桌面宠物」(`pawprint`) 快捷入口。
+  - `sidecarPanels` 新增 `minWidth` / `defaultWidth` 声明与纯 WebView 零 Worker 模式及 `museterm-plugin://` 本地沙箱协议；内置 Xedit 移植的 **俄罗斯方块**（`@niuwoai/museterm-tetris`）与 **经典游戏厅**（`@niuwoai/museterm-arcade`，含贪吃蛇、打砖块、2048、扫雷、乒乓球、俄罗斯方块、弹珠、记忆翻牌、拼图、连连看共 10 款游戏），切换面板自动按需调整并记忆侧边栏宽度。
+- **左侧标签 4 位稳定短 ID（`TabShortID`）**：
+  - 每个标签基于 `UUID` 确定性生成 4 位无歧义短 ID（33 进制 `0-9` + `a-z` 排除易混淆的 `i`/`l`/`o`，不区分大小写，关闭中间标签导致序号重排时永不漂移）。
+  - 左侧标签栏显示可一键复制的短 ID 徽章，命令面板与 WillDeep 对话同步展示，MCP `list_tabs`、`read_screen`、`takeover_tab`、`send_text`、`send_key` 等全部工具均直接支持 4 位短 ID。
+- **主动检查更新入口**：在「关于 MuseTerm」与「设置」顶部版本号旁新增「检查更新…」按钮。
+
+### Changed
+- 版本更新为 **1.278.0**（Build **458**）。
+
 ## [1.277.0] - 2026-12-23
 
 ### Added

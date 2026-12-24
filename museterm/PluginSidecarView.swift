@@ -5,66 +5,87 @@ import WebKit
 
 extension Notification.Name {
     static let openPluginSidecar = Notification.Name("museTermOpenPluginSidecar")
+    static let togglePluginSidecar = Notification.Name("museTermTogglePluginSidecar")
 }
 
-/// Compact sidebar toolbar button to toggle or pick an enabled plugin Sidecar panel.
+/// Bottom-left sidebar column toggle button placed beside the Settings gear.
+/// Always uses the right-sidebar column symbol (`sidebar.right`) and toggles whichever
+/// sidecar panel is currently active/remembered (e.g. Paste History, AI Chat, etc.).
 struct PluginSidecarToolbarButton: View {
+    var accent: Color = .accentColor
     @ObservedObject private var pluginStore = TerminalPluginStore.shared
+    @ObservedObject private var hostManager = PluginSidecarHostManager.shared
 
     var body: some View {
         let panels = pluginStore.enabledSidecarPanels()
-        if panels.count == 1, let entry = panels.first {
+        if !panels.isEmpty {
+            let label = hostManager.isSidecarVisible
+                ? L10n.string("plugin.sidecar.toggle.close")
+                : L10n.string("plugin.sidecar.toggle.open")
             Button {
-                NotificationCenter.default.post(
-                    name: .openPluginSidecar,
-                    object: nil,
-                    userInfo: ["pluginID": entry.plugin.id, "panelID": entry.panel.id]
-                )
+                NotificationCenter.default.post(name: .togglePluginSidecar, object: nil)
             } label: {
-                Image(systemName: entry.panel.symbol)
-                    .font(.system(size: 13, weight: .medium))
-                    .frame(width: 24, height: 24)
+                Image(systemName: "sidebar.right")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(hostManager.isSidecarVisible ? accent : Color.secondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.borderless)
-            .help(entry.panel.title)
-        } else if panels.count > 1 {
-            Menu {
-                ForEach(panels, id: \.panel.id) { entry in
+            .buttonStyle(.plain)
+            .help(label)
+            .accessibilityLabel(label)
+            .contextMenu {
+                ForEach(panels.indices, id: \.self) { idx in
+                    let entry = panels[idx]
                     Button {
                         NotificationCenter.default.post(
                             name: .openPluginSidecar,
                             object: nil,
-                            userInfo: ["pluginID": entry.plugin.id, "panelID": entry.panel.id]
+                            userInfo: ["pluginID": entry.plugin.id, "panelID": entry.panel.id, "forceOpen": true]
                         )
                     } label: {
                         Label(entry.panel.title, systemImage: entry.panel.symbol)
                     }
                 }
-            } label: {
-                Image(systemName: "sidebar.right")
-                    .font(.system(size: 13, weight: .medium))
-                    .frame(width: 24, height: 24)
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .frame(width: 24, height: 24)
-            .help(L10n.string("plugin.sidecar.menu.help"))
         }
     }
 }
 
-/// Manages long-lived Sidecar plugin sessions across panel toggles and tab switches.
+/// Manages long-lived Sidecar plugin sessions and remembers the active sidecar panel across toggles.
 @MainActor
 final class PluginSidecarHostManager: ObservableObject {
     static let shared = PluginSidecarHostManager()
+
+    private enum Keys {
+        static let lastPluginID = "plugin.sidecar.lastPluginID"
+        static let lastPanelID = "plugin.sidecar.lastPanelID"
+    }
 
     private struct Key: Hashable {
         let pluginID: String
         let panelID: String
     }
 
+    @Published var isSidecarVisible = false
     private var sessions: [Key: TerminalPluginSidecarSession] = [:]
     private let hostBridge = TerminalPluginHostBridge()
+
+    func rememberActivePanel(pluginID: String, panelID: String) {
+        UserDefaults.standard.set(pluginID, forKey: Keys.lastPluginID)
+        UserDefaults.standard.set(panelID, forKey: Keys.lastPanelID)
+    }
+
+    func resolvePanelToOpen() -> (pluginID: String, panelID: String)? {
+        let panels = TerminalPluginStore.shared.enabledSidecarPanels()
+        guard !panels.isEmpty else { return nil }
+        if let savedPlugin = UserDefaults.standard.string(forKey: Keys.lastPluginID),
+           let savedPanel = UserDefaults.standard.string(forKey: Keys.lastPanelID),
+           panels.contains(where: { $0.plugin.id == savedPlugin && $0.panel.id == savedPanel }) {
+            return (savedPlugin, savedPanel)
+        }
+        return (panels[0].plugin.id, panels[0].panel.id)
+    }
 
     func session(
         for plugin: TerminalPlugin,
@@ -102,7 +123,8 @@ final class PluginSidecarHostManager: ObservableObject {
 }
 
 /// Resizable right-side container hosting either a native SwiftUI Sidecar Chat panel
-/// (`kind == .chat`) or a sandboxed local WebView (`kind == .webview`) driven by a Bun plugin.
+/// (`kind == .chat`) or a sandboxed local WebView (`kind == .webview`), respecting per-panel
+/// `minWidth` / `defaultWidth` requirements declared in the plugin manifest.
 struct PluginSidecarPanelView: View {
     let plugin: TerminalPlugin
     let panel: TerminalPluginSidecarPanel
@@ -113,6 +135,15 @@ struct PluginSidecarPanelView: View {
     @State private var width: CGFloat = 390
     @State private var dragStartWidth: CGFloat?
     @State private var showLogs = false
+
+    private var panelKey: String { "\(plugin.id)::\(panel.id)" }
+    private var widthStorageKey: String { "plugin.sidecar.width.\(panelKey)" }
+    private var minPanelWidth: CGFloat { CGFloat(panel.minWidth ?? 320) }
+    private var maxPanelWidth: CGFloat { max(minPanelWidth + 320, 880) }
+    private var defaultPanelWidth: CGFloat {
+        let preferred = CGFloat(panel.defaultWidth ?? max(390, panel.minWidth ?? 390))
+        return min(max(preferred, minPanelWidth), maxPanelWidth)
+    }
 
     private var session: TerminalPluginSidecarSession {
         PluginSidecarHostManager.shared.session(
@@ -134,9 +165,20 @@ struct PluginSidecarPanelView: View {
                 showLogs: $showLogs,
                 onDismiss: onDismiss
             )
-            .frame(width: width)
+            .frame(width: max(width, minPanelWidth))
             .frame(maxHeight: .infinity)
             .background(preferences.skin.sidebarBackground)
+        }
+        .onAppear { syncWidthForCurrentPanel() }
+        .onChange(of: panelKey) { _ in syncWidthForCurrentPanel() }
+    }
+
+    private func syncWidthForCurrentPanel() {
+        let saved = UserDefaults.standard.double(forKey: widthStorageKey)
+        if saved > 0 {
+            width = min(max(CGFloat(saved), minPanelWidth), maxPanelWidth)
+        } else {
+            width = defaultPanelWidth
         }
     }
 
@@ -155,9 +197,12 @@ struct PluginSidecarPanelView: View {
                     .onChanged { value in
                         if dragStartWidth == nil { dragStartWidth = width }
                         let base = dragStartWidth ?? width
-                        width = min(max(base - value.translation.width, 320), 600)
+                        width = min(max(base - value.translation.width, minPanelWidth), maxPanelWidth)
                     }
-                    .onEnded { _ in dragStartWidth = nil }
+                    .onEnded { _ in
+                        dragStartWidth = nil
+                        UserDefaults.standard.set(Double(width), forKey: widthStorageKey)
+                    }
             )
     }
 }
@@ -174,6 +219,7 @@ private struct PluginSidecarSessionBody: View {
     @State private var includeContext = true
     @State private var selectedProvider: AIProviderKind
     @State private var selectedModel: String
+    @State private var webReloadToken = 0
 
     init(
         session: TerminalPluginSidecarSession,
@@ -257,30 +303,75 @@ private struct PluginSidecarSessionBody: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
+        let allPanels = TerminalPluginStore.shared.enabledSidecarPanels()
+        return HStack(spacing: 8) {
             Image(systemName: panel.symbol)
                 .foregroundStyle(preferences.skin.accent)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(panel.title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                Text("\(plugin.displayName) · \(panel.kind == .chat ? "Chat" : "WebView")")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            if allPanels.count > 1 {
+                Menu {
+                    ForEach(allPanels.indices, id: \.self) { idx in
+                        let entry = allPanels[idx]
+                        Button {
+                            NotificationCenter.default.post(
+                                name: .openPluginSidecar,
+                                object: nil,
+                                userInfo: [
+                                    "pluginID": entry.plugin.id,
+                                    "panelID": entry.panel.id,
+                                    "forceOpen": true,
+                                ]
+                            )
+                        } label: {
+                            Label(entry.panel.title, systemImage: entry.panel.symbol)
+                        }
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 4) {
+                            Text(panel.title)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        Text("\(plugin.displayName) · \(panel.kind == .chat ? "Chat" : "WebView")")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+            } else {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(panel.title)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Text("\(plugin.displayName) · \(panel.kind == .chat ? "Chat" : "WebView")")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
             Spacer()
-            Button {
-                showLogs.toggle()
-            } label: {
-                Image(systemName: "terminal")
+            if !panel.isPureWebView {
+                Button {
+                    showLogs.toggle()
+                } label: {
+                    Image(systemName: "terminal")
+                }
+                .buttonStyle(.borderless)
+                .help(L10n.string("plugin.sidecar.logs.title"))
             }
-            .buttonStyle(.borderless)
-            .help(L10n.string("plugin.sidecar.logs.title"))
 
             Button {
-                session.stop()
-                Task { try? await session.start() }
+                if panel.isPureWebView {
+                    webReloadToken += 1
+                } else {
+                    session.stop()
+                    Task { try? await session.start() }
+                }
             } label: {
                 Image(systemName: "arrow.clockwise")
             }
@@ -494,13 +585,14 @@ private struct PluginSidecarSessionBody: View {
             let htmlURL = plugin.directory.appendingPathComponent(webEntry)
             if FileManager.default.fileExists(atPath: htmlURL.path) {
                 PluginSidecarWebView(
-                    htmlURL: htmlURL,
+                    webEntry: webEntry,
                     pluginDirectory: plugin.directory,
                     pluginID: plugin.id,
                     panelID: panel.id,
-                    isDark: preferences.skin.preferredColorScheme == .dark,
+                    skin: preferences.skin,
                     session: session
                 )
+                .id("\(plugin.id)::\(panel.id)::\(webReloadToken)")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Text(L10n.format("plugin.error.missing_export", webEntry))
@@ -519,16 +611,101 @@ private struct PluginSidecarSessionBody: View {
     }
 }
 
+/// Sandboxed local URL scheme handler serving `museterm-plugin://plugin/<relPath>` strictly
+/// from `pluginDirectory`. Enables ES modules (`<script type="module">`), relative assets,
+/// and `localStorage` without CORS errors while forbidding network access or path escapes.
+final class PluginLocalSchemeHandler: NSObject, WKURLSchemeHandler {
+    static let scheme = "museterm-plugin"
+    static let host = "plugin"
+
+    private let rootDirectory: URL
+
+    init(pluginDirectory: URL) {
+        self.rootDirectory = pluginDirectory.resolvingSymlinksInPath().standardizedFileURL
+        super.init()
+    }
+
+    func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+        guard let url = urlSchemeTask.request.url,
+              url.scheme?.lowercased() == Self.scheme,
+              url.host?.lowercased() == Self.host else {
+            urlSchemeTask.didFailWithError(URLError(.unsupportedURL))
+            return
+        }
+
+        let rawPath = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !rawPath.isEmpty, !rawPath.contains("..") else {
+            urlSchemeTask.didFailWithError(URLError(.noPermissionsToReadFile))
+            return
+        }
+
+        let candidate = rootDirectory.appendingPathComponent(rawPath)
+        let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL
+        let rootPrefix = rootDirectory.path.hasSuffix("/") ? rootDirectory.path : (rootDirectory.path + "/")
+        guard resolved.path.hasPrefix(rootPrefix),
+              FileManager.default.fileExists(atPath: resolved.path),
+              let data = try? Data(contentsOf: resolved) else {
+            urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
+            return
+        }
+
+        let mime = Self.mimeType(for: resolved.pathExtension.lowercased())
+        let headers: [String: String] = [
+            "Content-Type": mime,
+            "Content-Length": "\(data.count)",
+            "Access-Control-Allow-Origin": "*",
+            "Cache-Control": "no-store",
+        ]
+        if let response = HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: headers
+        ) {
+            urlSchemeTask.didReceive(response)
+            urlSchemeTask.didReceive(data)
+            urlSchemeTask.didFinish()
+        } else {
+            urlSchemeTask.didFailWithError(URLError(.cannotLoadFromNetwork))
+        }
+    }
+
+    func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {}
+
+    private static func mimeType(for ext: String) -> String {
+        switch ext {
+        case "html", "htm": return "text/html; charset=utf-8"
+        case "js", "mjs", "cjs": return "application/javascript; charset=utf-8"
+        case "css": return "text/css; charset=utf-8"
+        case "json": return "application/json; charset=utf-8"
+        case "svg": return "image/svg+xml"
+        case "png": return "image/png"
+        case "webp": return "image/webp"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "gif": return "image/gif"
+        case "ico": return "image/x-icon"
+        case "woff2": return "font/woff2"
+        case "woff": return "font/woff"
+        case "wasm": return "application/wasm"
+        case "mp3": return "audio/mpeg"
+        case "wav": return "audio/wav"
+        case "ogg": return "audio/ogg"
+        default: return "application/octet-stream"
+        }
+    }
+}
+
 /// Sandboxed local WKWebView for `kind: "webview"` Sidecar panels.
 /// - Non-persistent data store (isolated storage/cookies)
-/// - Restricts navigation strictly to local files inside `pluginDirectory`
-/// - Exposes `window.museterm = { postMessage(payload), onMessage(cb), pluginId, panelId, theme }`
+/// - Serves assets via `museterm-plugin://plugin/...` strictly inside `pluginDirectory`
+/// - Exposes `window.museterm = { postMessage(payload), onMessage(cb), pluginId, panelId, locale, theme }`
+/// - Injects MuseTerm `--mt-*` skin tokens + `--willdeep-*` / `window.willdeep` compatibility shims
 private struct PluginSidecarWebView: NSViewRepresentable {
-    let htmlURL: URL
+    let webEntry: String
     let pluginDirectory: URL
     let pluginID: String
     let panelID: String
-    let isDark: Bool
+    let skin: TerminalVisualSkin
     let session: TerminalPluginSidecarSession
 
     func makeCoordinator() -> Coordinator {
@@ -538,26 +715,53 @@ private struct PluginSidecarWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let contentController = WKUserContentController()
         contentController.add(context.coordinator, name: "musetermSidecar")
+        let locale = Locale.preferredLanguages.first ?? "zh-Hans"
+        let isDark = skin.preferredColorScheme == .dark
+        let cssBlock = Self.jsonString(Self.sidecarSkinCSS(for: skin))
         let bridgeScript = """
-        window.__musetermListeners = [];
-        window.museterm = {
-          pluginId: \(Self.jsonString(pluginID)),
-          panelId: \(Self.jsonString(panelID)),
-          theme: \(Self.jsonString(isDark ? "dark" : "light")),
-          postMessage(payload) {
-            window.webkit.messageHandlers.musetermSidecar.postMessage(JSON.stringify(payload));
-          },
-          onMessage(cb) {
-            if (typeof cb === "function") window.__musetermListeners.push(cb);
+        (function() {
+          window.__musetermListeners = [];
+          window.museterm = {
+            pluginId: \(Self.jsonString(pluginID)),
+            panelId: \(Self.jsonString(panelID)),
+            locale: \(Self.jsonString(locale)),
+            theme: \(Self.jsonString(isDark ? "dark" : "light")),
+            postMessage(payload) {
+              window.webkit.messageHandlers.musetermSidecar.postMessage(JSON.stringify(payload));
+            },
+            onMessage(cb) {
+              if (typeof cb === "function") window.__musetermListeners.push(cb);
+            }
+          };
+          window.willdeep = window.willdeep || {
+            getContext() {
+              return { locale: window.museterm.locale };
+            }
+          };
+          window.__musetermApplySkin = function(cssText, theme) {
+            if (theme) window.museterm.theme = theme;
+            let el = document.getElementById("museterm-sidecar-skin");
+            if (!el) {
+              el = document.createElement("style");
+              el.id = "museterm-sidecar-skin";
+              (document.head || document.documentElement).appendChild(el);
+            }
+            el.textContent = cssText;
+          };
+          window.__musetermDeliver = function(jsonText) {
+            let payload;
+            try { payload = JSON.parse(jsonText); } catch { payload = jsonText; }
+            for (const cb of window.__musetermListeners) {
+              try { cb(payload); } catch {}
+            }
+          };
+          const initialCSS = \(cssBlock);
+          if (document.readyState === "loading") {
+            document.addEventListener("DOMContentLoaded", () => window.__musetermApplySkin(initialCSS), { once: true });
+          } else {
+            window.__musetermApplySkin(initialCSS);
           }
-        };
-        window.__musetermDeliver = function(jsonText) {
-          let payload;
-          try { payload = JSON.parse(jsonText); } catch { payload = jsonText; }
-          for (const cb of window.__musetermListeners) {
-            try { cb(payload); } catch {}
-          }
-        };
+        })();
         """
         contentController.addUserScript(WKUserScript(
             source: bridgeScript,
@@ -568,24 +772,47 @@ private struct PluginSidecarWebView: NSViewRepresentable {
         let config = WKWebViewConfiguration()
         config.userContentController = contentController
         config.websiteDataStore = .nonPersistent()
+        let schemeHandler = PluginLocalSchemeHandler(pluginDirectory: pluginDirectory)
+        config.setURLSchemeHandler(schemeHandler, forURLScheme: PluginLocalSchemeHandler.scheme)
+        context.coordinator.schemeHandler = schemeHandler
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.setValue(false, forKey: "drawsBackground")
         context.coordinator.webView = webView
+        context.coordinator.lastSkin = skin
         session.onWebMessageFromPlugin = { [weak webView] json in
             let escaped = Self.jsonString(json)
             webView?.evaluateJavaScript("window.__musetermDeliver && window.__musetermDeliver(\(escaped));")
         }
-        webView.loadFileURL(htmlURL, allowingReadAccessTo: pluginDirectory)
+
+        let normalizedEntry = webEntry.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if let entryURL = URL(string: "\(PluginLocalSchemeHandler.scheme)://\(PluginLocalSchemeHandler.host)/\(normalizedEntry)") {
+            webView.load(URLRequest(url: entryURL))
+        } else {
+            let fallbackURL = pluginDirectory.appendingPathComponent(webEntry)
+            webView.loadFileURL(fallbackURL, allowingReadAccessTo: pluginDirectory)
+        }
         return webView
     }
 
-    func updateNSView(_ nsView: WKWebView, context: Context) {}
+    func updateNSView(_ nsView: WKWebView, context: Context) {
+        if context.coordinator.lastSkin != skin {
+            context.coordinator.lastSkin = skin
+            let cssJS = Self.jsonString(Self.sidecarSkinCSS(for: skin))
+            let themeJS = Self.jsonString(skin.preferredColorScheme == .dark ? "dark" : "light")
+            nsView.evaluateJavaScript("window.__musetermApplySkin && window.__musetermApplySkin(\(cssJS), \(themeJS));")
+        }
+    }
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
         nsView.configuration.userContentController.removeScriptMessageHandler(forName: "musetermSidecar")
         coordinator.session.onWebMessageFromPlugin = nil
+    }
+
+    private static func sidecarSkinCSS(for skin: TerminalVisualSkin) -> String {
+        let base = PluginSkinTokens.cssVariablesBlock(for: skin)
+        return base + "\n:root { --willdeep-bg: var(--mt-bg); --willdeep-fg: var(--mt-fg); }\n"
     }
 
     private static func jsonString(_ value: String) -> String {
@@ -597,6 +824,8 @@ private struct PluginSidecarWebView: NSViewRepresentable {
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         let pluginDirectory: URL
         let session: TerminalPluginSidecarSession
+        var schemeHandler: PluginLocalSchemeHandler?
+        var lastSkin: TerminalVisualSkin?
         weak var webView: WKWebView?
 
         init(pluginDirectory: URL, session: TerminalPluginSidecarSession) {
@@ -618,6 +847,11 @@ private struct PluginSidecarWebView: NSViewRepresentable {
         ) {
             guard let url = navigationAction.request.url else {
                 decisionHandler(.cancel)
+                return
+            }
+            if url.scheme?.lowercased() == PluginLocalSchemeHandler.scheme,
+               url.host?.lowercased() == PluginLocalSchemeHandler.host {
+                decisionHandler(.allow)
                 return
             }
             if url.isFileURL,

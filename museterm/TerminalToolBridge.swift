@@ -101,6 +101,7 @@ struct TerminalToolTabSnapshot: Codable, Equatable {
     var aiLastLeaseReleaseReason: String? = nil
     var aiHumanIntervened: Bool? = nil
     let id: String
+    var shortID: String? = nil
     let index: Int
     let title: String
     let subtitle: String?
@@ -2050,8 +2051,7 @@ final class TerminalToolBridge {
         do {
             tab = try workspace.toolTab(matching: request.tab)
             if request.controlID != nil, tab.aiLease != nil || tab.aiRequiresTakeover {
-                let trimmed = request.tab?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                guard UUID(uuidString: trimmed) != nil else {
+                guard TabShortID.matchesExplicitIdentifier(request.tab, tabID: tab.id) else {
                     throw TerminalAIControlError.explicitUUIDRequired
                 }
             }
@@ -2443,6 +2443,22 @@ final class TerminalToolBridge {
         } catch { NSLog("MuseTerm secret operation audit could not be saved") }
     }
 
+    private func resolveExplicitTab(_ selector: String?, in workspace: TerminalWorkspace) -> TerminalSession? {
+        guard let cleaned = selector?.trimmingCharacters(in: .whitespacesAndNewlines), !cleaned.isEmpty else {
+            return nil
+        }
+        if let id = UUID(uuidString: cleaned) {
+            return workspace.sessionRegistry.sessions[id] ?? (try? workspace.toolTab(matching: id.uuidString))
+        }
+        if let candidate = TabShortID.normalizedCandidate(cleaned) {
+            let matches = workspace.sessionRegistry.sessions.values.filter { $0.shortID == candidate }
+            if matches.count == 1 {
+                return matches.first
+            }
+        }
+        return nil
+    }
+
     /// Runtime operations finish asynchronously. Publishing an OK response when
     /// an operation is merely queued would misrepresent ownership to CLI/MCP.
     private func handleRuntimeAgentRequest(_ request: TerminalToolRequest) -> Bool {
@@ -2450,8 +2466,9 @@ final class TerminalToolBridge {
             TerminalAgentToolService.mobileBindAction: .bindAgentIfUnbound,
             "report_agent_state": .reportAgent, "get_agent_state": .getAgentState]
         guard actions[request.action] != nil || request.action == "bind_native_agent",
-              let workspace, let selector = request.tab, let id = UUID(uuidString: selector),
-              let tab = workspace.sessionRegistry.sessions[id], let handle = tab.controller.runtimeHandle else { return false }
+              let workspace, let tab = resolveExplicitTab(request.tab, in: workspace),
+              let handle = tab.controller.runtimeHandle else { return false }
+        let id = tab.id
         guard scopedTargetAllowed(tab, request) else {
             write(response: TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
                 action: request.action, tabID: tab.id.uuidString, message: nil,
@@ -2552,8 +2569,7 @@ final class TerminalToolBridge {
         let actions: [String: TerminalRuntimeAction] = ["takeover_tab": .acquireControl,
             "renew_tab_control": .renewControl, "resume_tab_control": .resumeControl, "release_tab": .releaseControl]
         guard let action = actions[request.action], let workspace,
-              let selector = request.tab, let id = UUID(uuidString: selector),
-              let tab = try? workspace.toolTab(matching: id.uuidString),
+              let tab = resolveExplicitTab(request.tab, in: workspace),
               tab.controller.runtimeHandle != nil else { return false }
         guard scopedTargetAllowed(tab, request) else {
             let denied = TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
@@ -2626,8 +2642,7 @@ final class TerminalToolBridge {
         guard allowed else { respond(.failure(TerminalToolError.accessDenied)); return true }
         recordMobileActivityIfApplicable(for: request)
         if request.controlID != nil, tab.aiLease != nil || tab.aiRequiresTakeover {
-            let trimmed = request.tab?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard UUID(uuidString: trimmed) != nil else {
+            guard TabShortID.matchesExplicitIdentifier(request.tab, tabID: tab.id) else {
                 respond(.failure(TerminalAIControlError.explicitUUIDRequired))
                 return true
             }
@@ -2832,16 +2847,15 @@ final class TerminalToolBridge {
             return TerminalPreviewToolService.perform(request, workspace: workspace, snapshotSequence: snapshotSequence)
         case "takeover_tab", "renew_tab_control", "resume_tab_control", "release_tab":
             let parsedLeaseID = request.leaseID.flatMap { UUID(uuidString: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-            let resolvedTab = request.tab.flatMap { UUID(uuidString: $0) }.flatMap { try? workspace.toolTab(matching: $0.uuidString) }
+            let resolvedTab = resolveExplicitTab(request.tab, in: workspace)
             do {
                 guard let owner = request.controlID, !owner.isEmpty, owner.count <= 80,
-                      let selector = request.tab, let tabID = UUID(uuidString: selector) else {
+                      let tab = resolvedTab else {
                     throw TerminalAIControlError.retake
                 }
                 if let rawLeaseID = request.leaseID, !rawLeaseID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, parsedLeaseID == nil {
                     throw TerminalAIControlError.resumeDenied("lease_mismatch")
                 }
-                let tab = try workspace.toolTab(matching: tabID.uuidString)
                 switch request.action {
                 case "takeover_tab": try tab.takeAIControl(owner: owner)
                 case "renew_tab_control": try tab.renewAIControl(owner: owner)
@@ -2926,9 +2940,7 @@ final class TerminalToolBridge {
                     allowed: allowed
                 )
                 guard allowed,
-                      let selector = request.tab?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      let tabID = UUID(uuidString: selector),
-                      let tab = try? workspace.toolTab(matching: tabID.uuidString) else {
+                      let tab = resolveExplicitTab(request.tab, in: workspace) else {
                     return TerminalToolResponse(id: request.id, ok: false, snapshotSequence: snapshotSequence,
                         action: request.action, tabID: request.tab, message: nil,
                         error: TerminalToolError.accessDenied.localizedDescription)
@@ -3296,8 +3308,7 @@ final class TerminalToolBridge {
             do {
                 let targetTab = try workspace.toolTab(matching: request.tab)
                 if request.controlID != nil, targetTab.aiLease != nil || targetTab.aiRequiresTakeover {
-                    let trimmed = request.tab?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    guard UUID(uuidString: trimmed) != nil else {
+                    guard TabShortID.matchesExplicitIdentifier(request.tab, tabID: targetTab.id) else {
                         throw TerminalAIControlError.explicitUUIDRequired
                     }
                 }

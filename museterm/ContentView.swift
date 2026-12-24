@@ -13,6 +13,7 @@ struct ContentView: View {
     @State private var rightPanel: TerminalRightPanel?
     @State private var commandPalettePresentation = CommandPalettePresentationState()
     @State private var isSessionTunnelSheetPresented = false
+    @State private var presentedModalSurface: (pluginID: String, surfaceID: String)?
 
     init(preferences: TerminalPreferences = TerminalPreferences()) {
         self.preferences = preferences
@@ -110,13 +111,17 @@ struct ContentView: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
                 .zIndex(20)
             }
+
+            pluginModalOverlay
         }
         // 键盘浮层打开时不只是把按键喂给浮层，还要明确让终端「别抢键盘」：
         // 终端会在每次 SwiftUI 刷新时自动聚焦，命令面板的搜索框只在出现时聚焦一次，
         // 没有这条信号，输入就会被终端（shell）截走。
         .environment(
             \.terminalKeyboardOverlayActive,
-            commandPalettePresentation.isPresented || aiCommandAssistant.phase == .composing
+            commandPalettePresentation.isPresented
+                || aiCommandAssistant.phase == .composing
+                || presentedModalSurface != nil
         )
         .background(WindowConfigurator(workspace: workspace))
         .background(
@@ -124,7 +129,7 @@ struct ContentView: View {
                 workspace: workspace,
                 preferences: preferences,
                 isCommandPaletteActive: { commandPalettePresentation.isPresented },
-                onAICommandTrigger: beginAICommandAssistance,
+                onAICommandTrigger: { beginAICommandAssistance() },
                 isAICommandActive: { aiCommandAssistant.isActive },
                 onAICommandDismiss: { aiCommandAssistant.dismiss() }
             )
@@ -164,6 +169,8 @@ struct ContentView: View {
             }
             TerminalToolBridge.shared.attach(workspace: workspace)
             notificationCoordinator.attach(workspace: workspace, preferences: preferences)
+            PluginDesktopPetManager.shared.attach(workspace: workspace, preferences: preferences)
+            presentFirstLaunchPluginModalIfNeeded()
             #if DEBUG
             TerminalAgentUITestFixture.applyIfRequested(workspace: workspace)
             TerminalPreviewUITestFixture.applyIfRequested(workspace: workspace)
@@ -183,16 +190,44 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .openPluginSidecar)) { notification in
             guard let pluginID = notification.userInfo?["pluginID"] as? String,
                   let panelID = notification.userInfo?["panelID"] as? String else { return }
-            toggleRightPanel(.pluginSidecar(pluginID: pluginID, panelID: panelID))
+            let forceOpen = (notification.userInfo?["forceOpen"] as? Bool) ?? false
+            PluginSidecarHostManager.shared.rememberActivePanel(pluginID: pluginID, panelID: panelID)
+            let target: TerminalRightPanel = .pluginSidecar(pluginID: pluginID, panelID: panelID)
+            if forceOpen {
+                aiCommandAssistant.dismiss(showNotice: false)
+                rightPanel = target
+            } else {
+                toggleRightPanel(target)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .togglePluginSidecar)) { _ in
+            if case .pluginSidecar = rightPanel {
+                rightPanel = nil
+            } else if let resolved = PluginSidecarHostManager.shared.resolvePanelToOpen() {
+                PluginSidecarHostManager.shared.rememberActivePanel(
+                    pluginID: resolved.pluginID,
+                    panelID: resolved.panelID
+                )
+                toggleRightPanel(.pluginSidecar(pluginID: resolved.pluginID, panelID: resolved.panelID))
+            }
+        }
+        .onChange(of: rightPanel) { next in
+            if case .pluginSidecar = next {
+                PluginSidecarHostManager.shared.isSidecarVisible = true
+            } else {
+                PluginSidecarHostManager.shared.isSidecarVisible = false
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .showCommandPalette)) { _ in
             aiCommandAssistant.dismiss(showNotice: false)
+            PluginUIEventBus.shared.emitCommandPaletteOpened()
             withAnimation(.easeOut(duration: 0.12)) {
                 commandPalettePresentation.present()
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .showAICommandAssistant)) { _ in
-            beginAICommandAssistance()
+        .onReceive(NotificationCenter.default.publisher(for: .showAICommandAssistant)) { notification in
+            let prompt = (notification.userInfo?["prompt"] as? String) ?? ""
+            beginAICommandAssistance(initialQuery: prompt)
         }
         .onChange(of: workspace.selectedID) { selectedID in
             aiCommandAssistant.cancelIfTargetChanged(selectedID: selectedID)
@@ -204,15 +239,82 @@ struct ContentView: View {
         }
     }
 
-    private func beginAICommandAssistance() {
+    private func beginAICommandAssistance(initialQuery: String = "") {
         guard !aiCommandAssistant.isActive,
               let selectedTab = workspace.selectedTab,
               selectedTab.sessionTunnelStatus?.occupiesTerminal != true else {
             return
         }
         rightPanel = nil
+        presentedModalSurface = nil
         commandPalettePresentation.dismiss()
-        aiCommandAssistant.present(for: selectedTab, preferences: preferences)
+        aiCommandAssistant.present(for: selectedTab, preferences: preferences, initialQuery: initialQuery)
+    }
+
+    private var pluginModalOverlay: some View {
+        Group {
+            if let modalRef = presentedModalSurface,
+               let plugin = TerminalPluginStore.shared.enabledPlugins(with: "ui.modal").first(where: { $0.id == modalRef.pluginID }),
+               let surface = plugin.modalSurfaces.first(where: { $0.id == modalRef.surfaceID }) {
+                PluginModalOverlayView(
+                    plugin: plugin,
+                    surface: surface,
+                    workspace: workspace,
+                    preferences: preferences,
+                    onDismiss: dismissPresentedModal
+                )
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .center)))
+                .zIndex(25)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openPluginModal)) { notification in
+            guard let pluginID = notification.userInfo?["pluginID"] as? String,
+                  let surfaceID = notification.userInfo?["surfaceID"] as? String else { return }
+            aiCommandAssistant.dismiss(showNotice: false)
+            commandPalettePresentation.dismiss()
+            withAnimation(.easeOut(duration: 0.22)) {
+                presentedModalSurface = (pluginID: pluginID, surfaceID: surfaceID)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .closePluginModal)) { notification in
+            let handoff = (notification.userInfo?["handoffToPet"] as? Bool) ?? false
+            let remaining = (notification.userInfo?["remainingSteps"] as? Int) ?? 0
+            dismissPresentedModal(handoffToPet: handoff, remainingSteps: remaining)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openSessionTunnelSheet)) { _ in
+            presentSessionTunnelSheet()
+        }
+    }
+
+    private func dismissPresentedModal(handoffToPet: Bool, remainingSteps: Int) {
+        withAnimation(.easeOut(duration: 0.18)) {
+            presentedModalSurface = nil
+        }
+        if handoffToPet {
+            PluginUIEventBus.shared.emitModalHandoff(remainingSteps: remainingSteps)
+        }
+    }
+
+    private func presentFirstLaunchPluginModalIfNeeded() {
+        let env = ProcessInfo.processInfo.environment
+        let args = ProcessInfo.processInfo.arguments
+        guard env["XCTestConfigurationFilePath"] == nil,
+              !args.contains(where: { $0.hasPrefix("-ui-testing-") }),
+              !PluginGuidePreferences.shared.hasShownFirstLaunchModal else {
+            return
+        }
+        // Only official bundled plugins may auto-open on first launch.
+        guard let candidate = TerminalPluginStore.shared.enabledModalSurfaces().first(where: {
+            $0.plugin.isBundled && $0.surface.autoOpenOnFirstLaunch
+        }) else {
+            return
+        }
+        PluginGuidePreferences.shared.hasShownFirstLaunchModal = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            withAnimation(.easeOut(duration: 0.22)) {
+                presentedModalSurface = (pluginID: candidate.plugin.id, surfaceID: candidate.surface.id)
+            }
+        }
     }
 
     private func toggleRightPanel(_ panel: TerminalRightPanel) {
@@ -232,6 +334,7 @@ struct ContentView: View {
 
     private func presentSessionTunnelSheet() {
         guard let selectedTab = workspace.selectedTab else { return }
+        PluginUIEventBus.shared.emitSessionTunnelUsed()
         if selectedTab.sessionTunnelStatus != nil {
             rightPanel = .sessionTunnel
             return
@@ -320,14 +423,18 @@ private struct SidebarView: View {
                 Spacer(minLength: 8)
 
                 if preferences.showsTabList {
-                    HStack {
+                    HStack(spacing: 4) {
                         Spacer()
+                        PluginSidecarToolbarButton(accent: preferences.skin.accent)
+                        PluginDesktopPetToggleButton(accent: preferences.skin.accent)
                         settingsButton
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                 } else {
-                    HStack {
+                    VStack(spacing: 4) {
+                        PluginSidecarToolbarButton(accent: preferences.skin.accent)
+                        PluginDesktopPetToggleButton(accent: preferences.skin.accent)
                         settingsButton
                     }
                     .padding(.horizontal, 12)
@@ -437,7 +544,6 @@ private struct SidebarView: View {
                         action: onOpenPreview
                     )
                     .accessibilityIdentifier("terminal-preview-open")
-                    PluginSidecarToolbarButton()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -588,6 +694,7 @@ struct TabRowView: View {
                         title: tab.value.labels.title,
                         font: .caption.weight(.semibold)
                     )
+                    TabShortIDBadge(shortID: tab.shortID, skin: skin)
                     if let shortcutNumber {
                         Text(verbatim: "⌘\(shortcutNumber)")
                             .font(.caption2.monospacedDigit())
@@ -674,6 +781,12 @@ struct TabRowView: View {
         }
         .contextMenu {
             if let contextMenuContent { contextMenuContent } else {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(tab.shortID, forType: .string)
+                } label: {
+                    Label(L10n.format("action.copy_tab_short_id", tab.shortID), systemImage: "doc.on.doc")
+                }
                 Button(action: detachAction) {
                     Label(L10n.string("action.detach_tab"), systemImage: "rectangle.on.rectangle.slash")
                 }
@@ -733,7 +846,13 @@ struct CompactTabRowView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
 
-            Spacer(minLength: 0)
+            Spacer(minLength: 2)
+
+            Text(verbatim: tab.shortID)
+                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
 
             if tab.value.hasActiveTunnel {
                 Image(systemName: "link")
@@ -755,6 +874,12 @@ struct CompactTabRowView: View {
         .help(helpText)
         .contextMenu {
             if let contextMenuContent { contextMenuContent } else {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(tab.shortID, forType: .string)
+                } label: {
+                    Label(L10n.format("action.copy_tab_short_id", tab.shortID), systemImage: "doc.on.doc")
+                }
                 Button(action: detachAction) {
                     Label(L10n.string("action.detach_tab"), systemImage: "rectangle.on.rectangle.slash")
                 }
@@ -769,9 +894,9 @@ struct CompactTabRowView: View {
     private var helpText: String {
         var lines: [String] = []
         if let shortcutNumber {
-            lines.append("\(tab.value.labels.title) ⌘\(shortcutNumber)")
+            lines.append("\(tab.value.labels.title) · \(tab.shortID) · ⌘\(shortcutNumber)")
         } else {
-            lines.append(tab.value.labels.title)
+            lines.append("\(tab.value.labels.title) · \(tab.shortID)")
         }
         if let agentTitle = tab.value.agentSessionTitle {
             lines.append(agentTitle)
@@ -789,6 +914,40 @@ struct CompactTabRowView: View {
     private func secondaryTooltip(agentTitle: String, subtitle: String?) -> String {
         guard let subtitle, !subtitle.isEmpty, subtitle != agentTitle else { return agentTitle }
         return "\(agentTitle)\n\(subtitle)"
+    }
+}
+
+private struct TabShortIDBadge: View {
+    let shortID: String
+    let skin: TerminalVisualSkin
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(shortID, forType: .string)
+            copied = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) {
+                copied = false
+            }
+        } label: {
+            Text(verbatim: copied ? "✓" : shortID)
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundStyle(copied ? skin.accent : .secondary)
+                .padding(.horizontal, 4.5)
+                .padding(.vertical, 1)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(copied ? skin.accent.opacity(0.16) : Color.primary.opacity(0.06))
+                )
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(.plain)
+        .layoutPriority(2)
+        .help(copied ? L10n.format("tab.short_id.copied", shortID) : L10n.format("tab.short_id.help", shortID))
+        .accessibilityLabel(L10n.format("action.copy_tab_short_id", shortID))
+        .accessibilityIdentifier("tab-short-id-\(shortID)")
     }
 }
 
