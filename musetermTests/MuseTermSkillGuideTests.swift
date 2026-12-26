@@ -60,7 +60,7 @@ final class MuseTermSkillGuideTests: XCTestCase {
             ["jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": ["name": "help", "arguments": ["topic": "secrets", "format": "skill"]]],
         ]
         let responses = try runMCPBatch(scriptURL: fixture.scriptURL, home: fixture.root, messages: messages)
-        XCTAssertEqual(responses.count, 4)
+        guard responses.count == 4 else { return XCTFail("Expected 4 MCP responses") }
 
         let initResult = try XCTUnwrap(responses[0]["result"] as? [String: Any])
         let instructions = try XCTUnwrap(initResult["instructions"] as? String)
@@ -99,7 +99,7 @@ final class MuseTermSkillGuideTests: XCTestCase {
             home: root,
             messages: messages
         )
-        XCTAssertEqual(responses.count, 3)
+        guard responses.count == 3 else { return XCTFail("Expected 3 MCP responses") }
 
         let listResult = try XCTUnwrap(responses[1]["result"] as? [String: Any])
         let tools = try XCTUnwrap(listResult["tools"] as? [[String: Any]])
@@ -145,20 +145,24 @@ final class MuseTermSkillGuideTests: XCTestCase {
         return (root, scriptURL)
     }
 
+    // The complete CLI guide and batched MCP responses exceed a pipe buffer.
+    // Drain stdout while the child runs. Inherit stderr so it cannot block a second pipe.
+    private func completedOutput(_ process: Process, from output: Pipe) throws -> String {
+        let data = try output.fileHandleForReading.readToEnd() ?? Data()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        return String(decoding: data, as: UTF8.self)
+    }
+
     private func runCLI(scriptURL: URL, home: URL, args: [String]) throws -> String {
         let process = Process()
         let out = Pipe()
-        let err = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ruby")
         process.arguments = [scriptURL.path] + args
         process.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
         process.standardOutput = out
-        process.standardError = err
         try process.run()
-        process.waitUntilExit()
-        let stdout = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        let stderr = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        XCTAssertEqual(process.terminationStatus, 0, "CLI failed (\(process.terminationStatus)): \(stderr)")
+        let stdout = try completedOutput(process, from: out)
         return stdout
     }
 
@@ -171,7 +175,6 @@ final class MuseTermSkillGuideTests: XCTestCase {
         let process = Process()
         let input = Pipe()
         let output = Pipe()
-        let err = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ruby")
         process.arguments = [scriptURL.path, "mcp"]
         var env = ["HOME": home.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
@@ -179,7 +182,6 @@ final class MuseTermSkillGuideTests: XCTestCase {
         process.environment = env
         process.standardInput = input
         process.standardOutput = output
-        process.standardError = err
         try process.run()
 
         for msg in messages {
@@ -188,10 +190,7 @@ final class MuseTermSkillGuideTests: XCTestCase {
             input.fileHandleForWriting.write(Data([0x0A]))
         }
         try input.fileHandleForWriting.close()
-        process.waitUntilExit()
-        let stderr = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        XCTAssertEqual(process.terminationStatus, 0, "MCP exited \(process.terminationStatus): \(stderr)")
-        let raw = String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let raw = try completedOutput(process, from: output)
         return try raw
             .split(separator: "\n")
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
