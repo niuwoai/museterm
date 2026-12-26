@@ -49,6 +49,22 @@ enum TerminalAgentScreenReader {
         return String(live.suffix(TerminalAgentScreenRules.maximumCharacters))
     }
 
+    /// Reads the bottom non-empty rows of the live viewport (never scrollback) with a configurable
+    /// line budget so prompt attachment indicators remain visible even above tall TUI footers.
+    static func liveViewport(_ view: TerminalView, maxLines: Int = 24) -> String {
+        guard maxLines > 0,
+              let snapshot = view.terminalContentSnapshot(region: .history(maximumScrollbackRows: 0)) else {
+            return ""
+        }
+        let live = snapshot.rows
+            .filter { $0.absoluteRow >= snapshot.liveTopRow }
+            .map { terminalReplacingNulls($0.text) }
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .suffix(maxLines)
+            .joined(separator: "\n")
+        return String(live.suffix(TerminalAgentScreenRules.maximumCharacters))
+    }
+
     /// Reads the top few rows of the live viewport so TUI header bars that show
     /// an explicit session title can be observed without scanning scrollback.
     static func liveTop(_ view: TerminalView, maxLines: Int = 4) -> String {

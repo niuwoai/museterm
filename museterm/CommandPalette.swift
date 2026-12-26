@@ -554,7 +554,7 @@ struct CommandPaletteView: View {
             )
         case .suggestions:
             throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
-        case .screen, .autoRespond:
+        case .screen, .autoRespond, .attentionHook:
             throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
         }
     }

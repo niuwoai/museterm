@@ -1,10 +1,13 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { readFileSync } from "node:fs"
+import { Ajv2020 } from "ajv/dist/2020.js"
 
 import {
   checkPluginPackage,
   definePlugin,
   pluginCommandID,
+  pluginManifestSchema,
   versionRangeCovers,
 } from "../dist/index.js"
 
@@ -221,6 +224,7 @@ test("声明按键映射必须有 agent.key_remap，并拒绝非法按键与绑�
     from: "option+char:v",
     to: "control+char:v",
     when: "clipboard_image",
+    galleryUploadPreview: true,
     preference: "enable-image-paste",
     priority: 100,
   }
@@ -286,12 +290,44 @@ test("声明按键映射必须有 agent.key_remap，并拒绝非法按键与绑�
     }),
     manifest({
       permissions: ["palette", "agent.key_remap"],
+      keyRemaps: [{ ...remap, preference: undefined, when: "always", galleryUploadPreview: true }],
+    }),
+    manifest({
+      permissions: ["palette", "agent.key_remap"],
       preferences: [togglePref],
       keyRemaps: [remap, remap],
     }),
   ]
   for (const value of invalid) {
     assert.ok(checkPluginPackage(packageFor(value)).length > 0, JSON.stringify(value))
+  }
+})
+
+test("JSON Schema 和 SDK 都只允许剪贴板图片映射到 Ctrl+V 时开启预览", () => {
+  const validate = new Ajv2020({ strict: true }).compile(pluginManifestSchema())
+  const remap = {
+    id: "image-paste", kinds: ["agy"], from: "option+char:v",
+    to: "control+char:v", when: "clipboard_image", galleryUploadPreview: true,
+  }
+  const cases = [
+    [{}, true],
+    [{ when: undefined }, false],
+    [{ when: "always" }, false],
+    [{ to: "control+char:c" }, false],
+    [{ to: "control+shift+char:v" }, false],
+    [{ to: "control+char:c", when: "always", galleryUploadPreview: false }, true],
+    [{ to: "control+char:c", when: undefined, galleryUploadPreview: undefined }, true],
+    ...[0, 1, "true", null].map((value) => [{ galleryUploadPreview: value }, false]),
+  ]
+  for (const [override, valid] of cases) {
+    const value = manifest({
+      permissions: ["palette", "agent.key_remap"],
+      keyRemaps: [{ ...remap, ...override }],
+    })
+    assert.equal(validate(value), valid, JSON.stringify(value))
+    const issues = checkPluginPackage(packageFor(value))
+    if (valid) assert.deepEqual(issues, [])
+    else assert.ok(paths(issues).includes("/museterm/keyRemaps/0/galleryUploadPreview"))
   }
 })
 
@@ -362,7 +398,7 @@ test("版本范围按正式版高于同号 rc 比较", () => {
   assert.equal(versionRangeCovers("1.262.0-rc2", "1.262.0-rc3"), false)
   assert.equal(versionRangeCovers("*", "1.262.0-rc2"), true)
   assert.equal(versionRangeCovers(">1.262.0", "1.262.0"), null)
-  assert.equal(versionRangeCovers(">=1.262.0 || >=1.263.0", "1.262.0"), null)
+  assert.equal(versionRangeCovers(">=1.262.0 || >=1.263.0", "1.262.0"), true)
 
   const tooOld = checkPluginPackage(packageFor(manifest()), { appVersion: "1.262.0-rc2" })
   assert.ok(paths(tooOld).includes("/museterm/engines/museterm"))
@@ -370,6 +406,28 @@ test("版本范围按正式版高于同号 rc 比较", () => {
     engines: { museterm: ">=1.262.0-rc2" },
   })), { appVersion: "1.262.0-rc2" })
   assert.deepEqual(covered, [])
+})
+
+test("可组合半开区间，排除同号的旧正式版", () => {
+  const range = ">=1.279.0-rc1 <1.279.0 || >=1.279.1-rc1"
+  const pkg = packageFor(manifest({ engines: { museterm: range } }))
+  for (const [appVersion, expected] of [
+    ["1.278.9", false], ["1.279.0-rc0", false], ["1.279.0-rc1", true],
+    ["1.279.0-rc2", true], ["1.279.0", false], ["1.279.1-rc0", false],
+    ["1.279.1-rc1", true], ["1.279.1", true], ["1.280.0", true],
+  ]) {
+    assert.equal(versionRangeCovers(range, appVersion), expected, appVersion)
+    assert.equal(checkPluginPackage(pkg, { appVersion }).length === 0, expected, appVersion)
+  }
+})
+
+test("即使已有匹配项，非法的区间仍使整个版本声明无效", () => {
+  for (const range of [
+    ">1.0.0", ">=1.0.0 || >1.1.0", ">=1.0.0 ||", "|| >=1.0.0",
+    ">=1.0.0 <=2.0.0", ">=1.0.0 <1.0.0", ">=1.0.0 <2.0.0 <3.0.0",
+  ]) {
+    assert.equal(versionRangeCovers(range, "1.1.0"), null, range)
+  }
 })
 
 test("命令标识带包名命名空间", () => {
@@ -382,4 +440,15 @@ test("命令标识带包名命名空间", () => {
 test("definePlugin 只校验清单，不连接应用", () => {
   assert.equal(definePlugin(manifest()).schemaVersion, 1)
   assert.throws(() => definePlugin(manifest({ schemaVersion: 2 })), /schemaVersion/)
+})
+
+test("内置 AGY 清单覆盖修复版及后续版本，排除旧宿主", () => {
+  const url = new URL("../../../examples/museterm-agy-optimizer/package.json", import.meta.url)
+  const pkg = JSON.parse(readFileSync(url, "utf8"))
+  for (const appVersion of ["1.279.0-rc1", "1.279.0-rc2", "1.279.1", "1.280.0"]) {
+    assert.deepEqual(checkPluginPackage(pkg, { appVersion }), [])
+  }
+  for (const appVersion of ["1.274.5", "1.279.0"]) {
+    assert.ok(paths(checkPluginPackage(pkg, { appVersion })).includes("/museterm/engines/museterm"))
+  }
 })

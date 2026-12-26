@@ -6,6 +6,7 @@ import Foundation
 struct TerminalGalleryItem: Identifiable, Equatable {
     enum State: Equatable {
         case pending
+        case uploading
         case ready
         case rejected(String)
     }
@@ -40,7 +41,13 @@ final class TerminalGalleryState: ObservableObject {
     private var transfers: [String: TerminalGalleryTransfer] = [:]
     private var orphanBlobs: [String: NSImage] = [:]
 
-    var isVisible: Bool { joined && !items.isEmpty }
+    var isVisible: Bool {
+        (joined && !items.isEmpty) || hasUploadingItems
+    }
+
+    var hasUploadingItems: Bool {
+        items.contains { $0.state == .uploading }
+    }
 
     func reset() {
         connectionEpoch = UUID()
@@ -107,15 +114,36 @@ final class TerminalGalleryState: ObservableObject {
         items.removeAll { $0.id == nonce && $0.state == .pending }
     }
 
+    /// Shows a transient local upload preview beside the terminal even when the running program
+    /// does not speak OSC 7771 (e.g. `agy` uploading a clipboard image before rendering its chip).
+    @discardableResult
+    func stageUploading(id: String, image: NSImage) -> Bool {
+        guard items.count < TerminalGalleryProtocol.maximumImages,
+              !items.contains(where: { $0.id == id }) else { return false }
+        pasteFailure = nil
+        items.append(TerminalGalleryItem(id: id, name: "", mutable: false,
+                                          state: .uploading, image: image))
+        return true
+    }
+
+    func finishUploading(id: String) {
+        items.removeAll { $0.id == id && $0.state == .uploading }
+    }
+
+    func clearUploading() {
+        items.removeAll { $0.state == .uploading }
+    }
+
     func item(_ id: String) -> TerminalGalleryItem? {
         items.first { $0.id == id }
     }
 
     private func apply(_ listed: [TerminalGalleryProtocol.ListedImage]) {
         let pending = items.filter {
-            if case .pending = $0.state { return true }
-            if case .rejected = $0.state { return true }
-            return false
+            switch $0.state {
+            case .pending, .uploading, .rejected: return true
+            case .ready: return false
+            }
         }
         var merged: [TerminalGalleryItem] = listed.map { entry in
             let existing = items.first { $0.id == entry.id }
@@ -205,6 +233,35 @@ enum TerminalGalleryPasteboard {
         case .success(let value): return value
         case .failure: return nil
         }
+    }
+
+    /// Reads any supported clipboard image for local upload previews (including JPEG/HEIC/WebP/GIF)
+    /// without altering the stricter PNG/TIFF contract used by OSC 7771 `drop` frames.
+    static func readPreviewImage(pasteboard: NSPasteboard = .general) -> (image: NSImage, png: Data?)? {
+        let previewTypes: [NSPasteboard.PasteboardType] = [
+            .png,
+            .tiff,
+            NSPasteboard.PasteboardType("public.jpeg"),
+            NSPasteboard.PasteboardType("com.compuserve.gif"),
+            NSPasteboard.PasteboardType("public.heic"),
+            NSPasteboard.PasteboardType("org.webmproject.webp"),
+        ]
+        guard let type = pasteboard.availableType(from: previewTypes),
+              let source = pasteboard.data(forType: type),
+              source.count <= maximumSourceBytes,
+              let image = NSImage(data: source) else {
+            return nil
+        }
+        let png: Data?
+        if type == .png {
+            png = source.count <= TerminalGalleryProtocol.maximumImageBytes ? source : nil
+        } else if let converted = pngData(from: image),
+                  converted.count <= TerminalGalleryProtocol.maximumImageBytes {
+            png = converted
+        } else {
+            png = nil
+        }
+        return (image, png)
     }
 
     private static func pngData(from image: NSImage) -> Data? {

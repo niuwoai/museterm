@@ -44,6 +44,7 @@ final class MCPHTTPManager: ObservableObject {
         guard server == nil else { return }
         var configuration = MCPStreamableHTTPServer.Configuration()
         configuration.port = port ?? UInt16(configuredPort)
+        configuration.serverVersion = AppVersion.value
         do {
             let server = try MCPStreamableHTTPServer(configuration: configuration,
                 authenticate: { [weak self] token in

@@ -9,6 +9,7 @@ nonisolated enum TerminalPluginRunner {
     static let recordingTimeout: TimeInterval = 1
     static let screenTimeout: TimeInterval = 2
     static let autoRespondTimeout: TimeInterval = 1
+    static let attentionHookTimeout: TimeInterval = 1
     private static let responseLimit = 64 * 1024
 
     enum Call: Equatable {
@@ -26,11 +27,18 @@ nonisolated enum TerminalPluginRunner {
             riskLevel: String,
             selectedNumber: Int
         )
+        case attentionHook(
+            plugin: TerminalPlugin,
+            hook: TerminalPluginAttentionHook,
+            context: TerminalAttentionHookEventContext,
+            channels: [TerminalAttentionReminderChannel]
+        )
 
         var plugin: TerminalPlugin {
             switch self {
             case .command(let plugin, _, _, _), .suggest(let plugin, _, _), .recording(let plugin, _),
-                 .screen(let plugin, _, _, _, _), .autoRespond(let plugin, _, _, _, _, _, _):
+                 .screen(let plugin, _, _, _, _), .autoRespond(let plugin, _, _, _, _, _, _),
+                 .attentionHook(let plugin, _, _, _):
                 return plugin
             }
         }
@@ -42,6 +50,7 @@ nonisolated enum TerminalPluginRunner {
             case .recording: return TerminalPluginRunner.recordingTimeout
             case .screen: return TerminalPluginRunner.screenTimeout
             case .autoRespond: return TerminalPluginRunner.autoRespondTimeout
+            case .attentionHook: return TerminalPluginRunner.attentionHookTimeout
             }
         }
 
@@ -52,6 +61,7 @@ nonisolated enum TerminalPluginRunner {
             case .recording: return "recording"
             case .screen: return "screen"
             case .autoRespond: return "autoRespond"
+            case .attentionHook: return "attentionHook"
             }
         }
     }
@@ -75,6 +85,9 @@ nonisolated enum TerminalPluginRunner {
         }
         if case .autoRespond = call, !plugin.permissions.contains("agent.auto_respond") {
             throw TerminalPluginError.missingPermission("agent.auto_respond")
+        }
+        if case .attentionHook = call, !plugin.permissions.contains("attention.hook") {
+            throw TerminalPluginError.missingPermission("attention.hook")
         }
         guard FileManager.default.isExecutableFile(atPath: nodeExecutable.path) else {
             throw TerminalPluginError.failed(L10n.string("plugin.error.node"))
@@ -183,6 +196,8 @@ nonisolated enum TerminalPluginRunner {
             return .screen(try screenDetection(result))
         case .autoRespond:
             return .autoRespond(try autoRespondDecision(result))
+        case .attentionHook:
+            return .attentionHook(try attentionHookResult(result))
         }
     }
 
@@ -260,7 +275,85 @@ nonisolated enum TerminalPluginRunner {
                 "selectedNumber": selectedNumber,
                 "preferences": preferenceValues(call.plugin),
             ]
+        case let .attentionHook(_, hook, context, channels):
+            var payload: [String: Any] = [
+                "protocol": protocolVersion,
+                "export": hook.exportName ?? "",
+                "hookID": hook.id,
+                "tabID": context.tabID.uuidString,
+                "tabTitle": TerminalSecretBoundary.redact(String(context.tabTitle.prefix(200))),
+                "isAgent": context.isAgent,
+                "attentionKind": context.attentionKind.rawValue,
+                "requiresAnswer": context.requiresAnswer,
+                "channels": channels.map(\.rawValue),
+                "autoRespondEnabled": context.autoRespondEnabled,
+                "preferences": preferenceValues(call.plugin),
+            ]
+            if let agentKind = context.agentKind {
+                payload["agentKind"] = agentKind.rawValue
+            }
+            return payload
         }
+    }
+
+    private static func attentionHookResult(_ result: [String: Any]) throws -> TerminalPluginAttentionHookResult {
+        let allowed = Set(["decision", "delayMs", "channels", "reason"])
+        guard result.keys.allSatisfy(allowed.contains) else {
+            throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
+        }
+        guard let decisionText = result["decision"] as? String else {
+            throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
+        }
+        let decision: TerminalPluginAttentionHookDecision
+        switch decisionText {
+        case "allow":
+            decision = .allow
+        case "suppress":
+            decision = .suppress
+        case "delay":
+            let rawDelay: Int
+            if let value = result["delayMs"] as? Int {
+                rawDelay = value
+            } else if let number = result["delayMs"] as? Double, number.isFinite {
+                rawDelay = Int(number.rounded())
+            } else if result["delayMs"] == nil {
+                rawDelay = TerminalPluginAttentionHook.defaultDelayMilliseconds
+            } else {
+                throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
+            }
+            guard (0...TerminalPluginAttentionHook.maximumDelayMilliseconds).contains(rawDelay) else {
+                throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
+            }
+            decision = rawDelay > 0 ? .delay(milliseconds: rawDelay) : .allow
+        default:
+            throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
+        }
+
+        let channels: [TerminalAttentionReminderChannel]?
+        if let rawChannels = result["channels"] {
+            guard let strings = rawChannels as? [String], !strings.isEmpty else {
+                throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
+            }
+            let parsed = strings.compactMap(TerminalAttentionReminderChannel.init(rawValue:))
+            guard parsed.count == strings.count else {
+                throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
+            }
+            channels = parsed
+        } else {
+            channels = nil
+        }
+
+        let reason: String?
+        if let rawReason = result["reason"] {
+            guard let text = rawReason as? String else {
+                throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
+            }
+            reason = String(text.prefix(120))
+        } else {
+            reason = nil
+        }
+
+        return TerminalPluginAttentionHookResult(decision: decision, channels: channels, reason: reason)
     }
 
     private static func autoRespondDecision(_ result: [String: Any]) throws -> TerminalPluginAutoRespondDecision {
@@ -443,6 +536,19 @@ nonisolated enum TerminalPluginRunner {
           subject: params.subject,
           riskLevel: params.riskLevel,
           selectedNumber: params.selectedNumber,
+          preferences: params.preferences ?? {},
+        }) })
+      } else if (request.method === "attentionHook") {
+        reply({ jsonrpc: "2.0", id: request.id, result: await exported({
+          hookID: params.hookID,
+          tabID: params.tabID,
+          tabTitle: params.tabTitle,
+          isAgent: params.isAgent,
+          agentKind: params.agentKind,
+          attentionKind: params.attentionKind,
+          requiresAnswer: params.requiresAnswer,
+          channels: params.channels ?? [],
+          autoRespondEnabled: params.autoRespondEnabled === true,
           preferences: params.preferences ?? {},
         }) })
       } else {

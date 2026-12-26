@@ -300,6 +300,74 @@ final class TerminalGalleryTests: XCTestCase {
         XCTAssertTrue(tabB.items.isEmpty)
     }
 
+    func testUploadingItemOpensColumnWithoutJoinAndClosesWhenFinished() {
+        let gallery = TerminalGalleryState()
+        XCTAssertFalse(gallery.joined)
+        XCTAssertFalse(gallery.isVisible)
+        XCTAssertEqual(columnWidth(gallery), 0, accuracy: 0.5)
+
+        let image = NSImage(size: NSSize(width: 20, height: 20))
+        XCTAssertTrue(gallery.stageUploading(id: "upload-1", image: image))
+        XCTAssertFalse(gallery.joined, "Transient upload preview must not pretend OSC 7771 joined")
+        XCTAssertTrue(gallery.isVisible)
+        XCTAssertEqual(gallery.items.map(\.state), [.uploading])
+        XCTAssertFalse(gallery.items[0].canDelete)
+        XCTAssertEqual(columnWidth(gallery), 120, accuracy: 0.5)
+
+        gallery.finishUploading(id: "upload-1")
+        XCTAssertFalse(gallery.isVisible)
+        XCTAssertTrue(gallery.items.isEmpty)
+        XCTAssertEqual(columnWidth(gallery), 0, accuracy: 0.5)
+    }
+
+    func testImageUploadTrackerDetectsCompletionRapidPastesFailureAndTimeout() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        var tracker = TerminalAgentImageUploadTracker(timeoutInterval: 20)
+
+        // Single paste: unchanged screen and uploading indicator keep preview open; chip dismisses it.
+        tracker.beginUpload(id: "u1", kind: .agy, baselineScreen: "> ", now: start)
+        XCTAssertTrue(tracker.evaluate(screen: "> ", now: start.addingTimeInterval(0.5)).isEmpty)
+        XCTAssertTrue(tracker.evaluate(screen: "Uploading image...\n> ", now: start.addingTimeInterval(1.0)).isEmpty)
+        let firstDone = tracker.evaluate(screen: "[Image #1]\n> ", now: start.addingTimeInterval(2.0))
+        XCTAssertEqual(firstDone.completedIDs, ["u1"])
+        XCTAssertFalse(tracker.hasPendingUploads)
+
+        // Second paste when [Image #1] is already present must wait for [Image #2].
+        tracker.beginUpload(id: "u2", kind: .agy, baselineScreen: "[Image #1]\n> ", now: start.addingTimeInterval(3.0))
+        XCTAssertTrue(tracker.evaluate(screen: "[Image #1]\n> ", now: start.addingTimeInterval(3.5)).isEmpty)
+        let secondDone = tracker.evaluate(screen: "[Image #1] [Image #2]\n> ", now: start.addingTimeInterval(4.5))
+        XCTAssertEqual(secondDone.completedIDs, ["u2"])
+
+        // Two rapid concurrent pastes: chip + aggregate counter together count as 1 completion, not 2.
+        tracker.beginUpload(id: "r1", kind: .agy, baselineScreen: "> ", now: start.addingTimeInterval(10))
+        tracker.beginUpload(id: "r2", kind: .agy, baselineScreen: "> ", now: start.addingTimeInterval(10.3))
+        let partial = tracker.evaluate(screen: "[Image #1]\n1 image attached\n> ", now: start.addingTimeInterval(11.5))
+        XCTAssertEqual(partial.completedIDs, ["r1"])
+        XCTAssertEqual(tracker.pending.map(\.id), ["r2"])
+        let remaining = tracker.evaluate(screen: "[Image #1] [Image #2]\n2 images attached\n> ", now: start.addingTimeInterval(12.5))
+        XCTAssertEqual(remaining.completedIDs, ["r2"])
+        XCTAssertFalse(tracker.hasPendingUploads)
+
+        // Explicit uploading cue disappearing completes even if the final badge uses custom wording.
+        tracker.beginUpload(id: "u3", kind: .agy, baselineScreen: "> ", now: start.addingTimeInterval(20))
+        XCTAssertTrue(tracker.evaluate(screen: "Uploading image...\n> ", now: start.addingTimeInterval(20.5)).isEmpty)
+        let cueFinished = tracker.evaluate(screen: "Ready\n> ", now: start.addingTimeInterval(21.5))
+        XCTAssertEqual(cueFinished.completedIDs, ["u3"])
+
+        // Error message dismisses promptly as failed.
+        tracker.beginUpload(id: "u4", kind: .agy, baselineScreen: "> ", now: start.addingTimeInterval(30))
+        let failed = tracker.evaluate(screen: "Failed to upload image\n> ", now: start.addingTimeInterval(31))
+        XCTAssertEqual(failed.failedIDs, ["u4"])
+        XCTAssertFalse(tracker.hasPendingUploads)
+
+        // Safety timeout clears a stuck upload.
+        tracker.beginUpload(id: "u5", kind: .agy, baselineScreen: "> ", now: start.addingTimeInterval(40))
+        XCTAssertTrue(tracker.evaluate(screen: "> ", now: start.addingTimeInterval(59)).isEmpty)
+        let timedOut = tracker.evaluate(screen: "> ", now: start.addingTimeInterval(60))
+        XCTAssertEqual(timedOut.timedOutIDs, ["u5"])
+        XCTAssertFalse(tracker.hasPendingUploads)
+    }
+
     private func screenText(_ terminal: Terminal) -> String {
         (0..<terminal.rows).map { terminal.getLine(row: $0)?.translateToString(trimRight: true) ?? "" }
             .joined(separator: "\n")

@@ -125,6 +125,7 @@
 "preview.fit" = "适应窗口";
 "gallery.open" = "查看大图";
 "gallery.delete" = "删除图片";
+"gallery.uploading" = "上传中";
 "gallery.rejected" = "未接收";
 "gallery.rejected.generic" = "终端程序未接收这张图片。";
 "gallery.rejected.reason" = "未接收：%@";
@@ -1797,8 +1798,8 @@
 "agent.reason.commandEnded" = "启动命令已结束，任务结果未知";
 "agent.reason.foregroundLost" = "前台进程身份未确认";
 "settings.agent_monitoring" = "Agent 状态与待处理跟踪";
-"settings.agent_auto_respond" = "自动同意 Agent 的命令与工具审批";
-"settings.agent_auto_respond.help" = "开启后，本机 agy 审批菜单可由 MuseTerm 自动按下当前选中的「是」。危险命令和下列 MCP 工具仍会跳过。默认关闭。";
+"settings.agent_auto_respond" = "自动同意命令、工具调用及 AGY 文件修改和创建";
+"settings.agent_auto_respond.help" = "默认关闭。开启后，MuseTerm 可在本地会话中确认当前选中的「是」，包括 AGY 对工作区外文件的修改和创建。文件删除审批、危险命令和下列 MCP 工具仍需手动处理。";
 "settings.agent_auto_respond.denied_tools" = "永不自动同意的 MCP 工具（每行一个名称或前缀）";
 "settings.notifications.agent_attention" = "Agent 需要处理时通知";
 "attention.entry" = "待处理（%d）";
@@ -1975,8 +1976,9 @@
 "plugin.permission.ai_suggest" = "在内置候选之外再给候选。能看到当前标签的用户、主机、目录和 shell。";
 "plugin.permission.recording_observe" = "录制保存后收到标题、事件数和开关，看不到按键内容。";
 "plugin.permission.agent_screen_read" = "读取声明过的 Agent 位于前台时标签的存活屏幕尾部：最多 16 个非空行、8192 字符，不含滚动历史。内容可能包含屏幕上显示的任何文字，包括输入时回显的密码。MuseTerm 只会把它交给该插件的沙箱进程，但插件自己的代码和日志可能保留。";
-"plugin.permission.agent_auto_respond" = "可提议自动应答已识别的 Agent 审批菜单。是否真正按下当前选中的「是」仍由 MuseTerm 决定，并会套用拒绝列表；插件不能指定任意按键。";
+"plugin.permission.agent_auto_respond" = "插件可提议同意命令、工具调用以及 AGY 文件修改和创建。MuseTerm 检查命令和工具拒绝列表，复核菜单后决定是否确认当前选项。文件删除审批需手动处理，插件不能指定按键。";
 "plugin.permission.agent_key_remap" = "当声明的 Agent 位于本地标签前台时，由 MuseTerm 按清单声明重映射指定快捷键（例如剪贴板有图片时将 Option+V 或 Command+V 转为 Ctrl+V）。插件看不到你的按键，也不能注入回车或任意文本。";
+"plugin.permission.attention_hook" = "可拦截、延迟（最长 30 秒）或抑制匹配关注事件的系统通知与桌面宠物提醒（例如即将被自动应答处理的 Agent 审批请求）。仅接收脱敏后的标签与事件元数据，绝不接触终端内容或密钥。";
 "plugin.permission.unknown" = "未识别的权限。";
 "plugin.permission.review_required" = "插件权限已变化，需要重新确认后才能启用。";
 "plugin.screen.debug.action" = "用当前屏幕测试";

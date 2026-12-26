@@ -1,6 +1,6 @@
 # Product Overview
 
-> 最后更新：2026-12-24 | 当前版本：v1.279.0（Build 459）
+> 最后更新：2026-12-27 | 当前版本：v1.280.0（Build 460）
 
 设置中的[移动端接入](docs/MOBILE_LAN_CONTINUATION.md)可让已配对的兼容版 WillDeep Android 在公网或局域网连接 Mac 上的 MuseTerm。默认选择“通过互联网”但不自动开启，开启后会持久化接入意图并支持防闲置休眠与后台驻留。公网扫码进入独立的 MuseTerm 专属空间，按「1 个标签 = 1 个会话」查看各终端标签及 Agent 状态；在 Mac 设备卡片按设备独立开启「允许新建终端标签」和「允许对话操控终端标签」后，手机端可通过 Mac 侧 WillDeep 中枢大脑新建本地 Shell 标签并用自然语言操控对应标签（如切换目录、启动 `agy` / `codex` / `claude` / `willdeep` 并持续对话）。终端输入与新建均不随扫码自动授予，密钥库、快捷方式、SSH 配置启动与鼠标事件保持隔离。旧局域网模式的查看、发送与新建仍由 Mac 按设备独立授权。配对码默认只携带证书指纹，五分钟内有效并按剩余时间倒计时；公网配对只显示 `MTR1:` 码，旧版 Android 可切换到局域网兼容码。
 
@@ -26,7 +26,7 @@ MuseTerm 是一个轻快的 macOS 多标签终端应用，使用 SwiftUI 构建�
 
 - Bun + TypeScript 插件中心与 Sidecar 面板：设置页提供多源插件中心（远端服务端 / GitHub 索引源、本地 `.zip` 安全安装与本地开发目录），由 Seatbelt 沙箱内的 Bun 直接驱动 TypeScript 插件并向后兼容 Node；支持原生 SwiftUI Sidecar 聊天栏与沙箱 `WKWebView` 两种侧边面板形态，通过宿主能力桥安全代理 MuseTerm 已配置的 Provider/Model 与脱敏终端上下文，绝不暴露 API Key。声明了 `sidebarEntry` 的已启用侧边栏插件统一汇总在窗口右侧边缘的极窄竖排 Icon 栏中（无可用入口时自动隐藏），点击按插件宽度按需展开并记忆宽度；内置「粘贴历史」支持将图片原图数据一键复制回系统剪贴板。
 
-- 侧栏 Agent 徽标识别 Claude Code、Codex、WillDeep 与 `agy`；`agy` 使用 Antigravity 官方品牌字形（取自本机安装的 Antigravity 资源），未知屏幕状态不猜测完成或空闲。随应用内置「AGY 优化器」插件（`@niuwoai/museterm-agy-optimizer`，默认关闭），同时提供本机 `agy` 审批自动应答提议（宿主黑名单通过后发送肯定编号）与剪贴板含图片时的 `Option+V` / `Command+V → Ctrl+V` 贴图快捷键优化（`agent.key_remap`，零进程开销，兼容 Kitty 键盘协议）；详见 [Agent 审批自动应答](docs/AGENT_AUTO_RESPOND.md)。本地 CLI 写入配对采用 `0600` 私有令牌文件并兼容旧 Keychain 自动迁移，原地升级不破坏既有配对；磁盘 App 更新与后台 Runtime 版本不一致时在画布与设置页给出清晰提示。
+- 侧栏 Agent 徽标识别 Claude Code、Codex、WillDeep 与 `agy`；`agy` 使用 Antigravity 官方品牌字形（取自本机安装的 Antigravity 资源），未知屏幕状态不猜测完成或空闲。随应用内置「AGY 优化器」 `0.5.0-rc1`，默认关闭。沿用 `0.3.0` 的三项权限。宿主按当前菜单分别处理本地命令、工具及文件编辑和创建审批，复读时核对可见变更，删除和普通问答留给用户。通知和桌面宠物的延迟或静默由宿主在本地处理。通过 `Option+V`、`Command+V` 或 `Ctrl+V` 贴图时，右侧按顺序展示上传预览，按回显、失败或 20 秒超时逐项移除。详见 [Agent 审批自动应答](docs/AGENT_AUTO_RESPOND.md)。本地 CLI 写入配对采用 `0600` 私有令牌文件并兼容旧 Keychain 自动迁移，原地升级不破坏既有配对；磁盘 App 更新与后台 Runtime 版本不一致时在画布与设置页给出清晰提示。
 
 - 标签右侧可展开一列窄图片缩略图。程序通过私有 OSC 7771 序列报出自己的图片后列才出现，点缩略图看大图，草稿图片带删除图标；列表为空或程序退出时列收起，终端恢复满宽。普通文本粘贴不触发图片错误；无缩略图时的图片粘贴错误以浮动提示展示，不额外占用列宽。往已接入该序列的程序（如 willdeep）粘贴图片时，缩略图立即出现；草稿缩略图的删除请求会通过运行时输入队列发送给程序，并由程序移除草稿后确认。协议见 [图片列协议](docs/GALLERY_PROTOCOL.md)。
 

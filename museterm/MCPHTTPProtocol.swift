@@ -247,7 +247,7 @@ actor MCPHTTPProtocol {
             sessions[newID] = Session(identity: identity, touched: Date())
             var reply = MCPHTTPResponse.rpc(id: id, result: .object([
                 "protocolVersion": .string(Self.version), "capabilities": .object(["tools": .object([:])]),
-                "serverInfo": .object(["name": .string("museterm-http"), "version": .string("1.0")])]))
+                "serverInfo": .object(["name": .string("museterm-http"), "version": .string(limits.serverVersion)])]))
             reply.headers["MCP-Session-Id"] = newID
             return reply
         }

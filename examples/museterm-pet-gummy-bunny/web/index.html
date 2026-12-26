@@ -1400,6 +1400,10 @@
         refreshGuideState(true);
         break;
       case "agent.attention_needed":
+        window.__mtActiveAttention = {
+          tabID: payload?.tabID || "",
+          attentionID: payload?.attentionID || ""
+        };
         setMood("alert", 12000);
         showBubble({
           tag: COPY.tagAgent,
@@ -1411,6 +1415,15 @@
           durationMs: 11000
         });
         break;
+      case "agent.attention_resolved": {
+        const active = window.__mtActiveAttention;
+        if (active && ((payload?.attentionID && active.attentionID === payload.attentionID) || (payload?.tabID && active.tabID === payload.tabID))) {
+          window.__mtActiveAttention = null;
+          hideBubble();
+          setMood("idle");
+        }
+        break;
+      }
       case "terminal.command.long_succeeded":
         setMood("celebrate", 4200);
         showBubble({
