@@ -1704,16 +1704,8 @@ def call_tool(name, args)
     return tool_result_text(JSON.pretty_generate(agent_request(name, args)))
   end
   case name
-  when "help"
-    format = (args["format"] || "json").to_s.strip.downcase
-    raise "Invalid format '#{format}'. Use json, skill, or markdown." unless %w[json skill markdown].include?(format)
-    if %w[skill markdown].include?(format)
-      tool_result_text(museterm_render_skill_markdown(topic: args["topic"], mobile: false))
-    else
-      tool_result_text(JSON.pretty_generate(museterm_help_payload(args, mobile: false)))
-    end
-  when "skill"
-    tool_result_text(museterm_render_skill_markdown(topic: args["topic"], mobile: false))
+  when "help", "skill"
+    museterm_guide_result(name, args, mobile: false)
   when "takeover_tab", "renew_tab_control", "resume_tab_control", "release_tab"
     tab = resolve_explicit_tab_uuid(args.fetch("tab"))
     lease_id = args["lease_id"] || args["leaseID"]

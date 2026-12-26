@@ -81,6 +81,27 @@ final class MuseTermSkillGuideTests: XCTestCase {
         XCTAssertFalse(topicText.contains("## Session Tunnels"))
     }
 
+    func testGuidePreservesStaticExamplesAndDoesNotEchoUnknownTopics() throws {
+        let fixture = try makeCLIFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let unknown = "not-a-guide-topic"
+        let messages: [[String: Any]] = [
+            ["jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": ["name": "help", "arguments": ["topic": "secrets", "format": "json"]]],
+            ["jsonrpc": "2.0", "id": 2, "method": "tools/call",
+             "params": ["name": "skill", "arguments": ["topic": unknown]]],
+        ]
+        let replies = try runMCPBatch(scriptURL: fixture.scriptURL, home: fixture.root, messages: messages)
+        guard replies.count == 2 else { return XCTFail("Expected two MCP responses") }
+        let result = try XCTUnwrap(replies[0]["result"] as? [String: Any])
+        let content = try XCTUnwrap(result["content"] as? [[String: Any]])
+        let text = try XCTUnwrap(content.first?["text"] as? String)
+        let guide = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        XCTAssertTrue(try XCTUnwrap(guide["skill"] as? String).contains("${SECRET:<name>}"))
+        let error = try XCTUnwrap(replies[1]["error"] as? [String: Any])
+        XCTAssertFalse(try XCTUnwrap(error["message"] as? String).contains(unknown))
+    }
+
     func testMobileControlMCPExposesHelpAndSkill() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("museterm-mobile-skill-tests-\(UUID().uuidString)", isDirectory: true)

@@ -1,7 +1,7 @@
 # MuseTerm 插件体系
 
 > 状态：P0 至 P4 的宿主已合入。SDK 当前为 `0.2.0-rc3`，包含 `screenProviders` / `agent.screen.read` 与 `autoRespondProviders` / `agent.auto_respond` 的清单校验；Agent 屏幕分类器已接入按需异步调用（内置规则优先、结果低置信度），常驻分类进程、设置页调试按钮、`museterm plugin screen`、插件偏好编辑和 CLI 更新提示均已提供。审批自动应答默认关闭，由宿主受控发送肯定编号，详见 [AGENT_AUTO_RESPOND.md](AGENT_AUTO_RESPOND.md)。三个示例插件还没有在应用界面里完整走一遍。
-> 基线：应用 `1.280.0`（`AppVersion.value`，构建号 460）。
+> 基线：应用 `1.280.0`（`AppVersion.value`，构建号 461）。
 > 语言：插件以 TypeScript 编写、以编译后的 JavaScript 运行。
 > 索引：<https://github.com/niuwoai/museterm-plugins-manifest>，与应用仓库分开。新插件向那个仓库提拉请求。本机检出仍是 `~/Sites/museterm-plugins-manifest/`，应用按这个本地目录安装。
 
