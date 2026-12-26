@@ -1,8 +1,12 @@
 {
   "name": "@niuwoai/museterm-agy-optimizer",
-  "version": "0.3.0",
-  "description": "Antigravity (agy) optimizer: approval auto-respond proposals and Option+V / Command+V to Ctrl+V clipboard image paste remapping.",
+  "version": "0.5.0-rc1",
+  "description": "Antigravity (agy) optimizer: command/tool/file approval auto-respond proposals, host-managed approval notifications & pet reminders, and Option+V / Command+V to Ctrl+V clipboard image paste with uploading gallery preview.",
   "license": "LicenseRef-MuseTerm-Proprietary",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/niuwoai/museterm-plugin-agy-optimizer.git"
+  },
   "private": true,
   "type": "module",
   "engines": {
@@ -18,7 +22,7 @@
   "museterm": {
     "schemaVersion": 1,
     "engines": {
-      "museterm": ">=1.274.5"
+      "museterm": ">=1.279.0-rc1 <1.279.0 || >=1.279.1-rc1"
     },
     "entry": "dist/index.js",
     "displayName": {
@@ -40,10 +44,42 @@
         "name": "enable-image-paste",
         "type": "boolean",
         "title": {
-          "en": "Map Option+V and Command+V to Ctrl+V when pasting clipboard images",
-          "zh-Hans": "贴图时将 Alt+V（Option+V）和 Command+V 转为 Ctrl+V"
+          "en": "Map Option+V / Command+V to Ctrl+V and preview uploading clipboard images",
+          "zh-Hans": "贴图时将 Alt+V / Command+V 转为 Ctrl+V，并在右侧显示上传中图片预览"
         },
         "default": true
+      },
+      {
+        "name": "approval-reminder-mode",
+        "type": "dropdown",
+        "title": {
+          "en": "Approval notification & pet reminder handling",
+          "zh-Hans": "审批通知与桌面宠物提醒策略"
+        },
+        "data": [
+          {
+            "title": {
+              "en": "Delay 3s (cancel if auto-confirmed)",
+              "zh-Hans": "延迟 3 秒（自动确认则取消提醒）"
+            },
+            "value": "delay"
+          },
+          {
+            "title": {
+              "en": "Suppress while auto-respond is enabled",
+              "zh-Hans": "自动应答开启时静默审批提醒"
+            },
+            "value": "suppress"
+          },
+          {
+            "title": {
+              "en": "Notify immediately",
+              "zh-Hans": "立即提醒"
+            },
+            "value": "off"
+          }
+        ],
+        "default": "delay"
       },
       {
         "name": "denied-tools",
@@ -86,6 +122,7 @@
         "from": "option+char:v",
         "to": "control+char:v",
         "when": "clipboard_image",
+        "galleryUploadPreview": true,
         "preference": "enable-image-paste",
         "priority": 100
       },
@@ -95,6 +132,7 @@
         "from": "command+char:v",
         "to": "control+char:v",
         "when": "clipboard_image",
+        "galleryUploadPreview": true,
         "preference": "enable-image-paste",
         "priority": 100
       }

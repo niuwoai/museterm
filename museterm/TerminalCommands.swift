@@ -125,6 +125,21 @@ struct TerminalCommands: Commands {
                 PluginDesktopPetManager.shared.toggleVisibility()
             }
             .disabled(TerminalPluginStore.shared.enabledStageWidgets().isEmpty)
+
+            Divider()
+
+            Button(L10n.string("menu.open_skill_guide")) {
+                NotificationCenter.default.post(name: .openSkillGuideSheet, object: nil)
+            }
+
+            Button(L10n.string("menu.copy_skill_guide")) {
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(
+                    MuseTermSkillGuide.renderSkillMarkdown(topic: nil, mode: .full),
+                    forType: .string
+                )
+            }
         }
     }
 

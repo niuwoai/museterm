@@ -33,6 +33,10 @@ nonisolated struct TerminalPluginKeyChord: Equatable, Sendable {
         command && !control && !option && !shift && letter == "v"
     }
 
+    var isControlPaste: Bool {
+        control && !command && !option && !shift && letter == "v"
+    }
+
     var isAllowedTarget: Bool {
         !command && (control || option)
     }
@@ -149,6 +153,31 @@ nonisolated struct TerminalPluginKeyRemap: Equatable, Sendable {
     let when: TerminalPluginKeyRemapCondition
     let preferenceName: String?
     let priority: Int
+    let galleryUploadPreview: Bool
+
+    var shouldPreviewClipboardImage: Bool {
+        galleryUploadPreview && when == .clipboardImage && to.isControlPaste
+    }
+
+    init(
+        id: String,
+        kinds: [TerminalAgentKind],
+        from: TerminalPluginKeyChord,
+        to: TerminalPluginKeyChord,
+        when: TerminalPluginKeyRemapCondition,
+        preferenceName: String?,
+        priority: Int,
+        galleryUploadPreview: Bool = false
+    ) {
+        self.id = id
+        self.kinds = kinds
+        self.from = from
+        self.to = to
+        self.when = when
+        self.preferenceName = preferenceName
+        self.priority = priority
+        self.galleryUploadPreview = galleryUploadPreview
+    }
 }
 
 nonisolated struct TerminalPluginKeyRemapMatch: Equatable, Sendable {
@@ -224,6 +253,33 @@ enum TerminalAgentKeyRemapCoordinator {
             return TerminalPluginKeyRemapMatch(pluginID: candidate.plugin.id, remap: candidate.remap)
         }
         return nil
+    }
+
+    /// Only a fresh Ctrl+V press can preview a clipboard image without remapping the event.
+    static func shouldTriggerDirectGalleryUploadPreview(
+        event: NSEvent,
+        agentStatus: TerminalAgentSnapshot?,
+        isLocalShell: Bool,
+        isAttachOnly: Bool = false,
+        hasMarkedText: Bool = false,
+        plugins: [TerminalPlugin],
+        preferenceLookup: (TerminalPlugin, String) -> Bool = defaultBooleanPreference,
+        clipboardHasImage: () -> Bool = { hasClipboardImage() }
+    ) -> Bool {
+        guard event.type == .keyDown, !event.isARepeat else { return false }
+        guard isLocalShell, !isAttachOnly, !hasMarkedText else { return false }
+        guard let status = agentStatus, status.activity != .exited else { return false }
+        let modifiers = event.modifierFlags.intersection([.control, .option, .shift, .command])
+        guard modifiers == .control else { return false }
+
+        for plugin in plugins where plugin.enabled && plugin.permissions.contains("agent.key_remap") {
+            for remap in plugin.keyRemaps where remap.shouldPreviewClipboardImage {
+                guard remap.kinds.contains(status.kind), remap.to.matches(event) else { continue }
+                if let name = remap.preferenceName, !preferenceLookup(plugin, name) { continue }
+                return clipboardHasImage()
+            }
+        }
+        return false
     }
 
     static func defaultBooleanPreference(plugin: TerminalPlugin, name: String) -> Bool {

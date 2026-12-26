@@ -340,13 +340,24 @@ final class PluginUIEventBus {
         }
     }
 
-    func emitAgentAttention(tabID: UUID, tabTitle: String, agentName: String, kind: String) {
+    func emitAgentAttention(tabID: UUID, tabTitle: String, agentName: String, kind: String, attentionID: UUID? = nil) {
         recordUserActivity()
-        emit("agent.attention_needed", payload: [
+        var payload: [String: Any] = [
             "tabID": tabID.uuidString,
             "tabTitle": TerminalSecretBoundary.redact(tabTitle),
             "agentName": agentName,
             "kind": kind,
+        ]
+        if let attentionID {
+            payload["attentionID"] = attentionID.uuidString
+        }
+        emit("agent.attention_needed", payload: payload)
+    }
+
+    func emitAgentAttentionResolved(tabID: UUID, attentionID: UUID) {
+        emit("agent.attention_resolved", payload: [
+            "tabID": tabID.uuidString,
+            "attentionID": attentionID.uuidString,
         ])
     }
 

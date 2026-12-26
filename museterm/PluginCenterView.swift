@@ -736,6 +736,7 @@ struct PluginCenterView: View {
         case "agent.screen.read": return L10n.string("plugin.permission.agent_screen_read")
         case "agent.auto_respond": return L10n.string("plugin.permission.agent_auto_respond")
         case "agent.key_remap": return L10n.string("plugin.permission.agent_key_remap")
+        case "attention.hook": return L10n.string("plugin.permission.attention_hook")
         case "sidecar.panel": return L10n.string("plugin.permission.sidecar_panel")
         case "ai.chat": return L10n.string("plugin.permission.ai_chat")
         case "terminal.read_context": return L10n.string("plugin.permission.terminal_read_context")

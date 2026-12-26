@@ -118,12 +118,16 @@ final class SessionTunnelPresetTests: XCTestCase {
         let names = Set(tools.compactMap { $0["name"] as? String })
         XCTAssertEqual(names, [
             "help",
+            "skill",
             "bind_agent",
             "list_attention",
             "acknowledge_attention",
             "wait_session",
             "project_layout",
             "preview",
+            "secret_list",
+            "secret_request",
+            "secret_run_in_tab",
             "secret_generate",
             "secret_use",
             "secret_capture_kubernetes",

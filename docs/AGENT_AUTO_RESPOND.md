@@ -1,17 +1,19 @@
 # Agent 审批自动应答（官方插件 + 宿主受控发送）
 
-> 状态：宿主权限、策略引擎、设置开关与官方示例插件已实现。默认关闭；仅本地 shell；插件只能提议，不能直接写终端。
-> 基线：MuseTerm `1.274.0-rc12`（Build 445），SDK `0.2.0-rc2`。
-> 相关文档：[插件体系](PLUGIN_SYSTEM.md)、[Agent 屏幕探测](AGENT_SCREEN_PLUGINS.md)、[架构](../ARCHITECTURE.md)。
+> 更新于 2026-12-27，适用于 MuseTerm `1.280.0`（Build 460）、SDK `0.2.0-rc3` 与 AGY 优化器 `0.5.0-rc1`。
+> 相关文档有[插件体系](PLUGIN_SYSTEM.md)、[Agent 屏幕探测](AGENT_SCREEN_PLUGINS.md)和[架构](../ARCHITECTURE.md)。
 
-## 结论
+## 自动同意的范围
 
-内置屏幕规则已经能识别 agy 的 `Run this command?` 与 `Allow calling this tool?` 菜单。自动选「Yes」属于**写终端**，不能交给不可信插件进程。因此：
+**宿主总开关默认关闭。** 开启后，MuseTerm 可自动确认本地 AGY 当前选中的肯定选项，包括工作区外文件的编辑和创建。文件删除审批和普通选择题仍需手动处理。要停止所有自动应答，请关闭宿主总开关。没有选中审批插件时，宿主按内置规则判断。已选中插件时，宿主按插件偏好查找 Bun 或 Node.js。运行环境不可用或插件执行失败时，当前审批交由用户处理，以保留插件中的禁用偏好和额外拒绝规则。
 
-1. 新增闭集权限 `agent.auto_respond` 与清单字段 `autoRespondProviders`。
-2. 插件导出 `proposeAutoRespond`，只允许返回 `{ decision: "approve" | "skip", reason? }`。
-3. 宿主在总开关开启、本地 shell、无外来租约、通过危险命令/工具黑名单后，才用短租约发送**当前选中的肯定编号 + CR**。
-4. 不做 Always allow / 持久写入 agy 配置；SSH、仅 attach-only 恢复的 runtime、文件传输 / 捷径回放、外来 AI 租约中一律不动作。本机 Mobile Control 的本地 shell（带 `runtimeInfo`）可以自动应答。
+| 菜单 | 宿主判断 |
+| --- | --- |
+| `Run this command?` | `command` 使用命令风险分析、内置拒绝列表与自定义规则 |
+| `Allow calling this tool?` | `tool` 使用 MCP 工具拒绝列表 |
+| `Accept this file edit?`、`Create this file?` 等中英文标题 | `file` 仅适用于 AGY 文件编辑和创建。diff 正文中的命令和工具名不参与上述两类过滤 |
+
+[屏幕规则](../museterm/TerminalAgentState.swift)在末尾 16 个非空行中定位唯一选中项，只用当前选项组紧邻的标题分类。旧审批标题和 diff 中的编号列表不能决定当前审批类型。泛化的文件标题还需要文件上下文或对应的操作选项。标题不明或选项冲突时跳过本次应答。
 
 ## 数据流
 
@@ -21,63 +23,70 @@ flowchart TD
   detect -->|blocked+approval| gate{总开关且本地且无外来租约?}
   gate -->|no| stop[不动作]
   gate -->|yes| parse[parseApprovalPrompt]
-  parse --> risk[CommandRisk + 内置/自定义黑名单]
-  risk -->|dangerous / denied tool| skip[跳过并记日志]
-  risk -->|候选可过| plugin[官方插件 proposeAutoRespond]
+  parse --> risk{按类型应用宿主策略}
+  risk -->|命令或工具被拒绝| skip[跳过]
+  risk -->|通过| plugin[可选的 proposeAutoRespond]
   plugin -->|skip| skip
-  plugin -->|approve 或缺插件| recheck[再次读屏确认]
-  recheck --> send[短租约发送 N+CR]
-  send --> dedupe[按 tab+run+fingerprint 去重]
+  plugin -->|approve 或缺插件| dedupe[按 tab、run 和屏幕指纹预留本次发送]
+  dedupe --> recheck{再次读屏一致?}
+  recheck -->|否| abort[取消本次发送]
+  recheck -->|是| send[发送选中编号和回车]
 ```
 
 ## 宿主职责
 
 ### 设置
 
-- `agentAutoRespondEnabled`：默认 `false`。
-- `agentAutoRespondDeniedTools`：按行匹配的 MCP 工具拒绝前缀/子串，默认含 `secret_` 与 `museterm/secret_`。
-- 危险命令仍复用 `customDangerousCommandRules`，并叠加宿主内置针：`release_mac_apps`、`notarytool` / `notarize`、`rm -rf`、`git push --force`、`git reset --hard`、`sudo`、`curl|sh` 等。
+- `agentAutoRespondEnabled` 默认为 `false`。
+- `agentAutoRespondDeniedTools` 按行匹配 MCP 工具的名称、前缀或子串，默认含 `secret_` 与 `museterm/secret_`。
+- 危险命令检查复用 `customDangerousCommandRules`，并拦截内置拒绝列表中的发布、公证、强制推送等操作。
 
 ### 发送边界
 
-- 协调器 [`TerminalAgentAutoRespondCoordinator`](../museterm/TerminalAgentAutoRespondCoordinator.swift) **只决策**，不持有私有 `terminalView`。
-- [`TerminalHostView`](../museterm/TerminalHostView.swift) 在观察完成后调用 `evaluate` → 再读存活屏幕 → `confirmStillSendable` → 发送。无 `runtimeHandle` 时走同步 `sendToolInput`（authorize owner 为 `plugin-auto-respond:<kind>`，不占租约）；本机 Mobile Control 有 runtime 时走与助手填入相同的短租约：`runtimeToolInputOwner(requested: nil)` + `enqueueRuntimeToolInput`，仅在 `releaseAfterWrite` 时于 ACK 后 `releaseAIControl(reason: "plugin-auto-respond")`，避免命名租约把 `aiRequiresTakeover` 永久顶真。
-- 发送内容固定为 `"\(selectedNumber)\r"`；插件不能指定任意文本或多键序列。
-- 同一 `tabID:runID` + 屏幕指纹在 `evaluate` 决定发送时即占位，避免 1s 采样双发；发送失败会清掉 pending 指纹。离开审批菜单后清除指纹。
-- **不会**因为本机标签带有 `runtimeInfo` 就跳过；仅 `runtimeAttachOnly`、SSH、外来租约、文件传输/捷径回放会 ignore。
+- [协调器](../museterm/TerminalAgentAutoRespondCoordinator.swift)只负责决策。SSH、仅以 attach-only 恢复的会话、外来 AI 租约、文件传输、隧道占用终端和捷径回放期间均不自动应答。
+- [终端宿主](../museterm/TerminalHostController+Agent.swift)先调用 `evaluate`，再读取实时屏幕并调用 `confirmStillSendable`。复核会比较审批类型、对象、选中编号和标签。即使长 diff 把路径推到窗口外、对象回退为标题，宿主也会比较规范化后的可见内容。变化时取消本次发送。用于复核的屏幕内容只留在宿主内存中。
+- 发送内容固定为 `"\(selectedNumber)\r"`。普通本地 shell 调用 `sendToolInput`，无需占用租约。本机 Mobile Control 带有 `runtimeInfo` 时仍可使用本地 shell。此路径通过 `runtimeToolInputOwner(requested: nil)` 获取短租约，调用 `enqueueRuntimeToolInput` 后按 `releaseAfterWrite` 在收到确认时释放。
+- 同一 `tabID:runID` 与屏幕指纹在决定发送时即占位，避免每秒采样导致重复发送。发送失败或复核不通过时取消占位，离开审批菜单后清除指纹。
 
 ### 权限与清单
 
 | 字段 | 规则 |
 | --- | --- |
 | `permissions` | 声明 `autoRespondProviders` 必须含 `agent.auto_respond` |
-| `autoRespondProviders` | 1–8 项；`id` 唯一；`kinds` 闭集；`export` 合法标识符；`priority` 0–380 |
-| 旧 `state.json` | 新增敏感权限不静默祖父化，需重新确认启用 |
+| `autoRespondProviders` | 1–8 项，`id` 唯一，`kinds` 限定已知 Agent，`export` 为合法标识符，`priority` 为 0–380 |
+| `galleryUploadPreview` | 必须为布尔值，启用时要求 `when` 为 `clipboard_image` 且 `to` 为 `control+char:v` |
+| 旧 `state.json` | 继续核对已确认的权限。新增权限仍需重新授权 |
 
-同意文案必须写明：插件可提议自动批准命令/工具，最终按键由 MuseTerm 发送。
+## 官方内置插件 AGY 优化器
 
-## 官方内置插件：AGY 优化器
+[`@niuwoai/museterm-agy-optimizer`](../examples/museterm-agy-optimizer/) 来自[独立仓库](https://github.com/niuwoai/museterm-plugin-agy-optimizer)，构建时打包到 `MuseTerm.app/Contents/Resources/BundledPlugins/`。首次使用在「设置 › 插件」确认权限并启用。也可以使用本地目录覆盖安装。
 
-仓库内：[`examples/museterm-agy-optimizer`](../examples/museterm-agy-optimizer/)（构建时自动打入 `MuseTerm.app/Contents/Resources/BundledPlugins/`，默认关闭）。
+[插件清单](../examples/museterm-agy-optimizer/package.json)声明的 `museterm.engines.museterm` 为 `>=1.279.0-rc1 <1.279.0 || >=1.279.1-rc1`。已发行的 `1.279.0` 无法解析预览字段，须先升级宿主。已启用 `0.3.0` 且确认过 `palette`、`agent.auto_respond`、`agent.key_remap` 三项权限的用户可沿用授权。新版本仍只请求这三项权限。
 
-- 包名：`@niuwoai/museterm-agy-optimizer`
-- 显示名：`AGY 优化器` / `AGY Optimizer`
-- 权限：`palette` + `agent.auto_respond` + `agent.key_remap`
-- `engines.museterm`: `>=1.274.5`
-- `proposeAutoRespond`：可通过插件偏好 `enable-auto-respond` 独立开关；非 agy / dangerous command / 命中 `denied-tools` → `skip`；其余 `approve`
-- `keyRemaps`：声明 `agy-image-paste`（`option+char:v` → `control+char:v`）与 `agy-command-image-paste`（`command+char:v` → `control+char:v`），均限定 `when: "clipboard_image"` 并绑定偏好 `enable-image-paste`，在本地 `agy` 会话中且剪贴板包含图片时，由 Swift 宿主将 `Option+V` / `Command+V` 原生转为 `Ctrl+V`（兼容传统模式与 Kitty 键盘协议；剪贴板无图片时 `Command+V` 保持正常文本粘贴）
-- 不声明 `agent.screen.read`：读屏与菜单解析由宿主完成
+### 插件提议和审批提醒
 
-应用打包时已内置到 `BundledPlugins/`，在「设置 › 插件」确认权限后即可启用；也可以继续用本地目录覆盖安装。
+`proposeAutoRespond` 只能返回 `approve` 或 `skip`，可附带原因。插件关闭 `enable-auto-respond`、遇到不支持的类型、危险命令或匹配 `denied-tools` 的工具时返回 `skip`。最终发送由 MuseTerm 决定。
+
+[宿主提醒策略](../museterm/TerminalAGYReminderPolicy.swift)在官方优化器被选为 AGY 应答提供方、总开关与插件偏好均开启时处理审批通知和桌面宠物提醒。默认的 `delay` 会等待 3 秒，期间审批解决即取消。投递前如果本地 AGY 的读屏结果已失效且不再显示审批菜单，本轮不会发送过时提醒。可将 `approval-reminder-mode` 设为 `off` 立即提醒，或显式选择 `suppress` 静默。优化器不接收提醒事件，也不申请 `attention.hook`。其他插件使用提醒钩子仍需单独授权。
+
+### 粘贴图片
+
+- 开启 `enable-image-paste` 后，本地 AGY 会话的 `agy-image-paste` 和 `agy-command-image-paste` 规则在剪贴板有图片时将 Option+V 或 Command+V 映射为 Ctrl+V。直接按 Ctrl+V 也会预览，按键原样传给 AGY。纯文本仍按原方式粘贴。按键重复、输入法组字、SSH 和 attach-only 会话不新增预览。
+- [上传预览控制器](../museterm/TerminalAgentImageUploadController.swift)在右侧 120 pt 图片栏显示可点开放大的缩略图和「上传中」。支持 PNG、TIFF、JPEG、GIF、HEIC 和 WebP，源数据上限为 20 MiB。保存到粘贴历史另受 PNG 8 MiB 及尺寸等限制。
+- [上传跟踪器](../museterm/TerminalAgentImageUploadTracker.swift)按粘贴顺序处理新增附件、计数和上传提示，跨帧去重。普通输出不会清空队列。识别到完成或失败时移除对应项，单项等待满 20 秒也会清理，因此预览消失不代表上传一定成功。离开前台、进程退出或会话更替时清理临时条目，最后一张移除后图片栏收起。
+- 预览和读屏均由宿主完成，无需 `agent.screen.read`。已加入 willdeep 的 OSC 7771 图库时，宿主不创建临时预览。
 
 ## 明确不做
 
 - 不给插件通用 `pty.write` / 任意 `send_key`。
-- 不自动选 Always allow / Persist。
-- 不在 SSH 标签、或仅 attach-only 恢复的 runtime 标签自动应答（本机 Mobile Control runtime 的本地 shell 可以）。
+- 不移动光标去选择 Always allow 或 Persist。
+- 不在 SSH 或 attach-only 会话中自动应答。
 - 不让自动应答覆盖集成上报状态机或屏幕分类结果。
 
 ## 验收
 
-- 单测：样本解析 subject 与肯定选项；黑名单 skip；总开关关闭 ignore；SDK 拒绝无权限的 `autoRespondProviders`。
-- 手工：本地 agy 开启开关后，无害命令自动选 Yes；`release_mac_apps` / 公证类停在菜单；SSH 标签无动作；已有外来租约时不抢键。
+- 启用本地 AGY 自动应答，确认普通命令可以通过。用模拟菜单验证发布及公证命令仍被拦截，包括屏幕上方残留文件审批标题的情形。
+- 验证中文及带边框的文件编辑、创建菜单。带编号的长 diff 应能识别。复读时替换可见内容、选择否、出现删除提示或普通问答均不得发送。
+- 关闭总开关、换用 SSH 标签或持有外来租约后，确认宿主不发送按键。SDK 应拒绝未声明权限的 `autoRespondProviders`。
+- 从已授权的三权限版本升级，确认启用状态保留。分别检查提醒延迟、静默和立即投递，验证延迟期间解决的审批不会再提醒。
+- 连续粘贴两张图片，确认同一附件的标识和计数分帧出现时只移除一张。检查上传失败、等待超时和退出 AGY 后的清理。

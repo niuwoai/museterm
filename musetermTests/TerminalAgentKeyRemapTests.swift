@@ -37,7 +37,12 @@ final class TerminalAgentKeyRemapTests: XCTestCase {
                 "version": "0.2.0",
                 "museterm": museterm,
             ]
-            switch TerminalPluginManifest.read(package: package, appVersion: "1.274.5") {
+            // Exercise NSNumber bridging through the same JSON reader used by installed plugins.
+            guard let data = try? JSONSerialization.data(withJSONObject: package) else {
+                XCTFail("Invalid key remap test fixture")
+                return []
+            }
+            switch TerminalPluginManifest.read(packageData: data, appVersion: "1.274.5") {
             case .success: return []
             case .failure(let failure): return failure.issues
             }
@@ -50,6 +55,7 @@ final class TerminalAgentKeyRemapTests: XCTestCase {
                 "from": "option+char:v",
                 "to": "control+char:v",
                 "when": "clipboard_image",
+                "galleryUploadPreview": true,
                 "preference": "enable-image-paste",
                 "priority": 100,
             ],
@@ -59,6 +65,7 @@ final class TerminalAgentKeyRemapTests: XCTestCase {
                 "from": "command+char:v",
                 "to": "control+char:v",
                 "when": "clipboard_image",
+                "galleryUploadPreview": true,
                 "preference": "enable-image-paste",
                 "priority": 100,
             ],
@@ -84,6 +91,26 @@ final class TerminalAgentKeyRemapTests: XCTestCase {
         XCTAssertTrue(manifestIssues(keyRemaps: [[
             "id": "same-key", "kinds": ["agy"], "from": "option+char:v", "to": "option+char:v",
         ]]).contains { $0.path == "/museterm/keyRemaps/0/to" })
+
+        let previewKey = "galleryUploadPreview"
+        let invalidOverrides: [[String: Any]] = [
+            ["when": "always"], ["to": "control+char:c"], ["to": "control+shift+char:v"],
+            [previewKey: 0], [previewKey: 1], [previewKey: "true"], [previewKey: NSNull()],
+        ]
+        var missingCondition = valid[0]
+        missingCondition.removeValue(forKey: "when")
+        let invalidRemaps = invalidOverrides.map { valid[0].merging($0) { _, new in new } }
+        for remap in invalidRemaps + [missingCondition] {
+            XCTAssertTrue(manifestIssues(keyRemaps: [remap]).contains {
+                $0.path == "/museterm/keyRemaps/0/galleryUploadPreview"
+            }, String(describing: remap))
+        }
+        var ordinary = missingCondition
+        ordinary["to"] = "control+char:c"
+        ordinary[previewKey] = false
+        XCTAssertTrue(manifestIssues(keyRemaps: [ordinary]).isEmpty)
+        ordinary.removeValue(forKey: previewKey)
+        XCTAssertTrue(manifestIssues(keyRemaps: [ordinary]).isEmpty)
 
         // Missing or non-boolean preference is rejected
         XCTAssertTrue(manifestIssues(keyRemaps: valid, preferences: nil)
@@ -117,6 +144,7 @@ final class TerminalAgentKeyRemapTests: XCTestCase {
         )
         XCTAssertEqual(match?.pluginID, plugin.id)
         XCTAssertEqual(match?.remap.to.storageValue, "control+char:v")
+        XCTAssertEqual(match?.remap.shouldPreviewClipboardImage, true)
 
         let synthesizedDown = try XCTUnwrap(match?.remap.to.synthesizeEvent(from: optionV, type: .keyDown))
         XCTAssertEqual(synthesizedDown.modifierFlags.intersection([.control, .option, .shift, .command]), .control)
@@ -218,6 +246,7 @@ final class TerminalAgentKeyRemapTests: XCTestCase {
         XCTAssertEqual(match?.pluginID, plugin.id)
         XCTAssertEqual(match?.remap.id, "agy-command-image-paste")
         XCTAssertEqual(match?.remap.to.storageValue, "control+char:v")
+        XCTAssertEqual(match?.remap.shouldPreviewClipboardImage, true)
 
         let synthesizedDown = try XCTUnwrap(match?.remap.to.synthesizeEvent(from: commandV, type: .keyDown))
         XCTAssertEqual(synthesizedDown.modifierFlags, .control)
@@ -369,6 +398,7 @@ final class TerminalAgentKeyRemapTests: XCTestCase {
         XCTAssertEqual(loaded.keyRemaps.map(\.from.storageValue), ["option+char:v", "command+char:v"])
         XCTAssertEqual(loaded.keyRemaps.map(\.to.storageValue), ["control+char:v", "control+char:v"])
         XCTAssertEqual(loaded.keyRemaps.map(\.when), [.clipboardImage, .clipboardImage])
+        XCTAssertEqual(loaded.keyRemaps.map(\.galleryUploadPreview), [true, true])
         XCTAssertEqual(loaded.preferences.first(where: { $0.name == "enable-image-paste" })?.defaultBool, true)
 
         // Enabling persists state even before userPlugins directory existed.
@@ -385,7 +415,123 @@ final class TerminalAgentKeyRemapTests: XCTestCase {
         XCTAssertNotNil(store.plugins.first { $0.id == loaded.id })
     }
 
-    private func optimizerPlugin(enabled: Bool) -> TerminalPlugin {
+    func testDirectCtrlVTriggersGalleryUploadPreviewOnlyForActiveAgyWithClipboardImage() throws {
+        let plugin = optimizerPlugin(enabled: true)
+        let ctrlV = try XCTUnwrap(keyEvent(
+            type: .keyDown,
+            modifiers: [.control],
+            characters: "\u{16}",
+            charactersIgnoringModifiers: "v",
+            keyCode: UInt16(kVK_ANSI_V)
+        ))
+        let agyActive = activeSnapshot(.agy)
+
+        XCTAssertTrue(TerminalAgentKeyRemapCoordinator.shouldTriggerDirectGalleryUploadPreview(
+            event: ctrlV,
+            agentStatus: agyActive,
+            isLocalShell: true,
+            plugins: [plugin],
+            preferenceLookup: { _, _ in true },
+            clipboardHasImage: { true }
+        ))
+        XCTAssertFalse(TerminalAgentKeyRemapCoordinator.shouldTriggerDirectGalleryUploadPreview(
+            event: ctrlV,
+            agentStatus: agyActive,
+            isLocalShell: true,
+            plugins: [plugin],
+            preferenceLookup: { _, _ in true },
+            clipboardHasImage: { false }
+        ))
+        XCTAssertFalse(TerminalAgentKeyRemapCoordinator.shouldTriggerDirectGalleryUploadPreview(
+            event: ctrlV,
+            agentStatus: agyActive,
+            isLocalShell: true,
+            plugins: [plugin],
+            preferenceLookup: { _, _ in false },
+            clipboardHasImage: { true }
+        ))
+        XCTAssertFalse(TerminalAgentKeyRemapCoordinator.shouldTriggerDirectGalleryUploadPreview(
+            event: ctrlV,
+            agentStatus: activeSnapshot(.claude),
+            isLocalShell: true,
+            plugins: [plugin],
+            preferenceLookup: { _, _ in true },
+            clipboardHasImage: { true }
+        ))
+    }
+
+    func testDirectPreviewIgnoresOtherKeysRepeatsAndKeyUpBeforeReadingClipboard() throws {
+        let ctrlC = try XCTUnwrap(keyEvent(
+            type: .keyDown, modifiers: .control, characters: "\u{03}",
+            charactersIgnoringModifiers: "c", keyCode: UInt16(kVK_ANSI_C)
+        ))
+        let invalid = optimizerPlugin(enabled: true, target: "control+char:c")
+        XCTAssertFalse(invalid.keyRemaps.contains(where: \.shouldPreviewClipboardImage))
+        let presses: [(NSEvent.EventType, Bool)] = [(.keyUp, false), (.keyDown, true)]
+        let events = try presses.map { type, repeated in
+            try XCTUnwrap(keyEvent(
+                type: type, modifiers: .control, characters: "\u{16}",
+                charactersIgnoringModifiers: "v", keyCode: UInt16(kVK_ANSI_V), isARepeat: repeated
+            ))
+        }
+        for event in events + [ctrlC] {
+            XCTAssertFalse(TerminalAgentKeyRemapCoordinator.shouldTriggerDirectGalleryUploadPreview(
+                event: event, agentStatus: activeSnapshot(.agy), isLocalShell: true,
+                plugins: [invalid, optimizerPlugin(enabled: true)],
+                preferenceLookup: { _, _ in true },
+                clipboardHasImage: {
+                    XCTFail("Unexpected clipboard read")
+                    return true
+                }
+            ))
+        }
+    }
+
+    func testDirectCtrlVSkipsInactivePluginsAndSessionsBeforeClipboardAccess() throws {
+        let ctrlV = try XCTUnwrap(keyEvent(
+            type: .keyDown, modifiers: .control, characters: "\u{16}",
+            charactersIgnoringModifiers: "v", keyCode: UInt16(kVK_ANSI_V)
+        ))
+        func preview(
+            local: Bool = true, attachOnly: Bool = false, composing: Bool = false,
+            enabled: Bool = true, optedIn: Bool = true, exited: Bool = false
+        ) -> Bool {
+            TerminalAgentKeyRemapCoordinator.shouldTriggerDirectGalleryUploadPreview(
+                event: ctrlV, agentStatus: exited ? exitedSnapshot(.agy) : activeSnapshot(.agy),
+                isLocalShell: local, isAttachOnly: attachOnly, hasMarkedText: composing,
+                plugins: [optimizerPlugin(enabled: enabled, preview: optedIn)],
+                preferenceLookup: { _, _ in true },
+                clipboardHasImage: {
+                    XCTFail("Unexpected clipboard read")
+                    return true
+                }
+            )
+        }
+        XCTAssertFalse(preview(local: false))
+        XCTAssertFalse(preview(attachOnly: true))
+        XCTAssertFalse(preview(composing: true))
+        XCTAssertFalse(preview(enabled: false))
+        XCTAssertFalse(preview(optedIn: false))
+        XCTAssertFalse(preview(exited: true))
+    }
+
+    func testOrdinaryRemapKeepsItsTargetWithoutOpeningPreview() throws {
+        let plugin = optimizerPlugin(enabled: true, target: "control+char:c", preview: false)
+        let optionV = try XCTUnwrap(keyEvent(
+            type: .keyDown, modifiers: .option, characters: "√",
+            charactersIgnoringModifiers: "v", keyCode: UInt16(kVK_ANSI_V)
+        ))
+        let match = try XCTUnwrap(TerminalAgentKeyRemapCoordinator.resolve(
+            event: optionV, agentStatus: activeSnapshot(.agy), isLocalShell: true, plugins: [plugin],
+            preferenceLookup: { _, _ in true }, clipboardHasImage: { true }
+        ))
+        XCTAssertEqual(match.remap.to.storageValue, "control+char:c")
+        XCTAssertFalse(match.remap.shouldPreviewClipboardImage)
+    }
+
+    private func optimizerPlugin(
+        enabled: Bool, target: String = "control+char:v", preview: Bool = true
+    ) -> TerminalPlugin {
         TerminalPlugin(
             id: "@niuwoai/museterm-agy-optimizer",
             directory: URL(fileURLWithPath: "/tmp"),
@@ -409,19 +555,21 @@ final class TerminalAgentKeyRemapTests: XCTestCase {
                     id: "agy-image-paste",
                     kinds: [.agy],
                     from: TerminalPluginKeyChord(storageValue: "option+char:v")!,
-                    to: TerminalPluginKeyChord(storageValue: "control+char:v")!,
+                    to: TerminalPluginKeyChord(storageValue: target)!,
                     when: .clipboardImage,
                     preferenceName: "enable-image-paste",
-                    priority: 100
+                    priority: 100,
+                    galleryUploadPreview: preview
                 ),
                 TerminalPluginKeyRemap(
                     id: "agy-command-image-paste",
                     kinds: [.agy],
                     from: TerminalPluginKeyChord(storageValue: "command+char:v")!,
-                    to: TerminalPluginKeyChord(storageValue: "control+char:v")!,
+                    to: TerminalPluginKeyChord(storageValue: target)!,
                     when: .clipboardImage,
                     preferenceName: "enable-image-paste",
-                    priority: 100
+                    priority: 100,
+                    galleryUploadPreview: preview
                 ),
             ],
             suggestExport: nil,
@@ -475,7 +623,8 @@ final class TerminalAgentKeyRemapTests: XCTestCase {
         modifiers: NSEvent.ModifierFlags,
         characters: String,
         charactersIgnoringModifiers: String,
-        keyCode: UInt16
+        keyCode: UInt16,
+        isARepeat: Bool = false
     ) -> NSEvent? {
         NSEvent.keyEvent(
             with: type,
@@ -486,7 +635,7 @@ final class TerminalAgentKeyRemapTests: XCTestCase {
             context: nil,
             characters: characters,
             charactersIgnoringModifiers: charactersIgnoringModifiers,
-            isARepeat: false,
+            isARepeat: isARepeat,
             keyCode: keyCode
         )
     }

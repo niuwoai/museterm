@@ -5,7 +5,7 @@ enum TerminalPluginManifest {
     static let schemaVersion = 1
     static let permissions = [
         "palette", "terminal.fill", "ai.suggest", "recording.observe",
-        "agent.screen.read", "agent.auto_respond", "agent.key_remap",
+        "agent.screen.read", "agent.auto_respond", "agent.key_remap", "attention.hook",
         "sidecar.panel", "ai.chat", "terminal.read_context", "playbook.draft", "storage", "paste.history",
         "ui.modal", "ui.stage", "app.guide",
     ]
@@ -20,7 +20,13 @@ enum TerminalPluginManifest {
     private static let maximumScreenProviders = 8
     private static let maximumAutoRespondProviders = 8
     private static let maximumKeyRemaps = 8
+    private static let maximumAttentionHooks = 8
     private static let screenKinds: Set<String> = ["claude", "codex", "agy", "willdeep"]
+    private static let attentionKindValues: Set<String> = [
+        "approval", "question", "blocked", "completed", "failed",
+        "bell", "commandCompleted", "commandFailed", "processExited",
+    ]
+    private static let attentionChannelValues: Set<String> = ["notification", "pet"]
     private static let reservedExecutables: Set<String> = [
         "claude", "codex", "agy", "willdeep",
         "claude-code", "codex-cli", "agy-cli", "antigravity", "antigravity-cli", "willdeep-cli"
@@ -66,6 +72,8 @@ enum TerminalPluginManifest {
             .compactMap(autoRespondProvider)
         let keyRemaps = ((manifest["keyRemaps"] as? [[String: Any]]) ?? [])
             .compactMap(keyRemap)
+        let attentionHooks = ((manifest["attentionHooks"] as? [[String: Any]]) ?? [])
+            .compactMap(attentionHook)
         let sidecarPanels = ((manifest["sidecarPanels"] as? [[String: Any]]) ?? [])
             .compactMap(sidecarPanel)
         let modalSurfaces = ((manifest["modalSurfaces"] as? [[String: Any]]) ?? [])
@@ -93,6 +101,7 @@ enum TerminalPluginManifest {
             screenProviders: screenProviders,
             autoRespondProviders: autoRespondProviders,
             keyRemaps: keyRemaps,
+            attentionHooks: attentionHooks,
             sidecarPanels: sidecarPanels,
             modalSurfaces: modalSurfaces,
             stageWidgets: stageWidgets,
@@ -112,7 +121,7 @@ enum TerminalPluginManifest {
         let allowed = Set([
             "schemaVersion", "engines", "entry", "runtime", "displayName", "description", "permissions",
             "commands", "preferences", "ai", "recording", "screenProviders", "autoRespondProviders",
-            "keyRemaps", "sidecarPanels", "modalSurfaces", "stageWidgets", "defaultEnabled",
+            "keyRemaps", "attentionHooks", "sidecarPanels", "modalSurfaces", "stageWidgets", "defaultEnabled",
         ])
         for key in manifest.keys where !allowed.contains(key) {
             issues.append(issue(root, "\u{4e0d}\u{80fd}\u{6709}\u{989d}\u{5916}\u{5b57}\u{6bb5} \(key)"))
@@ -132,10 +141,12 @@ enum TerminalPluginManifest {
         let range = string(engines?["museterm"])
         if range.isEmpty || range.count > 64 {
             issues.append(issue("\(root)/engines/museterm", "\u{5fc5}\u{987b}\u{58f0}\u{660e} engines.museterm"))
-        } else if let covered = versionRangeCovers(range, appVersion), !covered {
-            issues.append(issue("\(root)/engines/museterm", "\(range) \u{4e0d}\u{8986}\u{76d6}\u{5e94}\u{7528}\u{7248}\u{672c} \(appVersion)"))
-        } else if versionRangeCovers(range, appVersion) == nil {
-            issues.append(issue("\(root)/engines/museterm", "\u{7248}\u{672c}\u{8303}\u{56f4}\u{53ea}\u{63a5}\u{53d7}\u{7cbe}\u{786e}\u{7248}\u{672c}\u{3001}* \u{6216} >="))
+        } else if let covered = versionRangeCovers(range, appVersion) {
+            if !covered {
+                issues.append(issue("\(root)/engines/museterm", "\(range) 不覆盖应用版本 \(appVersion)"))
+            }
+        } else {
+            issues.append(issue("\(root)/engines/museterm", "支持 *、精确版本、>=下限、>=下限 <上限，多个版本范围可用 || 连接"))
         }
 
         let commands = manifest["commands"] as? [[String: Any]] ?? []
@@ -146,10 +157,14 @@ enum TerminalPluginManifest {
             let export = string(panel["export"])
             return kind == "chat" || !export.isEmpty
         }
+        let attentionHookEntries = manifest["attentionHooks"] as? [[String: Any]] ?? []
+        let hasAttentionHooks = !attentionHookEntries.isEmpty
+        let hasWorkerAttentionHooks = attentionHookEntries.contains { !string($0["export"]).isEmpty }
         let hasModals = (manifest["modalSurfaces"] as? [[String: Any]])?.isEmpty == false
         let hasStages = (manifest["stageWidgets"] as? [[String: Any]])?.isEmpty == false
         let requiresWorkerEntry = !commands.isEmpty
             || hasWorkerSidecars
+            || hasWorkerAttentionHooks
             || manifest["ai"] != nil
             || manifest["recording"] != nil
             || manifest["screenProviders"] != nil
@@ -157,7 +172,7 @@ enum TerminalPluginManifest {
 
         let entry = string(manifest["entry"])
         if entry.isEmpty {
-            if requiresWorkerEntry || (!hasModals && !hasStages && !hasSidecars) {
+            if requiresWorkerEntry || (!hasModals && !hasStages && !hasSidecars && !hasAttentionHooks) {
                 issues.append(issue("\(root)/entry", "entry \u{5fc5}\u{987b}\u{662f}\u{63d2}\u{4ef6}\u{76ee}\u{5f55}\u{5185}\u{7684}\u{76f8}\u{5bf9}\u{8def}\u{5f84}"))
             }
         } else if entry.count > 200 || entry.contains("..") || entry.hasPrefix("/") {
@@ -178,7 +193,7 @@ enum TerminalPluginManifest {
             issues.append(issue("\(root)/permissions/\(offset)", "\u{6743}\u{9650}\u{4e0d}\u{5728}\u{5141}\u{8bb8}\u{8303}\u{56f4}\u{5185}"))
         }
 
-        if (commands.isEmpty && !hasSidecars && !hasModals && !hasStages) || commands.count > 24 {
+        if (commands.isEmpty && !hasSidecars && !hasModals && !hasStages && !hasAttentionHooks) || commands.count > 24 {
             issues.append(issue("\(root)/commands", "\u{547d}\u{4ee4}\u{6570}\u{91cf}\u{5fc5}\u{987b}\u{5728} 1 \u{5230} 24 \u{4e4b}\u{95f4}"))
         }
         if !declared.contains("palette") && !commands.isEmpty {
@@ -209,6 +224,9 @@ enum TerminalPluginManifest {
         if manifest["keyRemaps"] != nil && !declared.contains("agent.key_remap") {
             issues.append(issue("\(root)/permissions", "声明了按键映射就必须有 agent.key_remap 权限"))
         }
+        if manifest["attentionHooks"] != nil && !declared.contains("attention.hook") {
+            issues.append(issue("\(root)/permissions", "声明了提醒钩子就必须有 attention.hook 权限"))
+        }
         if manifest["sidecarPanels"] != nil && !declared.contains("sidecar.panel") {
             issues.append(issue("\(root)/permissions", "声明了侧边面板就必须有 sidecar.panel 权限"))
         }
@@ -221,6 +239,7 @@ enum TerminalPluginManifest {
         issues.append(contentsOf: screenProviderIssues(manifest["screenProviders"]))
         issues.append(contentsOf: autoRespondProviderIssues(manifest["autoRespondProviders"]))
         issues.append(contentsOf: keyRemapIssues(manifest["keyRemaps"], preferencesValue: manifest["preferences"]))
+        issues.append(contentsOf: attentionHookIssues(manifest["attentionHooks"], preferencesValue: manifest["preferences"]))
         issues.append(contentsOf: sidecarPanelIssues(manifest["sidecarPanels"]))
         issues.append(contentsOf: modalSurfaceIssues(manifest["modalSurfaces"]))
         issues.append(contentsOf: stageWidgetIssues(manifest["stageWidgets"]))
@@ -231,11 +250,29 @@ enum TerminalPluginManifest {
     static func versionRangeCovers(_ range: String, _ appVersion: String) -> Bool? {
         guard let current = parseVersion(appVersion) else { return nil }
         if range == "*" { return true }
-        let bounded = range.hasPrefix(">=")
-        let raw = bounded ? String(range.dropFirst(2)) : range
-        guard !raw.isEmpty, !raw.contains(">"), !raw.contains(" "), let minimum = parseVersion(raw) else { return nil }
-        let compared = compare(current, minimum)
-        return bounded ? compared >= 0 : compared == 0
+        // Validate every branch, even if an earlier clause already matched.
+        var covered = false
+        for clause in range.components(separatedBy: "||") {
+            guard let matched = versionClauseCovers(clause, current) else { return nil }
+            covered = covered || matched
+        }
+        return covered
+    }
+
+    private static func versionClauseCovers(_ clause: String, _ current: ParsedVersion) -> Bool? {
+        let terms = clause.split(whereSeparator: \.isWhitespace)
+        guard let lower = terms.first, terms.count <= 2 else { return nil }
+        if !lower.hasPrefix(">=") {
+            guard terms.count == 1, let exact = parseVersion(String(lower)) else { return nil }
+            return compare(current, exact) == 0
+        }
+        guard let minimum = parseVersion(String(lower.dropFirst(2))) else { return nil }
+        let meetsMinimum = compare(current, minimum) >= 0
+        guard terms.count == 2 else { return meetsMinimum }
+        let upper = terms[1]
+        guard upper.hasPrefix("<"), let maximum = parseVersion(String(upper.dropFirst())),
+              compare(minimum, maximum) < 0 else { return nil }
+        return meetsMinimum && compare(current, maximum) < 0
     }
 
     struct PluginDraft: Equatable {
@@ -250,6 +287,7 @@ enum TerminalPluginManifest {
         let screenProviders: [TerminalPluginScreenProvider]
         let autoRespondProviders: [TerminalPluginAutoRespondProvider]
         let keyRemaps: [TerminalPluginKeyRemap]
+        var attentionHooks: [TerminalPluginAttentionHook] = []
         var sidecarPanels: [TerminalPluginSidecarPanel] = []
         var modalSurfaces: [TerminalPluginModalSurface] = []
         var stageWidgets: [TerminalPluginStageWidget] = []
@@ -679,6 +717,12 @@ enum TerminalPluginManifest {
         )
     }
 
+    /// JSONSerialization bridges numeric 0 and 1 to Bool as well as actual JSON booleans.
+    private static func jsonBoolean(_ value: Any?) -> Bool? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+        return number.boolValue
+    }
+
     private static func keyRemapIssues(_ value: Any?, preferencesValue: Any?) -> [TerminalPluginIssue] {
         guard let value else { return [] }
         guard let remaps = value as? [[String: Any]] else {
@@ -696,7 +740,7 @@ enum TerminalPluginManifest {
         )
         var issues: [TerminalPluginIssue] = []
         var ids = Set<String>()
-        let allowed = Set(["id", "kinds", "from", "to", "when", "preference", "priority"])
+        let allowed = Set(["id", "kinds", "from", "to", "when", "preference", "priority", "galleryUploadPreview"])
         for (offset, remap) in remaps.enumerated() {
             let path = "/museterm/keyRemaps/\(offset)"
             for key in remap.keys where !allowed.contains(key) {
@@ -755,6 +799,15 @@ enum TerminalPluginManifest {
                     continue
                 }
             }
+            if let previewValue = remap["galleryUploadPreview"] {
+                guard let preview = jsonBoolean(previewValue) else {
+                    issues.append(issue("\(path)/galleryUploadPreview", "galleryUploadPreview 必须是布尔值"))
+                    continue
+                }
+                if preview && (when != .clipboardImage || toChord?.isControlPaste != true) {
+                    issues.append(issue("\(path)/galleryUploadPreview", "开启 galleryUploadPreview 需要 when 为 clipboard_image 且目标为 control+char:v"))
+                }
+            }
         }
         return issues
     }
@@ -779,11 +832,193 @@ enum TerminalPluginManifest {
         guard kinds.count == rawKinds.count else { return nil }
         let preferenceName = (value["preference"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let priority = min(max(value["priority"] as? Int ?? 0, 0), TerminalPluginCommand.maximumPriority)
+        let galleryUploadPreview = jsonBoolean(value["galleryUploadPreview"]) ?? false
+        if galleryUploadPreview && (when != .clipboardImage || !to.isControlPaste) { return nil }
         return TerminalPluginKeyRemap(
             id: id,
             kinds: kinds,
             from: from,
             to: to,
+            when: when,
+            preferenceName: preferenceName,
+            priority: priority,
+            galleryUploadPreview: galleryUploadPreview
+        )
+    }
+
+    private static func attentionHookIssues(_ value: Any?, preferencesValue: Any?) -> [TerminalPluginIssue] {
+        guard let value else { return [] }
+        guard let hooks = value as? [[String: Any]] else {
+            return [issue("/museterm/attentionHooks", "提醒钩子必须是数组")]
+        }
+        if hooks.isEmpty || hooks.count > maximumAttentionHooks {
+            return [issue("/museterm/attentionHooks", "提醒钩子数量必须在 1 到 \(maximumAttentionHooks) 之间")]
+        }
+        let booleanPreferences: Set<String> = Set(
+            ((preferencesValue as? [[String: Any]]) ?? []).compactMap { preference in
+                guard string(preference["type"]) == "boolean" else { return nil }
+                let name = string(preference["name"])
+                return name.isEmpty ? nil : name
+            }
+        )
+        var issues: [TerminalPluginIssue] = []
+        var ids = Set<String>()
+        let allowed = Set([
+            "id", "channels", "kinds", "attentionKinds", "action", "delayMs",
+            "export", "when", "preference", "priority",
+        ])
+        for (offset, hook) in hooks.enumerated() {
+            let path = "/museterm/attentionHooks/\(offset)"
+            for key in hook.keys where !allowed.contains(key) {
+                issues.append(issue(path, "不能有额外字段 \(key)"))
+            }
+            let id = string(hook["id"])
+            if !matches(commandID, id) {
+                issues.append(issue("\(path)/id", "id 格式不对"))
+            } else if !ids.insert(id).inserted {
+                issues.append(issue(path, "id 重复：\(id)"))
+            }
+            if let channelsValue = hook["channels"] {
+                guard let rawChannels = channelsValue as? [String], !rawChannels.isEmpty else {
+                    issues.append(issue("\(path)/channels", "channels 至少要有一项"))
+                    continue
+                }
+                if Set(rawChannels).count != rawChannels.count {
+                    issues.append(issue("\(path)/channels", "channels 有重复项"))
+                }
+                if let unknown = rawChannels.first(where: { !attentionChannelValues.contains($0) }) {
+                    issues.append(issue("\(path)/channels", "不支持的提醒渠道：\(unknown)"))
+                }
+            }
+            if let kindsValue = hook["kinds"] {
+                guard let rawKinds = kindsValue as? [String], !rawKinds.isEmpty else {
+                    issues.append(issue("\(path)/kinds", "kinds 至少要有一项"))
+                    continue
+                }
+                if Set(rawKinds).count != rawKinds.count {
+                    issues.append(issue("\(path)/kinds", "kinds 有重复项"))
+                }
+                if let unknown = rawKinds.first(where: { !screenKinds.contains($0) }) {
+                    issues.append(issue("\(path)/kinds", "不支持的 Agent 种类：\(unknown)"))
+                }
+            }
+            if let attentionKindsValue = hook["attentionKinds"] {
+                guard let rawAttentionKinds = attentionKindsValue as? [String], !rawAttentionKinds.isEmpty else {
+                    issues.append(issue("\(path)/attentionKinds", "attentionKinds 至少要有一项"))
+                    continue
+                }
+                if Set(rawAttentionKinds).count != rawAttentionKinds.count {
+                    issues.append(issue("\(path)/attentionKinds", "attentionKinds 有重复项"))
+                }
+                if let unknown = rawAttentionKinds.first(where: { !attentionKindValues.contains($0) }) {
+                    issues.append(issue("\(path)/attentionKinds", "不支持的关注类型：\(unknown)"))
+                }
+            }
+            let hasAction = hook["action"] != nil
+            let hasExport = hook["export"] != nil
+            if !hasAction && !hasExport {
+                issues.append(issue(path, "必须声明 action 或 export 至少一项"))
+            }
+            if let actionValue = hook["action"] {
+                guard let text = actionValue as? String,
+                      TerminalAttentionHookAction(rawValue: text) != nil else {
+                    issues.append(issue("\(path)/action", "action 只能是 delay 或 suppress"))
+                    continue
+                }
+            }
+            if let exportValue = hook["export"] {
+                guard let text = exportValue as? String, matches(exportName, text) else {
+                    issues.append(issue("\(path)/export", "导出函数名格式不对"))
+                    continue
+                }
+            }
+            if let delayValue = hook["delayMs"] {
+                guard let number = delayValue as? Int,
+                      (0...TerminalPluginAttentionHook.maximumDelayMilliseconds).contains(number) else {
+                    issues.append(issue("\(path)/delayMs", "delayMs 必须在 0 到 \(TerminalPluginAttentionHook.maximumDelayMilliseconds) 之间"))
+                    continue
+                }
+            }
+            if let whenValue = hook["when"] {
+                guard let text = whenValue as? String,
+                      TerminalAttentionHookCondition(rawValue: text) != nil else {
+                    issues.append(issue("\(path)/when", "when 只能是 always 或 auto_respond_enabled"))
+                    continue
+                }
+            }
+            if let preferenceValue = hook["preference"] {
+                guard let prefName = preferenceValue as? String,
+                      matches(commandID, prefName),
+                      booleanPreferences.contains(prefName) else {
+                    issues.append(issue("\(path)/preference", "preference 必须引用已声明的 boolean 偏好"))
+                    continue
+                }
+            }
+            if let priority = hook["priority"] {
+                guard let number = priority as? Int, (0...TerminalPluginCommand.maximumPriority).contains(number) else {
+                    issues.append(issue("\(path)/priority", "优先级必须在 0 到 \(TerminalPluginCommand.maximumPriority)"))
+                    continue
+                }
+            }
+        }
+        return issues
+    }
+
+    private static func attentionHook(_ value: [String: Any]) -> TerminalPluginAttentionHook? {
+        guard let id = value["id"] as? String else { return nil }
+        let channels: [TerminalAttentionReminderChannel]
+        if let rawChannels = value["channels"] as? [String], !rawChannels.isEmpty {
+            let parsed = rawChannels.compactMap(TerminalAttentionReminderChannel.init(rawValue:))
+            guard parsed.count == rawChannels.count else { return nil }
+            channels = parsed
+        } else {
+            channels = [.notification, .pet]
+        }
+        let kinds: [TerminalAgentKind]?
+        if let rawKinds = value["kinds"] as? [String] {
+            let parsed = rawKinds.compactMap(TerminalAgentKind.init(rawValue:))
+            guard parsed.count == rawKinds.count, !parsed.isEmpty else { return nil }
+            kinds = parsed
+        } else {
+            kinds = nil
+        }
+        let attentionKinds: [TerminalAttentionKind]?
+        if let rawAttentionKinds = value["attentionKinds"] as? [String] {
+            let parsed = rawAttentionKinds.compactMap(TerminalAttentionKind.init(rawValue:))
+            guard parsed.count == rawAttentionKinds.count, !parsed.isEmpty else { return nil }
+            attentionKinds = parsed
+        } else {
+            attentionKinds = nil
+        }
+        let action: TerminalAttentionHookAction?
+        if let rawAction = value["action"] as? String {
+            guard let parsed = TerminalAttentionHookAction(rawValue: rawAction) else { return nil }
+            action = parsed
+        } else {
+            action = nil
+        }
+        let exportName = (value["export"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        guard action != nil || exportName != nil else { return nil }
+        let defaultDelay = action == .delay ? TerminalPluginAttentionHook.defaultDelayMilliseconds : 0
+        let rawDelay = value["delayMs"] as? Int ?? defaultDelay
+        let delayMilliseconds = min(max(rawDelay, 0), TerminalPluginAttentionHook.maximumDelayMilliseconds)
+        let when: TerminalAttentionHookCondition
+        if let rawWhen = value["when"] as? String {
+            guard let parsed = TerminalAttentionHookCondition(rawValue: rawWhen) else { return nil }
+            when = parsed
+        } else {
+            when = .always
+        }
+        let preferenceName = (value["preference"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let priority = min(max(value["priority"] as? Int ?? 0, 0), TerminalPluginCommand.maximumPriority)
+        return TerminalPluginAttentionHook(
+            id: id,
+            channels: channels,
+            kinds: kinds,
+            attentionKinds: attentionKinds,
+            action: action,
+            delayMilliseconds: delayMilliseconds,
+            exportName: exportName,
             when: when,
             preferenceName: preferenceName,
             priority: priority

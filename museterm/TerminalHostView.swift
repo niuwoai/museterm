@@ -5,14 +5,6 @@ import Network
 import SwiftTerm
 import SwiftUI
 
-private struct LocalShellLaunchDescriptor {
-    let executable: String
-    let args: [String]
-    let execName: String
-    let environment: [String]
-    let shellName: String
-}
-
 final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     private static let minimumStartSize = CGSize(width: 120, height: 80)
     let container = NSView(frame: .zero)
@@ -20,18 +12,18 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     private let tintView = NSView(frame: .zero)
     private let terminalLeadingMarginView = NSView(frame: .zero)
     private let terminalTrailingMarginView = NSView(frame: .zero)
-    private let terminalView: FocusableLocalProcessTerminalView
+    let terminalView: FocusableLocalProcessTerminalView
     private(set) var runtimeHandle: TerminalRuntimeSessionHandle?
     private(set) var runtimeInputErrorCode: String?
-    private var runtimeForegroundPID: pid_t?
+    private(set) var runtimeForegroundPID: pid_t?
     private var runtimeExitWasReported = false
     private var runtimeRestartExpected: TerminalRuntimeSessionInfo?
     private var runtimeInputQueue: TerminalRuntimeInputQueue?
     private var runtimeLaunchContext: (TerminalRuntimeLaunch, URL, URL)?
     private var runtimeReady: (() -> Void)?
     private let startupCoverView = NSView(frame: .zero)
-    private weak var session: TerminalSession?
-    private var didStart = false
+    private(set) weak var session: TerminalSession?
+    private(set) var didStart = false
     private var pendingStart = false
     private var pendingStartWorkItem: DispatchWorkItem?
     // 预热：把容器临时挂到一个离屏窗口里，让 shell 进程在后台就绪（跑完 rc、打完首个提示符），
@@ -72,7 +64,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     private var galleryObservation: TerminalOscObservation?
     private var pendingShellIntegrationEvents: [(event: TerminalShellIntegrationEvent, commandID: UUID?)] = []
     private var runtimeParsingOffset: UInt64?
-    private weak var preferences: TerminalPreferences?
+    private(set) weak var preferences: TerminalPreferences?
     private var pendingSafetyInputBytes: [UInt8] = []
     private let maxPendingSafetyInputBytes = 8_192
     private var sshDiagnosticBuffer = ""
@@ -99,221 +91,12 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     private var cachedRedactedScreen: (raw: String, secretVersion: UInt64, redacted: String)?
     private var cachedRedactedHistory: (revision: Int, secretVersion: UInt64, raw: String, maxCharacters: Int, text: String)?
     private(set) var contentRevision = 0
-    private var agentForegroundPID: pid_t?
-    private var agentForegroundRunID = UUID()
-    private(set) var agentForegroundKind: TerminalAgentKind?
-    private(set) var agentForegroundName = ""
-    private var lastAgentSampleUptime: TimeInterval = -.infinity
-    private var pluginScreenEvidence: TerminalPluginScreenEvidence?
+    let foreground = ForegroundObservation()
+    let agentImageUploads: TerminalAgentImageUploadController
 
     func updateRuntimeForegroundPID(_ pid: pid_t?) {
         guard let pid, pid > 0 else { return }
         runtimeForegroundPID = pid
-    }
-
-    func sampleAgentForeground(now: Date = Date(), force: Bool = false) {
-        guard case .localShell = session?.launchConfiguration else { return }
-        let uptime = ProcessInfo.processInfo.systemUptime
-        guard force || uptime - lastAgentSampleUptime >= 1 else { return }
-        lastAgentSampleUptime = uptime
-        guard didStart, terminalView.backendIsRunning else { return }
-        if session?.runtimeHasActiveAgent == true {
-            if let activeAgent = session?.agentStatus, activeAgent.activity != .exited {
-                let screenTitle = TerminalAgentSessionTitleParser.extractFromScreenTop(
-                    TerminalAgentScreenReader.liveTop(terminalView),
-                    kind: activeAgent.kind
-                )
-                session?.setObservedAgentScreenTitle(screenTitle)
-                session?.refreshWillDeepSessionTitleIfNeeded()
-            } else {
-                session?.setObservedAgentScreenTitle(nil)
-            }
-            return
-        }
-        let pid = runtimeHandle == nil ? tcgetpgrp(terminalView.backendChildFileDescriptor) : (runtimeForegroundPID ?? 0)
-        let shellPID = runtimeHandle == nil ? terminalView.backendShellPID : (session?.runtimeInfo?.pid ?? 0)
-        if agentForegroundPID != pid {
-            agentForegroundPID = pid
-            agentForegroundRunID = UUID()
-        }
-        var name = [CChar](repeating: 0, count: 1_024)
-        let length = pid > 0 ? proc_name(pid, &name, UInt32(name.count)) : 0
-        let executable = length > 0 ? String(cString: name) : ""
-        let builtInKind = TerminalAgentScreenRules.kind(executable: executable)
-        let screenPlugins = TerminalPluginStore.shared.enabledPlugins(with: "agent.screen.read")
-        let aliasKind = builtInKind == nil
-            ? TerminalPluginScreenRegistry.aliasKind(forExecutable: executable, plugins: screenPlugins)
-            : nil
-        let activeCommand = builtInKind == nil && aliasKind == nil && pid > 0 && shellPID > 0 && pid != shellPID
-            ? session?.activeObservedAgentCommand() : nil
-        let kind = builtInKind ?? aliasKind ?? activeCommand?.kind
-        let source: TerminalAgentSource = builtInKind != nil || aliasKind != nil ? .foregroundProcess : .shellCommand
-        agentForegroundKind = kind
-        agentForegroundName = executable
-        let runID = activeCommand?.id ?? kind.flatMap { session?.observedAgentCommandID(kind: $0) } ?? agentForegroundRunID
-        if pluginScreenEvidence?.runID != runID || pluginScreenEvidence?.kind != kind {
-            pluginScreenEvidence = nil
-        }
-        let screenTitle = kind.flatMap {
-            TerminalAgentSessionTitleParser.extractFromScreenTop(
-                TerminalAgentScreenReader.liveTop(terminalView),
-                kind: $0
-            )
-        }
-        let screen = kind == nil ? "" : liveAgentScreenText()
-        var detection: TerminalAgentScreenDetection?
-        var hasFreshPluginEvidence = false
-        if let kind {
-            let builtInDetection = TerminalAgentScreenRules.detect(kind: kind, screen: screen)
-            if builtInDetection.activity == .unknown,
-               let evidence = pluginScreenEvidence,
-               evidence.matches(runID: runID, kind: kind, screen: screen, now: now) {
-                detection = evidence.detection
-                hasFreshPluginEvidence = true
-            } else {
-                detection = builtInDetection
-            }
-        }
-        session?.observeAgentForeground(kind: kind, processRunID: runID,
-            screen: screen, source: source, screenTitle: screenTitle, detection: detection, now: now)
-
-        if let session, let kind, let detection, let preferences {
-            considerAutoRespond(
-                session: session,
-                kind: kind,
-                runID: runID,
-                screen: screen,
-                detection: detection,
-                preferences: preferences
-            )
-        }
-
-        if let kind, let detection, detection.activity == .unknown, !screen.isEmpty,
-           !hasFreshPluginEvidence,
-           session?.agentStatus?.source != .integration,
-           container.window?.isVisible == true,
-           let selection = TerminalPluginScreenRegistry.selection(for: kind, plugins: screenPlugins) {
-            let tab = TerminalPluginTabContext(
-                id: session?.id.uuidString ?? "",
-                targetKind: "local",
-                environment: "local",
-                targetName: "",
-                user: nil,
-                host: nil,
-                workingDirectory: nil,
-                shell: nil
-            )
-            let tabKey = "\(session?.id.uuidString ?? ""):\(runID.uuidString)"
-            TerminalPluginScreenClassifier.shared.classify(
-                selection: selection, kind: kind, screen: screen, tab: tab, tabKey: tabKey,
-                sandboxContext: TerminalPluginSandbox.context()
-            ) { [weak self] pluginDetection in
-                guard let self, let session = self.session, self.agentForegroundPID == pid else { return }
-                let currentRunID = session.observedAgentCommandID(kind: kind) ?? self.agentForegroundRunID
-                let currentScreen = self.liveAgentScreenText()
-                guard currentRunID == runID, currentScreen == screen,
-                      TerminalAgentScreenRules.detect(kind: kind, screen: currentScreen).activity == .unknown else {
-                    return
-                }
-                self.pluginScreenEvidence = TerminalPluginScreenEvidence(
-                    runID: runID, kind: kind, screen: screen,
-                    detection: pluginDetection, capturedAt: Date()
-                )
-                session.observeAgentForeground(kind: kind, processRunID: runID,
-                    screen: screen, source: source, screenTitle: screenTitle,
-                    detection: pluginDetection, now: Date())
-            }
-        }
-    }
-
-    private func liveAgentScreenText() -> String {
-        TerminalAgentScreenReader.liveTail(terminalView)
-    }
-
-    private func considerAutoRespond(
-        session: TerminalSession,
-        kind: TerminalAgentKind,
-        runID: UUID,
-        screen: String,
-        detection: TerminalAgentScreenDetection,
-        preferences: TerminalPreferences
-    ) {
-        let action = TerminalAgentAutoRespondCoordinator.shared.evaluate(
-            session: session,
-            kind: kind,
-            runID: runID,
-            screen: screen,
-            detection: detection,
-            preferences: preferences,
-            nodeExecutable: {
-                let path = UserDefaults.standard.string(forKey: TerminalPluginSettings.nodePathKey) ?? ""
-                let url = URL(fileURLWithPath: path)
-                return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
-            }()
-        )
-        guard case let .send(choice, prompt, fingerprint, tabKey) = action else { return }
-        let liveScreen = liveAgentScreenText()
-        guard TerminalAgentAutoRespondCoordinator.shared.confirmStillSendable(
-            kind: kind,
-            liveScreen: liveScreen,
-            prompt: prompt
-        ) else {
-            TerminalAgentAutoRespondCoordinator.shared.abortPendingSend(tabKey: tabKey)
-            return
-        }
-        // Sync path only needs a stable authorize owner; it does not take a lease.
-        let syncOwner = "\(TerminalAgentAutoRespondCoordinator.ownerPrefix):\(kind.rawValue)"
-        let bytes = Array("\(choice)\r".utf8)
-        do {
-            if runtimeHandle != nil {
-                // Local Mobile Control rejects the sync PTY write path. Use the same
-                // short-lease contract as the assistant fill (`requested: nil`): it
-                // sets assistantLeaseOwner, keeps aiRequiresTakeover false, and asks
-                // the caller to release after ACK. A named owner would arm retake and
-                // permanently break the next auto-respond on this tab.
-                let lease = try session.runtimeToolInputOwner(requested: nil)
-                do {
-                    try enqueueRuntimeToolInput(
-                        bytes,
-                        owner: lease.owner,
-                        completion: { result in
-                            switch result {
-                            case .success:
-                                TerminalAgentAutoRespondCoordinator.shared.markSent(
-                                    tabKey: tabKey,
-                                    fingerprint: fingerprint,
-                                    prompt: prompt
-                                )
-                            case .failure(let error):
-                                TerminalAgentAutoRespondCoordinator.shared.clearPendingSend(tabKey: tabKey)
-                                TerminalAgentAutoRespondCoordinator.shared.markSendFailed(
-                                    reason: error.localizedDescription
-                                )
-                            }
-                        },
-                        afterSettled: lease.releaseAfterWrite ? { [weak session] in
-                            guard let session, session.aiLease?.owner == lease.owner else { return }
-                            session.releaseAIControl(reason: "plugin-auto-respond")
-                        } : nil
-                    )
-                } catch {
-                    if lease.releaseAfterWrite {
-                        session.releaseAIControl(reason: "plugin-auto-respond")
-                    }
-                    throw error
-                }
-            } else {
-                try sendToolInput(bytes: bytes, owner: syncOwner)
-                TerminalAgentAutoRespondCoordinator.shared.markSent(
-                    tabKey: tabKey,
-                    fingerprint: fingerprint,
-                    prompt: prompt
-                )
-            }
-        } catch {
-            TerminalAgentAutoRespondCoordinator.shared.clearPendingSend(tabKey: tabKey)
-            TerminalAgentAutoRespondCoordinator.shared.markSendFailed(reason: error.localizedDescription)
-        }
     }
 
     init(session: TerminalSession) {
@@ -327,6 +110,14 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             frame: .zero,
             font: nil,
             options: TerminalGraphicsPolicy.terminalOptions(cacheMegabytes: cacheMegabytes)
+        )
+        agentImageUploads = TerminalAgentImageUploadController(
+            gallery: session.gallery,
+            agent: { [weak session] in session?.agentStatus },
+            viewport: { [weak terminalView] in
+                guard let terminalView else { return "" }
+                return TerminalAgentScreenReader.liveViewport(terminalView)
+            }
         )
         super.init()
         configureViews()
@@ -342,6 +133,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             guard event.code == galleryCode else { return }
             DispatchQueue.main.async {
                 self?.session?.gallery.receive(event.payload)
+                if self?.session?.gallery.joined == true { self?.agentImageUploads.clear() }
             }
         }
     }
@@ -479,6 +271,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         pendingSSHReconnectWorkItem = nil
         pendingOutputSnapshotWorkItem?.cancel()
         pendingOutputSnapshotWorkItem = nil
+        agentImageUploads.clear()
         if prewarmWindow != nil {
             container.removeFromSuperview()
             prewarmWindow?.orderOut(nil)
@@ -595,6 +388,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         let movedToNewWindow = window !== lastActiveWindow
         let didBecomeActive = isActive && (container.isHidden || movedToNewWindow)
         if isActive { lastActiveWindow = window }
+        if !isActive { agentImageUploads.clear() }
         container.alphaValue = 1
         container.isHidden = !isActive
         terminalView.isHidden = !isActive
@@ -1494,6 +1288,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
 
     private func finishProcessTermination(exitCode: Int32?) {
         session?.releaseAIControl(reason: "process_exited")
+        agentImageUploads.clear()
         session?.gallery.reset()
         session?.finishActiveCommand(
             exitCode: exitCode,
@@ -1562,23 +1357,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         terminalView.onSecretPaste = { [weak self] text, bracketed in
             self?.handleSecretPlaceholderPaste(text: text, bracketed: bracketed) ?? false
         }
-        terminalView.remapKeyEvent = { [weak self] event in
-            guard let self, let session = self.session else { return nil }
-            let isLocalShell: Bool
-            if case .localShell = session.launchConfiguration {
-                isLocalShell = true
-            } else {
-                isLocalShell = false
-            }
-            return TerminalAgentKeyRemapCoordinator.resolve(
-                event: event,
-                agentStatus: session.agentStatus,
-                isLocalShell: isLocalShell,
-                isAttachOnly: session.runtimeAttachOnly,
-                hasMarkedText: self.terminalView.hasMarkedText(),
-                plugins: TerminalPluginStore.shared.plugins
-            )?.remap.to
-        }
+        configureAgentKeyRemapping()
         terminalView.onReadyForProcessStart = { [weak self] in
             self?.schedulePendingProcessStartIfReady()
         }
@@ -1587,6 +1366,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         }
         terminalView.onProcessInputSent = { [weak self] in
             self?.didReceiveProcessInput = true
+            self?.agentImageUploads.inputAccepted()
         }
         terminalView.onTerminalBell = { [weak self] in
             self?.session?.reportBellAttention()
@@ -1661,6 +1441,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         }
         terminalView.onProcessOutputCommitted = { [weak self] in
             guard let self else { return }
+            self.agentImageUploads.outputCommitted()
             if self.pendingShellIntegrationEvents.isEmpty {
                 self.scheduleThrottledProcessOutputSnapshot()
             } else {
@@ -3160,465 +2941,11 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         guard !data.isEmpty else { return visibleScreenText() }
         return String(data: data, encoding: .utf8) ?? visibleScreenText()
     }
-
-    private static func loginShell() -> String {
-        UserLoginShell.path
-    }
-
-    private static func localShellLaunchDescriptor(profile: TerminalProfile? = nil) -> LocalShellLaunchDescriptor {
-        let clean = profile?.normalized
-        let shellPath = resolveShellExecutable(kind: clean?.shell ?? .login, customPath: clean?.customShellPath ?? "")
-        let shellName = URL(fileURLWithPath: shellPath).lastPathComponent
-        var environment = environmentDictionary(shellPath: shellPath)
-        // App 进程继承的 SHELL 是系统登录 shell；profile 选了别的 shell（如 fish）时必须改成
-        // 实际启动的那个，否则集成脚本按 $SHELL 上报，标签会误显示成 zsh。
-        environment["SHELL"] = shellPath
-        applyProfileEnvironment(clean, into: &environment)
-        var args: [String] = []
-        var execName = "-" + shellName
-
-        switch shellName {
-        case "bash":
-            if let rcfile = installBashIntegration(environment: &environment) {
-                args = ["--rcfile", rcfile.path, "-i"]
-                execName = shellName
-            }
-        case "fish":
-            if let script = installFishIntegration(environment: &environment) {
-                args = ["-C", "source \(fishSingleQuoted(script.path))"]
-            }
-        default:
-            break
-        }
-
-        return LocalShellLaunchDescriptor(
-            executable: shellPath,
-            args: args,
-            execName: execName,
-            environment: environmentArray(from: environment),
-            shellName: shellName
-        )
-    }
-
-    /// 按 profile 指定的 shell 类型解析可执行文件路径；找不到时回落系统登录 shell。
-    private static func resolveShellExecutable(kind: ProfileShellKind, customPath: String) -> String {
-        switch kind {
-        case .login:
-            return loginShell()
-        case .zsh:
-            return firstExecutable(["/bin/zsh", "/usr/bin/zsh", "/opt/homebrew/bin/zsh", "/usr/local/bin/zsh"])
-                ?? "/bin/zsh"
-        case .bash:
-            return firstExecutable(["/opt/homebrew/bin/bash", "/usr/local/bin/bash", "/bin/bash", "/usr/bin/bash"])
-                ?? "/bin/bash"
-        case .fish:
-            return firstExecutable(["/opt/homebrew/bin/fish", "/usr/local/bin/fish", "/usr/bin/fish"])
-                ?? loginShell()
-        case .custom:
-            let trimmed = customPath.trimmingCharacters(in: .whitespacesAndNewlines)
-            return firstExecutable([trimmed]) ?? loginShell()
-        }
-    }
-
-    private static func firstExecutable(_ candidates: [String]) -> String? {
-        candidates.first { !$0.isEmpty && FileManager.default.isExecutableFile(atPath: $0) }
-    }
-
-    /// 把 profile 的自定义环境变量与 prompt 相关变量注入环境字典。
-    /// prompt 差异全走环境变量，集成脚本保持共享静态文件。
-    private static func applyProfileEnvironment(_ profile: TerminalProfile?, into environment: inout [String: String]) {
-        guard let profile else { return }
-        for (key, value) in profile.environment {
-            environment[key] = value
-        }
-        // .system 不设置 style 变量，集成脚本的 prompt 分派整体跳过，用户 PS1 保持不变。
-        if profile.promptStyle != .system {
-            environment["MUSETERM_PROFILE_PROMPT_STYLE"] = profile.promptStyle.rawValue
-            if profile.promptStyle == .custom, !profile.customPrompt.isEmpty {
-                environment["MUSETERM_PROFILE_CUSTOM_PROMPT"] = profile.customPrompt
-            }
-        }
-    }
-
-    private static func environmentArray(shellPath: String?) -> [String] {
-        environmentArray(from: environmentDictionary(shellPath: shellPath))
-    }
-
-    private static func environmentDictionary(shellPath: String?) -> [String: String] {
-        var environment = ProcessInfo.processInfo.environment
-        environment["MUSETERM_AGENT_CONTEXT"] = nil
-        environment["QTERM_AGENT_CONTEXT"] = nil
-        environment["TERM"] = "xterm-256color"
-        environment["LANG"] = environment["LANG"] ?? "en_US.UTF-8"
-        environment["MUSETERM_TERMINAL"] = "1"
-        for (key, value) in TerminalGraphicsPolicy.environmentVariables(appVersion: AppVersion.value) {
-            environment[key] = value
-        }
-        environment["POWERLEVEL9K_INSTANT_PROMPT"] = environment["POWERLEVEL9K_INSTANT_PROMPT"] ?? "off"
-        environment["MUSETERM_ORIGINAL_XDG_CACHE_HOME"] = environment["XDG_CACHE_HOME"] ?? ""
-        environment["XDG_CACHE_HOME"] = museTermShellCacheDirectory()
-        if let shellPath {
-            installLocalShellIntegrationIfSupported(shellPath: shellPath, environment: &environment)
-        }
-        return environment
-    }
-
-    private static func environmentArray(from environment: [String: String]) -> [String] {
-        return environment.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
-    }
-
-    private static func installLocalShellIntegrationIfSupported(
-        shellPath: String,
-        environment: inout [String: String]
-    ) {
-        guard URL(fileURLWithPath: shellPath).lastPathComponent == "zsh" else { return }
-        let integrationDirectory = museTermShellIntegrationDirectory(for: "zsh")
-        let originalZDOTDIR = environment["ZDOTDIR"]?.isEmpty == false
-            ? environment["ZDOTDIR"]!
-            : FileManager.default.homeDirectoryForCurrentUser.path
-
-        do {
-            try createZshIntegrationFiles(in: integrationDirectory)
-            environment["MUSETERM_REAL_ZDOTDIR"] = originalZDOTDIR
-            environment["MUSETERM_SHELL_INTEGRATION"] = "zsh"
-            environment["ZDOTDIR"] = integrationDirectory.path
-        } catch {
-            NSLog("MuseTerm shell integration disabled: \(error.localizedDescription)")
-        }
-    }
-
-    private static func installBashIntegration(environment: inout [String: String]) -> URL? {
-        let integrationDirectory = museTermShellIntegrationDirectory(for: "bash")
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-
-        do {
-            try FileManager.default.createDirectory(at: integrationDirectory, withIntermediateDirectories: true)
-            let rcfile = integrationDirectory.appendingPathComponent("museterm.bashrc")
-            try writeShellIntegrationFile(rcfile, contents: bashIntegrationScript())
-            environment["MUSETERM_REAL_HOME"] = home
-            environment["MUSETERM_SHELL_INTEGRATION"] = "bash"
-            return rcfile
-        } catch {
-            NSLog("MuseTerm bash integration disabled: \(error.localizedDescription)")
-            return nil
-        }
-    }
-
-    private static func installFishIntegration(environment: inout [String: String]) -> URL? {
-        let integrationDirectory = museTermShellIntegrationDirectory(for: "fish")
-
-        do {
-            try FileManager.default.createDirectory(at: integrationDirectory, withIntermediateDirectories: true)
-            let script = integrationDirectory.appendingPathComponent("museterm.fish")
-            try writeShellIntegrationFile(script, contents: fishIntegrationScript())
-            environment["MUSETERM_SHELL_INTEGRATION"] = "fish"
-            return script
-        } catch {
-            NSLog("MuseTerm fish integration disabled: \(error.localizedDescription)")
-            return nil
-        }
-    }
-
-    private static func museTermShellIntegrationDirectory(for shellName: String) -> URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return base
-            .appendingPathComponent("MuseTerm", isDirectory: true)
-            .appendingPathComponent("ShellIntegration", isDirectory: true)
-            .appendingPathComponent(shellName, isDirectory: true)
-    }
-
-    private static func createZshIntegrationFiles(in directory: URL) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try writeShellIntegrationFile(
-            directory.appendingPathComponent(".zshenv"),
-            contents: sourceOriginalZshFile(".zshenv")
-        )
-        try writeShellIntegrationFile(
-            directory.appendingPathComponent(".zprofile"),
-            contents: sourceOriginalZshFile(".zprofile")
-        )
-        try writeShellIntegrationFile(
-            directory.appendingPathComponent(".zlogin"),
-            contents: sourceOriginalZshFile(".zlogin")
-        )
-        try writeShellIntegrationFile(
-            directory.appendingPathComponent(".zshrc"),
-            contents: zshrcIntegrationScript()
-        )
-    }
-
-    private static func sourceOriginalZshFile(_ filename: String) -> String {
-        """
-        # Generated by MuseTerm. Do not edit; your original \(filename) is sourced below.
-        if [[ -n "${MUSETERM_REAL_ZDOTDIR:-}" && -r "${MUSETERM_REAL_ZDOTDIR}/\(filename)" ]]; then
-          source "${MUSETERM_REAL_ZDOTDIR}/\(filename)"
-        fi
-
-        """
-    }
-
-    private static func zshrcIntegrationScript() -> String {
-        sourceOriginalZshFile(".zshrc")
-            + posixContextIntegrationFunctions
-            + """
-            if [[ -z "${MUSETERM_DISABLE_SHELL_INTEGRATION:-}" ]]; then
-              _museterm_emit_start() {
-                local muse_cmd_hex
-                muse_cmd_hex=$(printf '%s' "$1" | od -An -tx1 | tr -d ' \\n')
-                printf '\\033]777;MuseTerm;start=%s\\a' "$muse_cmd_hex"
-              }
-              _museterm_preexec() {
-                _museterm_emit_start "$1"
-              }
-              _museterm_precmd() {
-                local muse_status=$?
-                printf '\\033]777;MuseTerm;end=%d\\a' "$muse_status"
-                _museterm_emit_context
-              }
-              typeset -ga preexec_functions
-              preexec_functions=(${preexec_functions:#_museterm_preexec})
-              preexec_functions=(_museterm_preexec $preexec_functions)
-              typeset -ga precmd_functions
-              precmd_functions=(${precmd_functions:#_museterm_precmd})
-              precmd_functions=(_museterm_precmd $precmd_functions)
-            fi
-            _museterm_emit_context
-
-            """
-            + zshProfilePromptScript()
-    }
-
-    /// 按 profile 的 prompt 风格设置 PROMPT；仅当 MUSETERM_PROFILE_PROMPT_STYLE 非空时生效，
-    /// 因此系统默认（.system）不会改动用户 PS1。
-    private static func zshProfilePromptScript() -> String {
-        """
-        if [[ -z "${MUSETERM_DISABLE_SHELL_INTEGRATION:-}" && -n "${MUSETERM_PROFILE_PROMPT_STYLE:-}" ]]; then
-          setopt prompt_subst 2>/dev/null
-          _museterm_git_branch() { git rev-parse --abbrev-ref HEAD 2>/dev/null }
-          case "$MUSETERM_PROFILE_PROMPT_STYLE" in
-            minimal) PROMPT='%1~ ❯ ' ;;
-            path) PROMPT='%n@%m %~ %# ' ;;
-            git) PROMPT='%~ $(_museterm_git_branch)%# ' ;;
-            twoLine) PROMPT=$'%~\\n%# ' ;;
-            custom) [[ -n "${MUSETERM_PROFILE_CUSTOM_PROMPT:-}" ]] && PROMPT="$MUSETERM_PROFILE_CUSTOM_PROMPT" ;;
-          esac
-        fi
-
-        """
-    }
-
-    private static func bashIntegrationScript() -> String {
-        """
-        # Generated by MuseTerm. Do not edit; user bash startup files are sourced below.
-        if [[ -z "${MUSETERM_BASH_CONFIG_LOADED:-}" ]]; then
-          export MUSETERM_BASH_CONFIG_LOADED=1
-          _museterm_home="${MUSETERM_REAL_HOME:-$HOME}"
-          if [[ -r "${_museterm_home}/.bash_profile" ]]; then
-            source "${_museterm_home}/.bash_profile"
-          elif [[ -r "${_museterm_home}/.bash_login" ]]; then
-            source "${_museterm_home}/.bash_login"
-          elif [[ -r "${_museterm_home}/.profile" ]]; then
-            source "${_museterm_home}/.profile"
-          elif [[ -r "${_museterm_home}/.bashrc" ]]; then
-            source "${_museterm_home}/.bashrc"
-          fi
-          unset _museterm_home
-        fi
-
-        """
-            + posixContextIntegrationFunctions
-            + """
-
-        if [[ -z "${MUSETERM_DISABLE_SHELL_INTEGRATION:-}" ]]; then
-          _museterm_prompt_command() {
-            local muse_status=$?
-            printf '\\033]777;MuseTerm;end=%d\\a' "$muse_status"
-            _museterm_emit_context
-            return "$muse_status"
-          }
-          case ";${PROMPT_COMMAND:-};" in
-            *";_museterm_prompt_command;"*) ;;
-            *) PROMPT_COMMAND="_museterm_prompt_command${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;;
-          esac
-        fi
-        _museterm_emit_context
-
-        """
-            + bashProfilePromptScript()
-    }
-
-    private static func bashProfilePromptScript() -> String {
-        """
-        if [[ -z "${MUSETERM_DISABLE_SHELL_INTEGRATION:-}" && -n "${MUSETERM_PROFILE_PROMPT_STYLE:-}" ]]; then
-          _museterm_git_branch() { git rev-parse --abbrev-ref HEAD 2>/dev/null; }
-          case "$MUSETERM_PROFILE_PROMPT_STYLE" in
-            minimal) PS1='\\W ❯ ' ;;
-            path) PS1='\\u@\\h \\w \\$ ' ;;
-            git) PS1='\\w $(_museterm_git_branch)\\$ ' ;;
-            twoLine) PS1='\\w\\n\\$ ' ;;
-            custom) [[ -n "${MUSETERM_PROFILE_CUSTOM_PROMPT:-}" ]] && PS1="$MUSETERM_PROFILE_CUSTOM_PROMPT" ;;
-          esac
-        fi
-
-        """
-    }
-
-    private static func fishIntegrationScript() -> String {
-        """
-        # Generated by MuseTerm. Do not edit.
-        if not set -q MUSETERM_DISABLE_SHELL_INTEGRATION
-            function _museterm_hex
-                printf '%s' "$argv[1]" | od -An -tx1 | tr -d ' \\n'
-            end
-            function _museterm_emit_context
-                set -l muse_cwd_hex (_museterm_hex "$PWD")
-                set -l muse_user_hex (_museterm_hex (id -un 2>/dev/null))
-                set -l muse_uid (id -u 2>/dev/null)
-                set -l muse_host_hex (_museterm_hex (hostname 2>/dev/null))
-                set -l muse_shell_hex (_museterm_hex "$SHELL")
-                printf '\\033]777;MuseTerm;context=%s,%s,%s,%s,%s\\a' "$muse_cwd_hex" "$muse_user_hex" "$muse_uid" "$muse_host_hex" "$muse_shell_hex"
-            end
-            functions -e _museterm_preexec 2>/dev/null
-            function _museterm_preexec --on-event fish_preexec
-                set -l muse_cmd_hex (printf '%s' "$argv[1]" | od -An -tx1 | tr -d ' \\n')
-                printf '\\033]777;MuseTerm;start=%s\\a' $muse_cmd_hex
-            end
-            functions -e _museterm_postexec 2>/dev/null
-            function _museterm_postexec --on-event fish_postexec
-                set -l muse_status $status
-                printf '\\033]777;MuseTerm;end=%d\\a' $muse_status
-                _museterm_emit_context
-                return $muse_status
-            end
-            _museterm_emit_context
-        end
-
-        """
-            + fishProfilePromptScript()
-    }
-
-    private static let posixContextIntegrationFunctions = """
-        _museterm_hex() { printf '%s' "$1" | od -An -tx1 | tr -d ' \\n'; }
-        _museterm_emit_context() {
-          local muse_cwd_hex muse_user_hex muse_uid muse_host_hex muse_shell_hex
-          muse_cwd_hex=$(_museterm_hex "${PWD:-}")
-          muse_user_hex=$(_museterm_hex "$(id -un 2>/dev/null)")
-          muse_uid=$(id -u 2>/dev/null)
-          muse_host_hex=$(_museterm_hex "$(hostname 2>/dev/null)")
-          muse_shell_hex=$(_museterm_hex "${SHELL:-}")
-          printf '\\033]777;MuseTerm;context=%s,%s,%s,%s,%s\\a' "$muse_cwd_hex" "$muse_user_hex" "$muse_uid" "$muse_host_hex" "$muse_shell_hex"
-        }
-
-        """
-
-    private static func fishProfilePromptScript() -> String {
-        """
-        if not set -q MUSETERM_DISABLE_SHELL_INTEGRATION; and set -q MUSETERM_PROFILE_PROMPT_STYLE
-            switch $MUSETERM_PROFILE_PROMPT_STYLE
-                case minimal
-                    function fish_prompt; printf '%s ❯ ' (prompt_pwd); end
-                case path
-                    function fish_prompt; printf '%s@%s %s > ' (whoami) (hostname -s) (pwd); end
-                case git
-                    function fish_prompt
-                        set -l muse_branch (git rev-parse --abbrev-ref HEAD 2>/dev/null)
-                        printf '%s %s> ' (pwd) "$muse_branch "
-                    end
-                case twoLine
-                    function fish_prompt; printf '%s\\n> ' (pwd); end
-                case custom
-                    if set -q MUSETERM_PROFILE_CUSTOM_PROMPT; eval $MUSETERM_PROFILE_CUSTOM_PROMPT; end
-            end
-        end
-
-        """
-    }
-
-    private static func fishSingleQuoted(_ value: String) -> String {
-        "'" + value
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "'", with: "\\'")
-        + "'"
-    }
-
-    private static func writeShellIntegrationFile(_ url: URL, contents: String) throws {
-        if let existing = try? String(contentsOf: url, encoding: .utf8), existing == contents {
-            return
-        }
-        try contents.write(to: url, atomically: true, encoding: .utf8)
-    }
-
-    private static func museTermShellCacheDirectory() -> String {
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        let url = base
-            .appendingPathComponent("MuseTerm", isDirectory: true)
-            .appendingPathComponent("ShellCache", isDirectory: true)
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        removePowerlevelInstantPromptCache(in: url)
-        return url.path
-    }
-
-    private static func removePowerlevelInstantPromptCache(in directory: URL) {
-        guard let urls = try? FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil
-        ) else {
-            return
-        }
-        for url in urls where url.lastPathComponent.hasPrefix("p10k-instant-prompt-") {
-            try? FileManager.default.removeItem(at: url)
-        }
-    }
 }
 
 // TerminalFileTransfer* 状态模型与 ZMODEM 桥接类型
 // （PendingZModemProbe / ZModemDownloadPlan / ZModemProgressParser /
 // ZModemBridgeProcess / ZModemLocalTool）已迁至 TerminalZModemSupport.swift。
-
-private struct TerminalPreferenceSignature: Equatable {
-    let skin: TerminalVisualSkin
-    /// `.custom` 本身只是一个稳定标记；实际配色变化也要触发终端重新安装颜色。
-    let customSkin: CustomTerminalSkin?
-    let fontFamily: String
-    let fallbackFontFamilies: [String]
-    let fontSize: Double
-    let lineHeight: Double
-    let glassEnabled: Bool
-    let glassMaterial: GlassMaterial
-    let glassOpacity: Double
-    let windowOpacity: Double
-    let terminalOpacity: Double
-    let tintOpacity: Double
-    let optionAsMeta: Bool
-    let mouseReporting: Bool
-    let scrollbackLines: Int
-    let imageCacheMegabytes: Int
-    let cursorShape: TerminalCursorShape
-    let cursorBlink: Bool
-
-    init(preferences: TerminalPreferences) {
-        skin = preferences.skin
-        customSkin = preferences.activeCustomSkin
-        fontFamily = preferences.fontFamily
-        fallbackFontFamilies = preferences.fallbackFontFamilies
-        fontSize = preferences.fontSize
-        lineHeight = preferences.lineHeight
-        glassEnabled = preferences.glassEnabled
-        glassMaterial = preferences.glassMaterial
-        glassOpacity = preferences.glassOpacity
-        windowOpacity = preferences.windowOpacity
-        terminalOpacity = preferences.terminalOpacity
-        tintOpacity = preferences.tintOpacity
-        optionAsMeta = preferences.optionAsMeta
-        mouseReporting = preferences.mouseReporting
-        scrollbackLines = preferences.scrollbackLines
-        imageCacheMegabytes = preferences.imageCacheMegabytes
-        cursorShape = preferences.cursorShape
-        cursorBlink = preferences.cursorBlink
-    }
-}
 
 enum TerminalIMECommitPolicy {
     private static let returnKeyCodes: Set<UInt16> = [36, 76]

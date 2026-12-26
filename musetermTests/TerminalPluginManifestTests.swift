@@ -32,6 +32,26 @@ final class TerminalPluginManifestTests: XCTestCase {
         XCTAssertEqual(TerminalPluginManifest.versionRangeCovers("*", "1.262.0-rc2"), true)
     }
 
+    func testVersionRangeCanExcludeAnOlderBuildWithTheSameReleaseNumber() {
+        let range = ">=1.279.0-rc1 <1.279.0 || >=1.279.1-rc1"
+        for (version, expected) in [
+            ("1.278.9", false), ("1.279.0-rc0", false), ("1.279.0-rc1", true),
+            ("1.279.0-rc2", true), ("1.279.0", false), ("1.279.1-rc0", false),
+            ("1.279.1-rc1", true), ("1.279.1", true), ("1.280.0", true),
+        ] {
+            XCTAssertEqual(TerminalPluginManifest.versionRangeCovers(range, version), expected, version)
+        }
+    }
+
+    func testInvalidVersionClauseRejectsEntireRangeEvenAfterAMatch() {
+        for range in [
+            ">1.0.0", ">=1.0.0 || >1.1.0", ">=1.0.0 ||", "|| >=1.0.0",
+            ">=1.0.0 <=2.0.0", ">=1.0.0 <1.0.0", ">=1.0.0 <2.0.0 <3.0.0",
+        ] {
+            XCTAssertNil(TerminalPluginManifest.versionRangeCovers(range, "1.1.0"), range)
+        }
+    }
+
     func testDropdownDefaultMustBeOneOfTheChoices() {
         var package = example
         var manifest = package["museterm"] as! [String: Any]

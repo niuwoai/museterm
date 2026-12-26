@@ -20,6 +20,174 @@ final class TerminalAgentAutoRespondTests: XCTestCase {
         XCTAssertEqual(prompt.subject, "museterm/read_screen")
     }
 
+    @MainActor
+    func testParseAndAutoRespondAgyFileEditAndCreateFilePrompts() throws {
+        let editScreen = """
+        Pending edit
+        ───────────────────────────────────────────────────────────────────────
+        /tmp/example/references/storyboard_and_qa.md  +3 -1
+          1   ## 3. Common macOS / Pipeline Issues & Fixes
+          4 - | --- | --- | --- |
+          5 + | Avoid running rm -rf blindly in build scripts |
+
+        Accept this file edit?
+        > 1. Yes, accept this change
+          2. No, reject this change
+        """
+        let editDetection = TerminalAgentScreenRules.detect(kind: .agy, screen: editScreen)
+        XCTAssertEqual(editDetection.activity, .blocked)
+        XCTAssertEqual(editDetection.blockReason, .approval)
+
+        let editPrompt = try XCTUnwrap(TerminalAgentScreenRules.parseApprovalPrompt(screen: editScreen))
+        XCTAssertEqual(editPrompt.kind, .file)
+        XCTAssertEqual(
+            editPrompt.subject,
+            "/tmp/example/references/storyboard_and_qa.md"
+        )
+        XCTAssertTrue(editPrompt.selectedIsAffirmative)
+        XCTAssertEqual(editPrompt.selectedNumber, 1)
+        XCTAssertNil(
+            TerminalAgentAutoRespondCoordinator.hostDenyReason(
+                prompt: editPrompt,
+                customDangerousCommandRules: "",
+                customDeniedTools: ""
+            )
+        )
+
+        let preferences = TerminalPreferences()
+        preferences.agentAutoRespondEnabled = true
+        let session = TerminalSession(sequence: 10, launchConfiguration: .localShell())
+        let editAction = TerminalAgentAutoRespondCoordinator.shared.evaluate(
+            session: session,
+            kind: .agy,
+            runID: UUID(),
+            screen: editScreen,
+            detection: editDetection,
+            preferences: preferences
+        )
+        guard case .send(let choice, let sentPrompt, _, _) = editAction else {
+            return XCTFail("expected send for agy file edit approval, got \(editAction)")
+        }
+        XCTAssertEqual(choice, 1)
+        XCTAssertEqual(sentPrompt.kind, .file)
+
+        let createScreen = """
+        Create file: /tmp/demo/new_notes.md (new file)
+          1 + # Notes
+          2 + Hello
+
+        Create this file?
+        > 1. Yes, create file
+          2. No, cancel
+        """
+        let createDetection = TerminalAgentScreenRules.detect(kind: .agy, screen: createScreen)
+        XCTAssertEqual(createDetection.blockReason, .approval)
+        let createPrompt = try XCTUnwrap(TerminalAgentScreenRules.parseApprovalPrompt(screen: createScreen))
+        XCTAssertEqual(createPrompt.kind, .file)
+        XCTAssertEqual(createPrompt.subject, "/tmp/demo/new_notes.md")
+        XCTAssertEqual(createPrompt.selectedNumber, 1)
+
+        let tallDiffLines = (1...20).map { "  \($0) + line \($0)" }.joined(separator: "\n")
+        let tallDiffScreen = """
+        \(tallDiffLines)
+        Accept this file edit?
+        > 1. Yes, accept this change
+          2. No, reject this change
+        """
+        let tallPrompt = try XCTUnwrap(TerminalAgentScreenRules.parseApprovalPrompt(screen: tallDiffScreen))
+        XCTAssertEqual(tallPrompt.kind, .file)
+        XCTAssertEqual(tallPrompt.subject, "Accept this file edit?")
+        XCTAssertEqual(tallPrompt.selectedNumber, 1)
+    }
+
+    func testCommandMenuCannotInheritFileOrToolPolicy() throws {
+        for stale in ["Accept this file edit?", "Allow calling this tool?"] {
+            let screen = """
+            \(stale)
+            Requesting permission for:
+              release_mac_apps --help
+            Run this command?
+            > 1. Yes, run command
+              2. No, cancel
+            """
+            XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .agy, screen: screen).blockReason, .approval)
+            let prompt = try XCTUnwrap(TerminalAgentScreenRules.parseApprovalPrompt(screen: screen))
+            XCTAssertEqual(prompt.kind, .command)
+            XCTAssertEqual(prompt.subject, "release_mac_apps --help")
+            XCTAssertEqual(TerminalAgentAutoRespondCoordinator.hostDenyReason(
+                prompt: prompt, customDangerousCommandRules: "", customDeniedTools: ""
+            ), "builtin_denylist")
+        }
+    }
+
+    func testFileMenuUsesItsOwnTitleAfterNumberedDiffAndOlderToolPrompt() throws {
+        let screen = """
+        Allow calling this tool?
+        Pending edit
+        /tmp/example.md +3 -1
+        1. A numbered list, not a choice
+        2. Another example
+        Accept this file edit?
+        > 1. Yes, accept this change
+          2. No, reject this change
+        """
+        XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .agy, screen: screen).blockReason, .approval)
+        let prompt = try XCTUnwrap(TerminalAgentScreenRules.parseApprovalPrompt(screen: screen))
+        XCTAssertEqual(prompt.kind, .file)
+        XCTAssertEqual(prompt.subject, "/tmp/example.md")
+    }
+
+    func testOrdinaryQuestionsDeletionAndConflictingMenusStayManual() {
+        let questions = [
+            "Would you like a new file format for reports?",
+            "Choosing a color\nWould you accept an alternative?",
+            "Accept this change?", "Accept this file deletion?", "Delete this file?", "接受此文件删除？",
+            "Pending deletion\n/tmp/demo.md\nAccept this file?",
+            "Accept this file edit?\nPick a language?"
+        ]
+        let screens = questions.map { $0 + "\n> 1. Yes\n2. No" } + [
+            "Accept this file edit?\n> 1. Yes, run command\n2. No, cancel",
+            "Accept this file?\n> 1. Yes, delete file\n2. No",
+            "Accept this file edit?\n> 1. Yes\nOther question?\n2. No",
+            "Accept this file edit?\n> 1. Yes\n> 2. No"
+        ]
+        for screen in screens {
+            XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .agy, screen: screen).activity, .unknown, screen)
+            XCTAssertNil(TerminalAgentScreenRules.parseApprovalPrompt(screen: screen), screen)
+        }
+    }
+
+    func testLocalizedAndBorderedFileMenus() throws {
+        let menus = [
+            "文件：/tmp/demo.md\n允许编辑此文件？\n> 1. 是，编辑\n2. 否",
+            "接受此文件修改？\n> 1. 接受此修改\n2. 拒绝此修改",
+            "允许创建此文件？\n> 1. 是，创建文件\n2. 否",
+            "│ Create file: /tmp/a.md (new file) │\n│ Create this file? │\n│ > 1. Yes, create file │\n│ 2. No, cancel │",
+            "/tmp/demo.md +3 -1\nAccept this change?\n> 1. Yes\n2. No"
+        ]
+        for screen in menus {
+            XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .agy, screen: screen).blockReason, .approval, screen)
+            let prompt = try XCTUnwrap(TerminalAgentScreenRules.parseApprovalPrompt(screen: screen), screen)
+            XCTAssertEqual(prompt.kind, .file)
+            XCTAssertTrue(prompt.selectedIsAffirmative)
+        }
+    }
+
+    @MainActor
+    func testFileRecheckComparesVisibleDiffHeaderAndChoiceWhenPathScrolledAway() throws {
+        let lines = (1...20).map { "\($0) + value" }.joined(separator: "\n")
+        let screen = "/tmp/a.md\n\(lines)\n1. Example\nAccept this file edit?\n> 1. Yes, accept this change\n2. No"
+        XCTAssertEqual(TerminalAgentScreenRules.detect(kind: .agy, screen: screen).blockReason, .approval)
+        let prompt = try XCTUnwrap(TerminalAgentScreenRules.parseApprovalPrompt(screen: screen))
+        XCTAssertEqual(prompt.subject, "Accept this file edit?")
+        let coordinator = TerminalAgentAutoRespondCoordinator.shared
+        XCTAssertTrue(coordinator.confirmStillSendable(kind: .agy, liveScreen: screen, prompt: prompt))
+        for (old, new) in [("value", "different"), ("Yes, accept this change", "Yes"), ("file edit?", "new file?")] {
+            let next = screen.replacingOccurrences(of: old, with: new)
+            XCTAssertFalse(coordinator.confirmStillSendable(kind: .agy, liveScreen: next, prompt: prompt))
+        }
+    }
+
     func testHostDenylistSkipsReleaseAndForcePush() {
         let release = TerminalAgentApprovalPrompt(
             kind: .command,

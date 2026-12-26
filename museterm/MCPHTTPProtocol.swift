@@ -245,9 +245,15 @@ actor MCPHTTPProtocol {
             // Unsupported client versions negotiate the sole supported version, per MCP initialization.
             let newID = UUID().uuidString
             sessions[newID] = Session(identity: identity, touched: Date())
-            var reply = MCPHTTPResponse.rpc(id: id, result: .object([
-                "protocolVersion": .string(Self.version), "capabilities": .object(["tools": .object([:])]),
-                "serverInfo": .object(["name": .string("museterm-http"), "version": .string("1.0")])]))
+            var initResult: [String: MCPHTTPJSON] = [
+                "protocolVersion": .string(Self.version),
+                "capabilities": .object(["tools": .object([:])]),
+                "serverInfo": .object(["name": .string("museterm-http"), "version": .string(limits.serverVersion)])
+            ]
+            if let instructions = limits.instructions, !instructions.isEmpty {
+                initResult["instructions"] = .string(instructions)
+            }
+            var reply = MCPHTTPResponse.rpc(id: id, result: .object(initResult))
             reply.headers["MCP-Session-Id"] = newID
             return reply
         }

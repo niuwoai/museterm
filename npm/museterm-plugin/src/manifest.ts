@@ -11,6 +11,7 @@ export const pluginPermissions = [
   "agent.screen.read",
   "agent.auto_respond",
   "agent.key_remap",
+  "attention.hook",
   "sidecar.panel",
   "ai.chat",
   "terminal.read_context",
@@ -142,15 +143,43 @@ export interface PluginAutoRespondProvider {
 
 export type PluginKeyRemapCondition = "always" | "clipboard_image"
 
-export interface PluginKeyRemap {
+export type PluginKeyRemap = {
   id: string
   kinds: readonly AgentScreenKind[]
-  /** Canonical trigger chord, e.g. `option+char:v`. Must include control or option, never command. */
+  /** Control or Option chord, or `command+char:v` for clipboard images only. */
   from: string
-  /** Canonical target chord, e.g. `control+char:v`. Must include control or option, never command. */
-  to: string
-  when?: PluginKeyRemapCondition
   /** Optional boolean preference name in this manifest that toggles the remap. */
+  preference?: string
+  priority?: number
+} & (
+  | { to: string; when?: PluginKeyRemapCondition; galleryUploadPreview?: false }
+  /** A preview is only meaningful for a clipboard image pasted via Ctrl+V. */
+  | { to: "control+char:v"; when: "clipboard_image"; galleryUploadPreview?: boolean }
+)
+
+export type PluginAttentionChannel = "notification" | "pet"
+export type PluginAttentionKind =
+  | "approval"
+  | "question"
+  | "blocked"
+  | "completed"
+  | "failed"
+  | "bell"
+  | "commandCompleted"
+  | "commandFailed"
+  | "processExited"
+export type PluginAttentionHookAction = "delay" | "suppress"
+export type PluginAttentionHookCondition = "always" | "auto_respond_enabled"
+
+export interface PluginAttentionHook {
+  id: string
+  channels?: readonly PluginAttentionChannel[]
+  kinds?: readonly AgentScreenKind[]
+  attentionKinds?: readonly PluginAttentionKind[]
+  action?: PluginAttentionHookAction
+  delayMs?: number
+  export?: string
+  when?: PluginAttentionHookCondition
   preference?: string
   priority?: number
 }
@@ -223,6 +252,7 @@ export interface PluginManifest {
   screenProviders?: readonly PluginScreenProvider[]
   autoRespondProviders?: readonly PluginAutoRespondProvider[]
   keyRemaps?: readonly PluginKeyRemap[]
+  attentionHooks?: readonly PluginAttentionHook[]
   sidecarPanels?: readonly PluginSidecarPanel[]
 }
 
@@ -316,6 +346,7 @@ export function checkPluginPackage(
   issues.push(...dropdownDefaultIssues(manifest))
   issues.push(...screenProviderIssues(manifest))
   issues.push(...keyRemapIssues(manifest))
+  issues.push(...attentionHookIssues(manifest))
   issues.push(...engineIssues(manifest, options.appVersion))
   return issues
 }
@@ -354,10 +385,11 @@ function permissionIssues(manifest: PluginManifest): ManifestIssue[] {
   }
   const commands = manifest.commands ?? []
   const sidecars = manifest.sidecarPanels ?? []
-  if (commands.length === 0 && sidecars.length === 0) {
+  const attentionHooks = manifest.attentionHooks ?? []
+  if (commands.length === 0 && sidecars.length === 0 && attentionHooks.length === 0) {
     issues.push({
       path: "/museterm/commands",
-      message: "命令数量必须在 1 到 24 之间（或声明 sidecarPanels）",
+      message: "命令数量必须在 1 到 24 之间（或声明 sidecarPanels / attentionHooks）",
     })
   }
   if (commands.length > 0 && !granted.has("palette")) {
@@ -414,6 +446,12 @@ function permissionIssues(manifest: PluginManifest): ManifestIssue[] {
       message: "声明了按键映射就必须有 agent.key_remap 权限",
     })
   }
+  if (manifest.attentionHooks !== undefined && !granted.has("attention.hook")) {
+    issues.push({
+      path: "/museterm/permissions",
+      message: "声明了提醒钩子就必须有 attention.hook 权限",
+    })
+  }
   return issues
 }
 
@@ -462,6 +500,13 @@ function duplicateIssues(manifest: PluginManifest): ManifestIssue[] {
       manifest.keyRemaps?.map((remap) => remap.id) ?? [],
       "/museterm/keyRemaps",
       "按键映射 id 重复",
+    ),
+  )
+  issues.push(
+    ...duplicates(
+      manifest.attentionHooks?.map((hook) => hook.id) ?? [],
+      "/museterm/attentionHooks",
+      "提醒钩子 id 重复",
     ),
   )
   manifest.preferences?.forEach((preference, index) => {
@@ -546,6 +591,30 @@ function keyRemapIssues(manifest: PluginManifest): ManifestIssue[] {
   return issues
 }
 
+function attentionHookIssues(manifest: PluginManifest): ManifestIssue[] {
+  const issues: ManifestIssue[] = []
+  const booleanPreferences = new Set(
+    (manifest.preferences ?? [])
+      .filter((preference) => preference.type === "boolean")
+      .map((preference) => preference.name),
+  )
+  manifest.attentionHooks?.forEach((hook, index) => {
+    if (hook.action === undefined && hook.export === undefined) {
+      issues.push({
+        path: `/museterm/attentionHooks/${index}`,
+        message: "必须声明 action 或 export 至少一项",
+      })
+    }
+    if (hook.preference !== undefined && !booleanPreferences.has(hook.preference)) {
+      issues.push({
+        path: `/museterm/attentionHooks/${index}/preference`,
+        message: "preference 必须引用已声明的 boolean 偏好",
+      })
+    }
+  })
+  return issues
+}
+
 function dropdownDefaultIssues(manifest: PluginManifest): ManifestIssue[] {
   const issues: ManifestIssue[] = []
   manifest.preferences?.forEach((preference, index) => {
@@ -569,7 +638,7 @@ function engineIssues(manifest: PluginManifest, appVersion: string | undefined):
     const unreadable = parseVersion(appVersion) === null ? "应用版本号" : "版本范围"
     return [{
       path: "/museterm/engines/museterm",
-      message: `${unreadable}无法识别，只接受 1.2.3、1.2.3-rc1、* 或 >=1.2.3`,
+      message: `${unreadable}无法识别。支持 *、精确版本、>=下限、>=下限 <上限，多个版本范围可用 || 连接`,
     }]
   }
   if (!covered) {
@@ -598,7 +667,8 @@ function dependencyIssues(value: Record<string, unknown>): ManifestIssue[] {
 }
 
 function schemaIssues(errors: ErrorObject[] | null | undefined): ManifestIssue[] {
-  return (errors ?? []).map((error) => ({
+  // Ajv includes a redundant "if" summary alongside the failing field.
+  return (errors ?? []).filter((error) => error.keyword !== "if").map((error) => ({
     path: error.instancePath === "" ? "/museterm" : `/museterm${error.instancePath}`,
     message: schemaMessage(error),
   }))
@@ -606,6 +676,9 @@ function schemaIssues(errors: ErrorObject[] | null | undefined): ManifestIssue[]
 
 function schemaMessage(error: ErrorObject): string {
   const params = error.params
+  if (error.keyword === "const" && error.instancePath.endsWith("/galleryUploadPreview")) {
+    return "开启 galleryUploadPreview 需要 when 为 clipboard_image 且目标为 control+char:v"
+  }
   switch (error.keyword) {
     case "required":
       return `缺少 ${stringParam(params, "missingProperty")}`
@@ -667,13 +740,32 @@ export function versionRangeCovers(range: string, appVersion: string): boolean |
   if (current === null) return null
   if (range === "*") return true
 
-  const bounded = range.startsWith(">=")
-  const rawMinimum = bounded ? range.slice(2) : range
-  if (rawMinimum.length === 0 || rawMinimum.includes(">") || rawMinimum.includes(" ")) return null
-  const minimum = parseVersion(rawMinimum)
+  // Check every branch before accepting a union, including the ones after a match.
+  let covered = false
+  for (const clause of range.split("||")) {
+    const matched = versionClauseCovers(clause, current)
+    if (matched === null) return null
+    covered ||= matched
+  }
+  return covered
+}
+
+function versionClauseCovers(clause: string, current: ParsedVersion): boolean | null {
+  const [lower, upper, extra] = clause.trim().split(/\s+/)
+  if (!lower || extra !== undefined) return null
+  if (!lower.startsWith(">=")) {
+    const exact = parseVersion(lower)
+    if (!exact || upper !== undefined) return null
+    return compareVersions(current, exact) === 0
+  }
+  const minimum = parseVersion(lower.slice(2))
   if (minimum === null) return null
-  const compared = compareVersions(current, minimum)
-  return bounded ? compared >= 0 : compared === 0
+  const meetsMinimum = compareVersions(current, minimum) >= 0
+  if (upper === undefined) return meetsMinimum
+  if (!upper.startsWith("<")) return null
+  const maximum = parseVersion(upper.slice(1))
+  if (!maximum || compareVersions(minimum, maximum) >= 0) return null
+  return meetsMinimum && compareVersions(current, maximum) < 0
 }
 
 function parseVersion(value: string): ParsedVersion | null {

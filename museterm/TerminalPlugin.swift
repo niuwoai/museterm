@@ -133,6 +133,7 @@ nonisolated struct TerminalPlugin: Identifiable, Equatable, Sendable {
     let screenProviders: [TerminalPluginScreenProvider]
     let autoRespondProviders: [TerminalPluginAutoRespondProvider]
     let keyRemaps: [TerminalPluginKeyRemap]
+    let attentionHooks: [TerminalPluginAttentionHook]
     let sidecarPanels: [TerminalPluginSidecarPanel]
     let modalSurfaces: [TerminalPluginModalSurface]
     let stageWidgets: [TerminalPluginStageWidget]
@@ -168,6 +169,7 @@ nonisolated struct TerminalPlugin: Identifiable, Equatable, Sendable {
         screenProviders: [TerminalPluginScreenProvider],
         autoRespondProviders: [TerminalPluginAutoRespondProvider],
         keyRemaps: [TerminalPluginKeyRemap] = [],
+        attentionHooks: [TerminalPluginAttentionHook] = [],
         sidecarPanels: [TerminalPluginSidecarPanel] = [],
         modalSurfaces: [TerminalPluginModalSurface] = [],
         stageWidgets: [TerminalPluginStageWidget] = [],
@@ -191,6 +193,7 @@ nonisolated struct TerminalPlugin: Identifiable, Equatable, Sendable {
         self.screenProviders = screenProviders
         self.autoRespondProviders = autoRespondProviders
         self.keyRemaps = keyRemaps
+        self.attentionHooks = attentionHooks
         self.sidecarPanels = sidecarPanels
         self.modalSurfaces = modalSurfaces
         self.stageWidgets = stageWidgets
@@ -211,6 +214,7 @@ nonisolated enum TerminalPluginResult: Equatable, Sendable {
     case suggestions([(command: String, explanation: String)])
     case screen(TerminalAgentScreenDetection)
     case autoRespond(TerminalPluginAutoRespondDecision)
+    case attentionHook(TerminalPluginAttentionHookResult)
 
     static func == (lhs: TerminalPluginResult, rhs: TerminalPluginResult) -> Bool {
         switch (lhs, rhs) {
@@ -223,6 +227,8 @@ nonisolated enum TerminalPluginResult: Equatable, Sendable {
         case let (.screen(left), .screen(right)):
             return left == right
         case let (.autoRespond(left), .autoRespond(right)):
+            return left == right
+        case let (.attentionHook(left), .attentionHook(right)):
             return left == right
         default:
             return false

@@ -68,6 +68,18 @@ struct TerminalGalleryColumn: View {
                     .accessibilityLabel(L10n.string("gallery.delete"))
                 }
             }
+            if item.state == .uploading {
+                HStack(spacing: 4) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text(L10n.string("gallery.uploading"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: Self.thumbnail)
+                .accessibilityIdentifier("terminal-gallery-uploading-label")
+            }
             if !item.name.isEmpty {
                 Text(item.name)
                     .font(.caption2)

@@ -26,6 +26,21 @@ final class TerminalAgentAutoRespondCoordinator {
         "wget |",
     ]
 
+    private let providers: @MainActor () -> [TerminalPlugin]
+    private let executable: (TerminalPlugin) -> URL?
+
+    init(
+        providers: @escaping @MainActor () -> [TerminalPlugin] = {
+            TerminalPluginStore.shared.enabledPlugins(with: "agent.auto_respond")
+        },
+        executable: @escaping (TerminalPlugin) -> URL? = {
+            TerminalPluginRuntime.resolve(for: $0)?.executableURL
+        }
+    ) {
+        self.providers = providers
+        self.executable = executable
+    }
+
     private var handledFingerprints: [String: String] = [:]
     private var inFlightKeys = Set<String>()
     private var lastDecisionByTab: [String: String] = [:]
@@ -44,8 +59,7 @@ final class TerminalAgentAutoRespondCoordinator {
         runID: UUID,
         screen: String,
         detection: TerminalAgentScreenDetection,
-        preferences: TerminalPreferences,
-        nodeExecutable: URL? = nil
+        preferences: TerminalPreferences
     ) -> Action {
         let tabKey = "\(session.id.uuidString):\(runID.uuidString)"
         guard preferences.agentAutoRespondEnabled else {
@@ -73,6 +87,7 @@ final class TerminalAgentAutoRespondCoordinator {
             return .ignore(reason: "busy")
         }
         guard let prompt = TerminalAgentScreenRules.parseApprovalPrompt(screen: screen),
+              prompt.kind != .file || kind == .agy,
               prompt.selectedIsAffirmative,
               (1...9).contains(prompt.selectedNumber) else {
             return .skip(reason: "unparsed_or_non_affirmative")
@@ -98,11 +113,7 @@ final class TerminalAgentAutoRespondCoordinator {
             return .skip(reason: denyReason)
         }
 
-        let pluginDecision = askPluginIfPresent(
-            kind: kind,
-            prompt: prompt,
-            nodeExecutable: nodeExecutable
-        )
+        let pluginDecision = askPluginIfPresent(kind: kind, prompt: prompt)
         if pluginDecision == .skip {
             handledFingerprints[tabKey] = fingerprint
             lastDecisionByTab[tabKey] = "skip:plugin"
@@ -143,9 +154,7 @@ final class TerminalAgentAutoRespondCoordinator {
         guard TerminalAgentScreenRules.detect(kind: kind, screen: liveScreen).blockReason == .approval,
               let livePrompt = TerminalAgentScreenRules.parseApprovalPrompt(screen: liveScreen),
               livePrompt.selectedIsAffirmative,
-              livePrompt.kind == prompt.kind,
-              livePrompt.subject == prompt.subject,
-              livePrompt.selectedNumber == prompt.selectedNumber else {
+              livePrompt == prompt else {
             return false
         }
         return true
@@ -197,6 +206,8 @@ final class TerminalAgentAutoRespondCoordinator {
                 return "denied_tool"
             }
             return nil
+        case .file:
+            return nil
         }
     }
 
@@ -208,14 +219,17 @@ final class TerminalAgentAutoRespondCoordinator {
 
     private func askPluginIfPresent(
         kind: TerminalAgentKind,
-        prompt: TerminalAgentApprovalPrompt,
-        nodeExecutable: URL?
+        prompt: TerminalAgentApprovalPrompt
     ) -> PluginProposal {
-        let plugins = TerminalPluginStore.shared.enabledPlugins(with: "agent.auto_respond")
+        let plugins = providers()
         guard let selection = TerminalPluginAutoRespondRegistry.selection(for: kind, plugins: plugins) else {
             return .absent
         }
-        guard let nodeExecutable else { return .absent }
+        // A selected provider can hold additional denials and user opt-outs. Do not bypass them.
+        guard let nodeExecutable = executable(selection.plugin) else {
+            Self.logger.error("auto-respond skipped: no runtime for selected approval provider")
+            return .skip
+        }
         do {
             let result = try TerminalPluginRunner.run(
                 .autoRespond(
@@ -224,16 +238,18 @@ final class TerminalAgentAutoRespondCoordinator {
                     kind: kind,
                     approvalKind: prompt.kind,
                     subject: prompt.subject,
-                    riskLevel: TerminalCommandRiskAnalyzer.profile(for: prompt.subject).level.rawValue,
+                    riskLevel: prompt.kind == .command
+                        ? TerminalCommandRiskAnalyzer.profile(for: prompt.subject).level.rawValue
+                        : "unknown",
                     selectedNumber: prompt.selectedNumber
                 ),
                 nodeExecutable: nodeExecutable,
                 sandbox: true
             )
-            guard case .autoRespond(let decision) = result else { return .absent }
+            guard case .autoRespond(let decision) = result else { return .skip }
             return decision == .approve ? .approve : .skip
         } catch {
-            Self.logger.error("auto-respond plugin failed: \(error.localizedDescription, privacy: .public)")
+            Self.logger.error("auto-respond plugin failed: \(error.localizedDescription, privacy: .private)")
             // Fail closed when a plugin is installed and enabled but misbehaves.
             return .skip
         }

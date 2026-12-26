@@ -1,6 +1,6 @@
 # MuseTerm
 
-**English** | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Español](README.es.md)
+**English** | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Español](README.es.md) | [Français](README.fr.md)
 
 **A macOS terminal built for the AI era — quick-record shortcuts, multi-harness management, double-Control AI command assist, session tunneling, and decoupled runtime upgrades, all in one native app.**
 

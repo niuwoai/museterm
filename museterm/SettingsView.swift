@@ -35,6 +35,8 @@ struct SettingsView: View {
     @State private var skinFilter: SkinAppearanceFilter = .all
     @State private var skinEditorScrollRequest = 0
     @State private var cliInstallMessage = ""
+    @State private var skillGuideMessage = ""
+    @State private var isSkillGuidePresented = false
     @State private var archiveOpenMessage = ""
     @State private var cliStatus: MuseTermCLIInstaller.Status = .missing
     @State private var cliConfirmation: CLIConfirmation?
@@ -1024,6 +1026,43 @@ struct SettingsView: View {
                 MuseTermCLIInstaller.installPath
             ))
 
+            VStack(alignment: .leading, spacing: 8) {
+                Text(L10n.string("settings.tools.skill_title"))
+                    .font(.subheadline.weight(.semibold))
+                Text(L10n.string("settings.tools.skill_desc"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
+                    Button {
+                        isSkillGuidePresented = true
+                    } label: {
+                        Label(L10n.string("settings.tools.skill_preview"), systemImage: "book.pages")
+                    }
+                    Button {
+                        let pb = NSPasteboard.general
+                        pb.clearContents()
+                        let ok = pb.setString(
+                            MuseTermSkillGuide.renderSkillMarkdown(topic: nil, mode: .full),
+                            forType: .string
+                        )
+                        skillGuideMessage = L10n.string(ok ? "skill_guide.copied" : "skill_guide.copy_failed")
+                    } label: {
+                        Label(L10n.string("settings.tools.skill_copy"), systemImage: "doc.on.doc")
+                    }
+                }
+                if !skillGuideMessage.isEmpty {
+                    Text(skillGuideMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.top, 4)
+            .sheet(isPresented: $isSkillGuidePresented) {
+                MuseTermSkillGuideSheet()
+            }
+
             Text(L10n.string("ai_control.archive_description"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -1497,6 +1536,7 @@ struct SettingsView: View {
         case "agent.screen.read": return L10n.string("plugin.permission.agent_screen_read")
         case "agent.auto_respond": return L10n.string("plugin.permission.agent_auto_respond")
         case "agent.key_remap": return L10n.string("plugin.permission.agent_key_remap")
+        case "attention.hook": return L10n.string("plugin.permission.attention_hook")
         case "sidecar.panel": return L10n.string("plugin.permission.sidecar_panel")
         case "ai.chat": return L10n.string("plugin.permission.ai_chat")
         case "terminal.read_context": return L10n.string("plugin.permission.terminal_read_context")

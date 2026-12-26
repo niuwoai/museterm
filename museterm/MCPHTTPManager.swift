@@ -44,6 +44,8 @@ final class MCPHTTPManager: ObservableObject {
         guard server == nil else { return }
         var configuration = MCPStreamableHTTPServer.Configuration()
         configuration.port = port ?? UInt16(configuredPort)
+        configuration.serverVersion = AppVersion.value
+        configuration.instructions = MuseTermSkillGuide.mcpInitializeInstructions
         do {
             let server = try MCPStreamableHTTPServer(configuration: configuration,
                 authenticate: { [weak self] token in
@@ -91,7 +93,20 @@ final class MCPHTTPManager: ObservableObject {
 
     private func catalog(for identity: MCPHTTPIdentity) -> MCPHTTPJSON {
         guard let principal = principal(identity) else { return .object(["tools": .array([])]) }
+        let entries = permittedToolDefinitions(for: principal).map { name, description in
+            MCPHTTPJSON.object([
+                "name": .string(name),
+                "description": .string(description),
+                "inputSchema": inputSchema(for: name)
+            ])
+        }
+        return .object(["tools": .array(entries)])
+    }
+
+    private func permittedToolDefinitions(for principal: MCPPrincipal) -> [(String, String)] {
         let tools: [(String, String)] = [
+            ("help", "Read MuseTerm's complete usage guide, workflows, and the tools permitted for this HTTP token (supports optional topic filter and format='json'|'skill'|'markdown')."),
+            ("skill", "Return MuseTerm's complete AI SKILL.md usage guide covering workflows, leased control, zero-plaintext ${SECRET:<name>} injection, and CLI/MCP usage."),
             ("list_tabs", "List tab metadata visible to this token."),
             ("read_screen", "Read the visible screen of one tab."),
             ("read_history", "Read terminal history of one tab."),
@@ -110,16 +125,39 @@ final class MCPHTTPManager: ObservableObject {
             ("secret_use", "Run a registered operation template with secret references."),
             ("secret_capture_kubernetes", "Request one named Kubernetes Secret field as a local reference.")
         ]
-        let entries = tools.compactMap { name, description -> MCPHTTPJSON? in
-            guard !principal.denies(action: name) else { return nil }
-            return .object(["name": .string(name), "description": .string(description),
-                            "inputSchema": inputSchema(for: name)])
-        }
-        return .object(["tools": .array(entries)])
+        return tools.filter { !principal.denies(action: $0.0) }
     }
 
     private func inputSchema(for name: String) -> MCPHTTPJSON {
+        let topicEnum: MCPHTTPJSON = .array((["all"] + MuseTermSkillGuide.validTopicIDs).map { .string($0) })
         switch name {
+        case "help":
+            return .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "topic": .object([
+                        "type": .string("string"),
+                        "enum": topicEnum,
+                        "description": .string("Optional topic section to return; defaults to all.")
+                    ]),
+                    "format": .object([
+                        "type": .string("string"),
+                        "enum": .array([.string("json"), .string("skill"), .string("markdown")]),
+                        "description": .string("Output format: 'json' (default) or 'skill'/'markdown'.")
+                    ])
+                ])
+            ])
+        case "skill":
+            return .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "topic": .object([
+                        "type": .string("string"),
+                        "enum": topicEnum,
+                        "description": .string("Optional topic section; omit or pass 'all' for the complete SKILL.md guide.")
+                    ])
+                ])
+            ])
         case PlaybookDraftTool.action: return PlaybookDraftTool.schema
         case "send_text":
             return .object([
@@ -189,6 +227,9 @@ final class MCPHTTPManager: ObservableObject {
         guard let principal = principal(context.identity), !principal.denies(action: name),
               let record = store.record(id: context.identity.id) else {
             throw MCPHTTPDispatchFailure.denied
+        }
+        if name == "help" || name == "skill" {
+            return dispatchDocumentationTool(name: name, arguments: arguments, principal: principal)
         }
         let requestID = UUID()
         var body: [String: Any] = ["id": requestID.uuidString, "action": name,
@@ -342,6 +383,70 @@ final class MCPHTTPManager: ObservableObject {
             try await Task.sleep(for: .milliseconds(40))
         }
         throw MCPHTTPDispatchFailure.timedOut
+    }
+    private func dispatchDocumentationTool(
+        name: String,
+        arguments: MCPHTTPJSON,
+        principal: MCPPrincipal
+    ) -> MCPHTTPJSON {
+        let topic = arguments["topic"]?.string
+        if let normalized = MuseTermSkillGuide.normalizedTopic(topic),
+           !MuseTermSkillGuide.validTopicIDs.contains(normalized) {
+            let allowed = (MuseTermSkillGuide.validTopicIDs + ["all"]).joined(separator: ", ")
+            return .object([
+                "isError": .bool(true),
+                "content": .array([.object([
+                    "type": .string("text"),
+                    "text": .string("Unknown topic '\(normalized)'. Available topics: \(allowed).")
+                ])])
+            ])
+        }
+        let permitted = permittedToolDefinitions(for: principal).map(\.0)
+        if name == "skill" {
+            let markdown = MuseTermSkillGuide.renderSkillMarkdown(
+                topic: topic,
+                mode: .httpScoped,
+                permittedTools: permitted
+            )
+            return .object([
+                "content": .array([.object(["type": .string("text"), "text": .string(markdown)])]),
+                "isError": .bool(false)
+            ])
+        }
+        let format = (arguments["format"]?.string ?? "json").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard ["json", "skill", "markdown"].contains(format) else {
+            return .object([
+                "isError": .bool(true),
+                "content": .array([.object([
+                    "type": .string("text"),
+                    "text": .string("Invalid format '\(format)'. Use json, skill, or markdown.")
+                ])])
+            ])
+        }
+        let text: String
+        if format == "skill" || format == "markdown" {
+            text = MuseTermSkillGuide.renderSkillMarkdown(
+                topic: topic,
+                mode: .httpScoped,
+                permittedTools: permitted
+            )
+        } else {
+            let payload = MuseTermSkillGuide.structuredPayload(
+                topic: topic,
+                mode: .httpScoped,
+                permittedTools: permitted
+            )
+            if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
+               let jsonString = String(data: data, encoding: .utf8) {
+                text = jsonString
+            } else {
+                text = "{}"
+            }
+        }
+        return .object([
+            "content": .array([.object(["type": .string("text"), "text": .string(text)])]),
+            "isError": .bool(false)
+        ])
     }
 }
 
