@@ -1,6 +1,6 @@
 # Agent 审批自动应答（官方插件 + 宿主受控发送）
 
-> 更新于 2026-12-27，适用于 MuseTerm `1.280.0`（Build 460）、SDK `0.2.0-rc3` 与 AGY 优化器 `0.5.0-rc1`。
+> 更新于 2026-12-27，适用于 MuseTerm `1.280.0`（Build 461）、SDK `0.2.0-rc3` 与 AGY 优化器 `0.5.0-rc1`。
 > 相关文档有[插件体系](PLUGIN_SYSTEM.md)、[Agent 屏幕探测](AGENT_SCREEN_PLUGINS.md)和[架构](../ARCHITECTURE.md)。
 
 ## 自动同意的范围

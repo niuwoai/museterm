@@ -139,19 +139,7 @@ end
 def mobile_control_call(name, args)
   raise "Tool is not available in the MuseTerm control space." unless (MOBILE_CONTROL_TOOLS + MOBILE_DIRECT_TOOLS).include?(name)
   raise "Invalid MuseTerm tool arguments." unless args.is_a?(Hash)
-  if name == "help"
-    raise "Invalid MuseTerm tool arguments." unless (args.keys - %w[topic format]).empty?
-    format = (args["format"] || "json").to_s.strip.downcase
-    raise "Invalid MuseTerm tool arguments." unless %w[json skill markdown].include?(format)
-    if %w[skill markdown].include?(format)
-      return tool_result_text(museterm_render_skill_markdown(topic: args["topic"], mobile: true))
-    end
-    return tool_result_text(JSON.pretty_generate(museterm_help_payload(args, mobile: true)))
-  end
-  if name == "skill"
-    raise "Invalid MuseTerm tool arguments." unless (args.keys - %w[topic]).empty?
-    return tool_result_text(museterm_render_skill_markdown(topic: args["topic"], mobile: true))
-  end
+  return museterm_guide_result(name, args, mobile: true) if %w[help skill].include?(name)
   raise "MuseTerm mobile control is disabled on this Mac." unless access_token
 
   case name

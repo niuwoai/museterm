@@ -148,7 +148,7 @@ final class MCPTransportFramingTests: XCTestCase {
         }
     }
 
-    func testMobileControlHelperExposesOnlyViewAndBindingTools() throws {
+    func testMobileControlHelperExposesOnlyDocumentedControlAndGuideTools() throws {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         let root = fixture.root.appendingPathComponent("Library/Application Support/MuseTerm")
@@ -264,6 +264,7 @@ final class MCPTransportFramingTests: XCTestCase {
         XCTAssertEqual(
             Set(tools.compactMap { $0["name"] as? String }),
             [
+                "help", "skill",
                 "list_tabs", "read_screen", "read_history", "read_commands", "wait_tab",
                 "get_agent_state", "bind_agent",
                 "takeover_tab", "renew_tab_control", "resume_tab_control", "release_tab", "send_text", "send_key"

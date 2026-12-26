@@ -461,6 +461,31 @@ nonisolated enum MuseTermSkillGuide {
           matched
         end
 
+        # Only render built-in topics. A runtime result must still pass through tool_result_text:
+        # its redactor would also hide the example placeholder syntax in this static guide.
+        def museterm_guide_result(name, args, mobile:)
+          fields = name == "skill" ? %w[topic] : %w[topic format]
+          raise "Invalid MuseTerm tool arguments." unless args.is_a?(Hash) && (args.keys - fields).empty?
+          format = name == "skill" ? "skill" : (args["format"] || "json").to_s.strip.downcase
+          raise "Invalid guide format." unless %w[json skill markdown].include?(format)
+          raw = args["topic"]
+          raise "Invalid guide topic." unless raw.nil? || raw.is_a?(String)
+          topic = museterm_normalize_topic(raw)
+          if topic
+            section = museterm_skill_sections(mobile: mobile).find { |s| s["id"] == topic }
+            raise "Unknown guide topic." unless section
+            topic = section.fetch("id")
+          end
+          if format == "json"
+            guide = museterm_help_payload({"topic" => topic}, mobile: mobile)
+            guide["tools"] = redact_tool_payload(guide.fetch("tools"))
+            text = JSON.pretty_generate(guide)
+          else
+            text = museterm_render_skill_markdown(topic: topic, mobile: mobile)
+          end
+          {"content" => [{"type" => "text", "text" => text}]}
+        end
+
         def museterm_render_skill_markdown(topic: nil, mobile: false)
           normalized = museterm_normalize_topic(topic)
           selected = museterm_skill_sections(topic: normalized, mobile: mobile)

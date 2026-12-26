@@ -304,8 +304,9 @@ private struct MCPProcess {
     let output: Pipe
 
     func finish() throws -> [String: Any] {
-        process.waitUntilExit()
         let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
         let separator = Data("\r\n\r\n".utf8)
         let range = try XCTUnwrap(data.range(of: separator))
         return try XCTUnwrap(
