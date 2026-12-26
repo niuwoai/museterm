@@ -18,6 +18,7 @@ public actor MCPStreamableHTTPServer {
         /// Expired/idle sessions and their pending jobs are swept without waiting for HTTP traffic.
         public var cleanupInterval: TimeInterval = 0.25
         public var serverVersion: String = "1.0"
+        public var instructions: String? = nil
         public init() {}
     }
     /// Each call must return a stable snapshot for a token (id, policyVersion, expiresAt), not a rolling expiry.

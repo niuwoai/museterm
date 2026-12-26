@@ -4,6 +4,10 @@
 
 MuseTerm 是 macOS SwiftUI/AppKit 应用。SwiftTerm 负责终端渲染；独立 Runtime 可以持有 PTY、会话和回放，让关闭界面不必终止终端进程。Runtime 的升级与兼容边界见 [运行时升级](docs/UPGRADING_QTERM_RUNTIME.md) 和 [事件与等待契约](docs/RUNTIME_EVENTS_WAIT.md)。产品功能及 CLI 分发见 [产品概览](PRODUCT_OVERVIEW.md)。
 
+## 技能指南
+
+`MuseTermSkillGuide` 统一维护应用界面、命令行和 MCP 的指南内容。HTTP MCP 在初始化时返回应用版本和使用说明，并按当前身份筛选可用工具。查看帮助不增加终端访问权限。
+
 ## 自动化剧本
 
 Issue #118 的首版自动化剧本复用录制捷径区域的 SwiftUI 入口，但使用独立 `TerminalAutomationPlaybook` 契约和 `TerminalAutomationPlaybookStore` 持久化。剧本包含步骤、变量和目标引用，SSH 目标只保存 Profile UUID 或未匹配的主机名，不保存身份文件内容、密钥、Token 或受保护输入。剧本文件位于 `~/Library/Application Support/MuseTerm/Automation/playbooks.json`，写入时创建 `0700` 目录和 `0600` 文件。

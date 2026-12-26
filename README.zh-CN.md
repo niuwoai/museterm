@@ -1,6 +1,6 @@
 # MuseTerm
 
-[English](README.md) | **简体中文** | [日本語](README.ja.md) | [Español](README.es.md)
+[English](README.md) | **简体中文** | [日本語](README.ja.md) | [Español](README.es.md) | [Français](README.fr.md)
 
 **专为 AI 时代打造的 macOS 终端——快捷录制、多 Harness 管理、连按 Ctrl 出命令、会话隧道，一个都不少。**
 

@@ -1,6 +1,6 @@
 # MuseTerm
 
-[English](README.md) | [简体中文](README.zh-CN.md) | **日本語** | [Español](README.es.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | **日本語** | [Español](README.es.md) | [Français](README.fr.md)
 
 **AI 時代のために設計された macOS ターミナル —— クイック録画ショートカット、マルチハーネス管理、Control 2回押し AI コマンド支援、セッショントンネル、UI/Runtime 分離による無停止アップデートを 1 つのネイティブアプリに。**
 

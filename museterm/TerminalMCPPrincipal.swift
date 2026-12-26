@@ -72,6 +72,8 @@ nonisolated enum MCPToolPermission: String, Codable, CaseIterable, Sendable {
         switch action {
         // Composite routes (e.g. project_layout) intentionally have no blanket
         // grant: each suboperation needs a separate policy at execution.
+        case "help", "skill":
+            return []
         case "list_tabs", "get_agent_state", "list_attention",
              "list_session_tunnels", "list_session_tunnel_presets":
             return [.tabMetadata]

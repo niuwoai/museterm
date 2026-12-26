@@ -14,6 +14,7 @@ struct ContentView: View {
     @State private var rightPanel: TerminalRightPanel?
     @State private var commandPalettePresentation = CommandPalettePresentationState()
     @State private var isSessionTunnelSheetPresented = false
+    @State private var isSkillGuideSheetPresented = false
     @State private var presentedModalSurface: (pluginID: String, surfaceID: String)?
 
     init(preferences: TerminalPreferences = TerminalPreferences()) {
@@ -309,6 +310,12 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .openSessionTunnelSheet)) { _ in
             presentSessionTunnelSheet()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openSkillGuideSheet)) { _ in
+            isSkillGuideSheetPresented = true
+        }
+        .sheet(isPresented: $isSkillGuideSheetPresented) {
+            MuseTermSkillGuideSheet()
         }
     }
 

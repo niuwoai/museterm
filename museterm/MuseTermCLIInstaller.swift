@@ -1397,8 +1397,36 @@ def mcp_tools
     *secret_mcp_tools,
     {
       "name" => "help",
-      "description" => "Read MuseTerm collaboration instructions first: takeover, background input, renewal, unlock, archives and release.",
-      "inputSchema" => { "type" => "object", "properties" => {} }
+      "description" => "Read MuseTerm's complete collaboration instructions, tool catalog, workflows, and AI skill guide (supports optional topic filter and format='json'|'skill'|'markdown').",
+      "inputSchema" => {
+        "type" => "object",
+        "properties" => {
+          "topic" => {
+            "type" => "string",
+            "enum" => ["all", "overview", "tabs", "control", "secrets", "wait", "agents", "tunnels", "shortcuts", "playbooks", "preview", "project", "cli", "plugins"],
+            "description" => "Optional section to return; defaults to all."
+          },
+          "format" => {
+            "type" => "string",
+            "enum" => ["json", "skill", "markdown"],
+            "description" => "Output format: 'json' (default, structured workflow + tools + embedded skill Markdown) or 'skill'/'markdown' (pure SKILL.md Markdown)."
+          }
+        }
+      }
+    },
+    {
+      "name" => "skill",
+      "description" => "Return MuseTerm's complete AI SKILL.md usage guide covering all MCP tools, CLI commands, leased terminal control, zero-plaintext ${SECRET:<name>} injection, event-driven waiting, SSH profiles, tunnels, shortcuts, playbooks, previews, project layouts, and plugins.",
+      "inputSchema" => {
+        "type" => "object",
+        "properties" => {
+          "topic" => {
+            "type" => "string",
+            "enum" => ["all", "overview", "tabs", "control", "secrets", "wait", "agents", "tunnels", "shortcuts", "playbooks", "preview", "project", "cli", "plugins"],
+            "description" => "Optional topic filter; omit or pass 'all' for the complete SKILL.md guide."
+          }
+        }
+      }
     },
     *["takeover_tab", "renew_tab_control", "release_tab"].map { |name|
       {
@@ -1677,22 +1705,15 @@ def call_tool(name, args)
   end
   case name
   when "help"
-    tool_result_text(JSON.pretty_generate({
-      "version" => "\#(AppVersion.value)",
-      "workflow" => [
-        "Call list_tabs and read_screen/read_history/read_commands to inspect the target. Use its explicit UUID or 4-char shortID for every subsequent operation.",
-        "Call takeover_tab(tab: UUID) before operating. Requires paired tool write access in MuseTerm Settings. Each MCP process has a separate owner identity; another process cannot write or release your lease.",
-        "Call send_text, send_key or send_mouse with the same tab UUID. For running shell commands (especially on SSH tabs), prefer send_text(tab: UUID, text: cmd, submit: true, idempotency_key: key): it writes text + one Enter (CR) atomically in a single PTY write, avoids text/Enter split and duplicate retries, and fails fast if the SSH/PTY is stalled or disconnected. Use send_text(submit: false) only for typing without executing, and send_key for control/navigation keys (ctrl-c, tab, escape, arrows). send_mouse clicks a 1-based terminal cell only while the terminal program has mouse tracking enabled and MuseTerm's mouse-reporting preference is on; it does not move the macOS pointer. Input does not select the tab or bring MuseTerm forward.",
-        "The lease expires after 120 seconds without successful input or renew_tab_control. For long commands, renew every 60 seconds while monitoring output. Reads do not renew. Never resend commands just to renew.",
-        "Call release_tab in your cleanup/finally path. Normal MCP EOF also attempts release. Terminal exit, tab close and lease expiry release automatically.",
-        "Human unlock immediately releases the lease (release_reason: human_unlock, human_intervened: true). Natural 120s timeout releases with release_reason: lease_expired and human_intervened: false. When a write or renew fails with release_reason == lease_expired, previous_owner_matches == true, human_intervened == false and can_auto_reacquire == true, you may call resume_tab_control(tab: UUID, lease_id: optional) to atomically re-acquire without sending PTY bytes. If human_intervened is true or resume_tab_control is denied, stop and coordinate with the human before calling takeover_tab.",
-        "Read aiControlled, aiLeaseID, aiLeaseExpiresAt, aiRequiresTakeover, aiLastLeaseReleaseReason and aiHumanIntervened from list_tabs. After release or expiry, either resume_tab_control (only for uncontested natural expiry by the same connection) or explicit takeover_tab is required for further tool writes.",
-        "Input archives are local JSONL, accessible from Settings > Tools > Open AI archives. Password-mode input is omitted and recognized secrets redacted. Avoid secrets in visible commands. Partial input is buffered until Enter, interrupt or release.",
-        "Secrets & credentials workflow (NEVER pass plaintext secrets to send_text, NEVER ask the user to paste secrets into chat or manually run a command because of secret_plaintext_rejected): (1) Easiest path — embed `${SECRET:<name>}` directly in send_text (e.g. `echo 'mem0_key=${SECRET:mem0}' >> ~/.env`, optional `:json`/`:base64`/`:shell` encoding); call secret_list first if you need to check exact secret names, or secret_request(name, purpose) if the secret does not exist yet. MuseTerm prompts the user natively for one-click approval (with optional per-tab trust; outbound commands like curl/nc always re-confirm), injects the real value locally into the PTY, masks the terminal screen display back to `${SECRET:<name>}`, and dynamically redacts future reads. (2) Alternative explicit path — call secret_run_in_tab(tab: UUID, command: '...{{SLOT}}...', bindings: {SLOT: 'muse-secret-ref:<uuid>' or {reference, encoding: 'raw'|'json_string'|'base64'|'shell_single'}}).",
-        "Use a separate tab for tool-driven shortcut playback, file transfer or session tunnels. Controlled tabs support send_text, send_key, send_mouse and secret_run_in_tab. Tool writes require paired write access, a lease owned by this MCP connection, and the MuseTerm UI online. Unlock does not interrupt a running shell command."
-      ],
-      "tools" => mcp_tools
-    }))
+    format = (args["format"] || "json").to_s.strip.downcase
+    raise "Invalid format '#{format}'. Use json, skill, or markdown." unless %w[json skill markdown].include?(format)
+    if %w[skill markdown].include?(format)
+      tool_result_text(museterm_render_skill_markdown(topic: args["topic"], mobile: false))
+    else
+      tool_result_text(JSON.pretty_generate(museterm_help_payload(args, mobile: false)))
+    end
+  when "skill"
+    tool_result_text(museterm_render_skill_markdown(topic: args["topic"], mobile: false))
   when "takeover_tab", "renew_tab_control", "resume_tab_control", "release_tab"
     tab = resolve_explicit_tab_uuid(args.fetch("tab"))
     lease_id = args["lease_id"] || args["leaseID"]
@@ -1919,6 +1940,7 @@ def call_tool(name, args)
   end
 end
 
+\#(MuseTermSkillGuide.rubyEmbeddedScript)
 \#(TerminalMCPDispatcher.script)
 
 \#(TerminalAgentCLI.script)
@@ -1928,12 +1950,68 @@ end
 \#(TerminalPreviewCLI.script)
 \#(TerminalSecretCLI.script)
 
-def command_help
+def command_skill(args = [])
+  topic = nil
+  as_json = false
+  rest = args.dup
+  until rest.empty?
+    arg = rest.shift
+    case arg
+    when "--topic"
+      topic = rest.shift
+      raise "Missing value for --topic." if topic.nil? || topic.empty?
+    when "--json"
+      as_json = true
+    else
+      if topic.nil? && !arg.start_with?("-")
+        topic = arg
+      else
+        raise "Unknown skill option: #{arg}"
+      end
+    end
+  end
+  if as_json
+    print_json(museterm_help_payload({ "topic" => topic }, mobile: false))
+  else
+    puts museterm_render_skill_markdown(topic: topic, mobile: false)
+  end
+end
+
+def command_help(args = [])
+  full = false
+  as_json = false
+  topic = nil
+  rest = args.dup
+  until rest.empty?
+    arg = rest.shift
+    case arg
+    when "--full", "--skill"
+      full = true
+    when "--json"
+      as_json = true
+    when "--topic"
+      topic = rest.shift
+      raise "Missing value for --topic." if topic.nil? || topic.empty?
+      full = true
+    else
+      raise "Unknown help option: #{arg}"
+    end
+  end
+  if as_json
+    print_json(museterm_help_payload({ "topic" => topic }, mobile: false))
+    return
+  end
+  if full
+    puts museterm_render_skill_markdown(topic: topic, mobile: false)
+    return
+  end
   puts <<~HELP
-    MuseTerm CLI
+    MuseTerm CLI (v#{VERSION})
 
     Commands:
       museterm --version
+      museterm help [--full|--skill] [--topic TOPIC] [--json]
+      museterm skill [--topic TOPIC] [--json]
       museterm tabs
       museterm screen [--tab selected|INDEX|ID] [--chars N] [--json]
       museterm plugin screen --plugin PACKAGE [--tab selected|INDEX|ID] [--timeout SECONDS]
@@ -1956,10 +2034,14 @@ def command_help
       museterm wait SPEC_JSON
       museterm project OPERATION [REQUEST_JSON]
       museterm preview [--tab UUID] FILE_OR_--stdin_OR_--close
-      museterm agent bind --tab UUID --kind claude|codex
+      museterm agent bind --tab UUID --kind claude|codex|willdeep|agy
       museterm agent report --binding PRIVATE_FILE --activity working|idle|blocked|unknown|exited [--block-reason approval|question|other] [--result completed|failed|interrupted|unknown]
       museterm agent status --tab UUID
       museterm agent events [--after CURSOR_JSON] [--limit N]
+
+    AI Skill & full usage guide:
+      museterm skill                  # print complete SKILL.md for AI agents
+      museterm skill --topic secrets  # print a specific topic section
 
     MCP config example:
       {"mcpServers":{"museterm":{"command":"#{File.expand_path(__FILE__)}","args":["mcp"]}}}
@@ -1994,7 +2076,8 @@ begin
   when "shortcuts" then command_shortcuts(ARGV)
   when "shortcut" then command_shortcut(ARGV)
   when "mcp" then command_mcp
-  when nil, "help", "--help", "-h" then command_help
+  when "skill" then command_skill(ARGV)
+  when nil, "help", "--help", "-h" then command_help(ARGV)
   else
     raise "Unknown command: #{command}"
   end
