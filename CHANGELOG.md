@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.281.0-rc1] - 2026-12-27
+
+### Fixed
+- Build 464 修复插件 SDK `0.3.0-rc2` 的 TypeScript 类型、JSON Schema 与清单校验误拒绝只含静态本地 HTML WebView 侧栏面板（省略 `entry` 和面板 `export`）的问题（#133）；聊天面板仍强制要求 `export`，面板声明 `export` 或清单声明 Worker 能力时仍要求有效 `entry`，同时继续拒绝缺失或非法的 `webEntry` 与缺失 `sidecar.panel` 权限。
+
 ## [1.281.0] - 2026-12-27
 
 ### Added

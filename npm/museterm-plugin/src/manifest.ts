@@ -25,14 +25,10 @@ export type PluginRuntimePreference = "auto" | "bun" | "node"
 
 export type PluginSidecarPanelKind = "chat" | "webview"
 
-export interface PluginSidecarPanel {
+interface PluginSidecarPanelBase {
   id: string
   title: LocalizedText
   symbol?: string
-  kind: PluginSidecarPanelKind
-  export: string
-  /** Relative path to a local HTML file inside the plugin directory (required when kind === "webview"). */
-  webEntry?: string
   priority?: number
   minWidth?: number
   defaultWidth?: number
@@ -40,6 +36,20 @@ export interface PluginSidecarPanel {
   /** Whether to show a dedicated icon entry in MuseTerm's right sidebar rail (defaults to true). */
   sidebarEntry?: boolean
 }
+
+export type PluginSidecarPanel =
+  | (PluginSidecarPanelBase & {
+      kind: "chat"
+      export: string
+      webEntry?: string
+    })
+  | (PluginSidecarPanelBase & {
+      kind: "webview"
+      /** Optional Worker export name. Omit for static local-HTML panels that do not start a Worker. */
+      export?: string
+      /** Relative path to a local HTML file inside the plugin directory. */
+      webEntry: string
+    })
 
 export type SidecarLifecycleEventType =
   | "open"
@@ -299,7 +309,8 @@ export interface PluginManifest {
     museterm: string
   }
   runtime?: PluginRuntimePreference
-  entry: string
+  /** Relative path to the Worker entrypoint. Optional for Worker-free plugins such as static webview panels. */
+  entry?: string
   displayName: LocalizedText
   description?: LocalizedText
   permissions: PluginPermission[]
@@ -403,6 +414,7 @@ export function checkPluginPackage(
     return issues
   }
 
+  issues.push(...entryIssues(manifest))
   issues.push(...permissionIssues(manifest))
   issues.push(...duplicateIssues(manifest))
   issues.push(...dropdownDefaultIssues(manifest))
@@ -439,6 +451,46 @@ export function pluginManifestSchema(): unknown {
   return schema
 }
 
+function entryIssues(manifest: PluginManifest): ManifestIssue[] {
+  const issues: ManifestIssue[] = []
+  const commands = manifest.commands ?? []
+  const sidecars = manifest.sidecarPanels ?? []
+  const attentionHooks = manifest.attentionHooks ?? []
+  const hasWorkerSidecars = sidecars.some(
+    (panel) => panel.kind === "chat" || (panel.export !== undefined && panel.export.trim().length > 0),
+  )
+  const hasWorkerAttentionHooks = attentionHooks.some(
+    (hook) => hook.export !== undefined && hook.export.trim().length > 0,
+  )
+  const requiresWorkerEntry =
+    commands.length > 0
+    || hasWorkerSidecars
+    || hasWorkerAttentionHooks
+    || manifest.ai !== undefined
+    || manifest.recording !== undefined
+    || manifest.screenProviders !== undefined
+    || manifest.autoRespondProviders !== undefined
+
+  if (manifest.entry === undefined) {
+    if (requiresWorkerEntry || (sidecars.length === 0 && attentionHooks.length === 0)) {
+      issues.push({
+        path: "/museterm/entry",
+        message: "entry 必须是插件目录内的相对路径",
+      })
+    }
+    return issues
+  }
+
+  const entry = manifest.entry.trim()
+  if (entry.length === 0 || entry.length > 200 || entry.includes("..") || entry.startsWith("/")) {
+    issues.push({
+      path: "/museterm/entry",
+      message: "entry 必须是插件目录内的相对路径",
+    })
+  }
+  return issues
+}
+
 function permissionIssues(manifest: PluginManifest): ManifestIssue[] {
   const issues: ManifestIssue[] = []
   const granted = new Set(manifest.permissions)
@@ -468,9 +520,9 @@ function permissionIssues(manifest: PluginManifest): ManifestIssue[] {
   }
   for (const [index, panel] of sidecars.entries()) {
     if (panel.kind === "webview") {
-      const webEntry = panel.webEntry ?? ""
+      const webEntry = (panel.webEntry ?? "").trim()
       const lower = webEntry.toLowerCase()
-      if (!webEntry || webEntry.includes("..") || webEntry.startsWith("/") || (!lower.endsWith(".html") && !lower.endsWith(".htm"))) {
+      if (!webEntry || webEntry.length > 200 || webEntry.includes("..") || webEntry.startsWith("/") || (!lower.endsWith(".html") && !lower.endsWith(".htm"))) {
         issues.push({
           path: `/museterm/sidecarPanels/${index}/webEntry`,
           message: "webview 面板必须声明插件目录内的相对 .html 文件路径",
