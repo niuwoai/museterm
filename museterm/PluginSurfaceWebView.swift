@@ -8,19 +8,35 @@ final class PluginHitTestWebView: WKWebView {
     /// When true, clicks outside `hitRegions` pass straight through to underlying macOS windows.
     var hitTestRegionsEnabled = false
     /// Rectangles in CSS viewport coordinates (top-left origin, in points).
-    var hitRegions: [CGRect] = [CGRect(x: 180, y: 180, width: 120, height: 140)]
+    /// Starts empty so transparent stage panels stay click-through until the widget reports its regions.
+    var hitRegions: [CGRect] = []
     /// Optional core-owned context menu builder (used by desktop pet so Core Quiet Gate is always reachable).
     var contextMenuProvider: (() -> NSMenu?)?
+
+    /// Converts a point in this view's local coordinates to CSS viewport coordinates (top-left origin)
+    /// and checks whether it falls inside any active hit region.
+    func containsHitPoint(localPoint: NSPoint) -> Bool {
+        guard bounds.contains(localPoint) else { return false }
+        guard hitTestRegionsEnabled else { return true }
+        let cssY = isFlipped ? localPoint.y : (bounds.height - localPoint.y)
+        let cssPoint = CGPoint(x: localPoint.x, y: cssY)
+        return hitRegions.contains(where: { $0.contains(cssPoint) })
+    }
+
+    /// Checks whether a point in global screen coordinates hits an interactive region of this view.
+    func containsHitPoint(screenPoint: NSPoint) -> Bool {
+        guard let window else { return false }
+        let windowPoint = window.convertPoint(fromScreen: screenPoint)
+        let localPoint = convert(windowPoint, from: nil)
+        return containsHitPoint(localPoint: localPoint)
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard hitTestRegionsEnabled else {
             return super.hitTest(point)
         }
         let local = convert(point, from: superview)
-        guard bounds.contains(local) else { return nil }
-        let cssY = isFlipped ? local.y : (bounds.height - local.y)
-        let cssPoint = CGPoint(x: local.x, y: cssY)
-        guard hitRegions.contains(where: { $0.contains(cssPoint) }) else {
+        guard containsHitPoint(localPoint: local) else {
             return nil
         }
         return super.hitTest(point)
@@ -52,6 +68,7 @@ final class PluginSurfaceWebCoordinator: NSObject, WKScriptMessageHandler, WKNav
     let onDragEvent: ((String, [String: Any]) -> Void)?
     let onInteractiveFocusChange: ((Bool) -> Void)?
     let onContextMenuRequest: (() -> NSMenu?)?
+    let onHitRegionsChange: (([CGRect]) -> Void)?
 
     weak var webView: PluginHitTestWebView?
     private var eventSubscriptionID: UUID?
@@ -64,7 +81,8 @@ final class PluginSurfaceWebCoordinator: NSObject, WKScriptMessageHandler, WKNav
         hostBridge: TerminalPluginHostBridge,
         onDragEvent: ((String, [String: Any]) -> Void)? = nil,
         onInteractiveFocusChange: ((Bool) -> Void)? = nil,
-        onContextMenuRequest: (() -> NSMenu?)? = nil
+        onContextMenuRequest: (() -> NSMenu?)? = nil,
+        onHitRegionsChange: (([CGRect]) -> Void)? = nil
     ) {
         self.plugin = plugin
         self.surfaceID = surfaceID
@@ -73,6 +91,7 @@ final class PluginSurfaceWebCoordinator: NSObject, WKScriptMessageHandler, WKNav
         self.onDragEvent = onDragEvent
         self.onInteractiveFocusChange = onInteractiveFocusChange
         self.onContextMenuRequest = onContextMenuRequest
+        self.onHitRegionsChange = onHitRegionsChange
         self.pluginDirectory = plugin.directory.standardizedFileURL
         super.init()
     }
@@ -251,7 +270,18 @@ final class PluginSurfaceWebCoordinator: NSObject, WKScriptMessageHandler, WKNav
         }
     }
 
-    private func handleRawMessage(_ jsonText: String) async {
+    static func parseHitRegions(from rawRects: [[String: Any]]) -> [CGRect] {
+        rawRects.compactMap { item in
+            guard let x = doubleValue(item["x"]),
+                  let y = doubleValue(item["y"]),
+                  let w = doubleValue(item["width"]),
+                  let h = doubleValue(item["height"]),
+                  w > 0, h > 0 else { return nil }
+            return CGRect(x: x, y: y, width: w, height: h)
+        }
+    }
+
+    func handleRawMessage(_ jsonText: String) async {
         guard let data = jsonText.data(using: .utf8),
               let envelope = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let kind = envelope["kind"] as? String else { return }
@@ -259,17 +289,9 @@ final class PluginSurfaceWebCoordinator: NSObject, WKScriptMessageHandler, WKNav
         switch kind {
         case "hitRegions":
             guard let rawRects = envelope["rects"] as? [[String: Any]] else { return }
-            let parsed: [CGRect] = rawRects.compactMap { item in
-                guard let x = Self.doubleValue(item["x"]),
-                      let y = Self.doubleValue(item["y"]),
-                      let w = Self.doubleValue(item["width"]),
-                      let h = Self.doubleValue(item["height"]),
-                      w > 0, h > 0 else { return nil }
-                return CGRect(x: x, y: y, width: w, height: h)
-            }
-            if !parsed.isEmpty {
-                webView?.hitRegions = parsed
-            }
+            let parsed = Self.parseHitRegions(from: rawRects)
+            webView?.hitRegions = parsed
+            onHitRegionsChange?(parsed)
 
         case "drag":
             let phase = (envelope["phase"] as? String) ?? ""
@@ -327,9 +349,22 @@ final class PluginSurfaceWebCoordinator: NSObject, WKScriptMessageHandler, WKNav
         decisionHandler(.cancel)
     }
 
+    nonisolated func webView(
+        _ webView: WKWebView,
+        didStartProvisionalNavigation navigation: WKNavigation!
+    ) {
+        Task { @MainActor [weak self] in
+            guard let self, let hitView = self.webView, hitView.hitTestRegionsEnabled else { return }
+            hitView.hitRegions = []
+            self.onHitRegionsChange?([])
+        }
+    }
+
     private static func doubleValue(_ any: Any?) -> Double? {
-        if let d = any as? Double { return d }
-        if let i = any as? Int { return Double(i) }
+        if let number = any as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+            let value = number.doubleValue
+            return value.isFinite ? value : nil
+        }
         return nil
     }
 

@@ -320,7 +320,7 @@ AGY 优化器在主仓保留内置副本，并与独立插件仓同步。索引�
 
 - **零运行时纯 WebView 插件模式**：只声明 `modalSurfaces` 或 `stageWidgets` 的插件可省略 `entry`，无需本机安装 Node 或 Bun 即可开箱即用；前端在非持久化沙箱 `WKWebView` 内通过 `window.museterm.invoke` 直接调用经权限校验的 `TerminalPluginHostBridge`，并实时同步 MuseTerm 40 套皮肤的 `--mt-*` CSS 变量。
 - **居中浮层容器（`modalSurfaces` + `ui.modal`）**（`PluginModalOverlayView.swift`）：支持居中磨砂浮层、原生 `Esc` 与点击外部关闭；仅官方内置签名插件（`isBundled`）支持 `defaultEnabled: true` 与 `autoOpenOnFirstLaunch: true`，第三方插件始终保持安装后默认关闭与显式授权。
-- **全桌面透明宠物容器（`stageWidgets` + `ui.stage`）**（`PluginDesktopPetManager.swift`、`PluginSurfaceWebView.swift`）：基于无边框、透明、`.nonactivatingPanel` 级 `NSPanel` 跨桌面悬浮；插件通过 `window.museterm.setHitRegions` 上报可交互矩形，其余区域在 AppKit `hitTest` 层 100% 鼠标穿透且绝不抢夺终端键盘焦点；支持跨屏拖拽与边缘磁吸，并由宿主右键菜单提供不可绕过的「勿扰 1 小时 / 隐藏宠物 / 管理插件」门禁。
+- **全桌面透明宠物容器（`stageWidgets` + `ui.stage`）**（`PluginDesktopPetManager.swift`、`PluginSurfaceWebView.swift`）：基于无边框、透明、`.nonactivatingPanel` 级 `NSPanel` 跨桌面悬浮；插件通过 `window.museterm.setHitRegions` 上报可交互矩形，宿主按实时光标位置与已上报矩形动态联动 `NSPanel.ignoresMouseEvents` 与 `WKWebView.hitTest`，使透明空白区域在窗口级完整穿透点击、拖选与滚轮事件且绝不抢夺终端键盘焦点；支持跨屏拖拽与边缘磁吸，并由宿主右键菜单提供不可绕过的「勿扰 1 小时 / 隐藏宠物 / 管理插件」门禁。
 - **脱敏引导状态与语义事件总线（`app.guide`）**（`PluginUIEventBus.swift`、`TerminalPluginHostBridge.swift`）：只暴露布尔/计数级就绪状态与安全原生跳转（`host.ui.openSettings`、`host.ui.openAIAssistant`、`host.ui.openPluginCenter`、`host.ui.openCommandPalette`、`host.ui.focusTab`），绝不泄露密钥、命令原文或 PTY 字节。
 - **随包内置官方伴侣插件**：
   - `@niuwoai/museterm-onboarding`（[examples/museterm-onboarding](../examples/museterm-onboarding)）：交互式首分钟新手引导台（配置 AI、现场试玩与真机唤起 AI 命令助手、探索插件生态，收起时平滑交接给桌面宠物）。

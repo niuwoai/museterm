@@ -18,7 +18,6 @@ struct TerminalProjectsSidebar: View {
     let onDetach: (TerminalSession) -> Void
     @State private var editorPresentation: TerminalProjectEditorPresentation?
     @State private var showsImport = false
-    @State private var collapsedProjects: Set<UUID> = []
     @State private var showsProjects = true
     @State private var showsHiddenTerminals = false
 
@@ -146,7 +145,7 @@ struct TerminalProjectsSidebar: View {
             if workspace.projectLayout.projects.count > 1 || project.directory != nil || project.name != L10n.string("project.default") {
                 projectHeader(project, activity: activity)
             }
-            if !collapsedProjects.contains(project.id) {
+            if !workspace.collapsedProjectIDs.contains(project.id) {
                 ForEach(project.tabs) { layoutTab in
                     if let tab = workspace.sessionRegistry.sessions[layoutTab.focusedTerminalID], !isHidden(layoutTab) {
                         terminalRow(tab, layoutTab: layoutTab)
@@ -166,13 +165,13 @@ struct TerminalProjectsSidebar: View {
     }
 
     private func isHidden(_ layoutTab: TerminalProjectTab) -> Bool {
-        layoutTab.layout.terminalIDs.contains { workspace.sessionRegistry.sessions[$0]?.runtimeRestoreHidden == true }
+        workspace.isHiddenInSidebar(layoutTab)
     }
 
     private func projectHeader(_ project: TerminalProject, activity: TerminalProjectActivity) -> some View {
         Button { selectOrToggle(project) } label: {
             HStack(spacing: 5) {
-                Image(systemName: collapsedProjects.contains(project.id) ? "chevron.right" : "chevron.down").font(.system(size: 8))
+                Image(systemName: workspace.collapsedProjectIDs.contains(project.id) ? "chevron.right" : "chevron.down").font(.system(size: 8))
                 Image(systemName: project.id == workspace.projectLayout.selectedProjectID ? "folder.fill" : "folder")
                 Text(project.name).lineLimit(1)
                 Spacer(minLength: 0)
@@ -194,8 +193,8 @@ struct TerminalProjectsSidebar: View {
     }
 
     private func selectOrToggle(_ project: TerminalProject) {
-        if collapsedProjects.contains(project.id) { collapsedProjects.remove(project.id) }
-        else if workspace.projectLayout.selectedProjectID == project.id { collapsedProjects.insert(project.id) }
+        if workspace.collapsedProjectIDs.contains(project.id) { workspace.collapsedProjectIDs.remove(project.id) }
+        else if workspace.projectLayout.selectedProjectID == project.id { workspace.collapsedProjectIDs.insert(project.id) }
         workspace.selectProject(project.id)
         if project.tabs.isEmpty { workspace.newTab(startDirectory: project.directory) }
     }
