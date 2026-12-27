@@ -36,8 +36,53 @@ export interface PluginSidecarPanel {
   priority?: number
   minWidth?: number
   defaultWidth?: number
+  maxWidth?: number
   /** Whether to show a dedicated icon entry in MuseTerm's right sidebar rail (defaults to true). */
   sidebarEntry?: boolean
+}
+
+export type SidecarLifecycleEventType =
+  | "open"
+  | "close"
+  | "visibilityChange"
+  | "focus"
+  | "blur"
+
+export interface SidecarLifecycleEvent {
+  type: SidecarLifecycleEventType
+  pluginId: string
+  panelId: string
+  isOpen: boolean
+  isVisible: boolean
+  isFocused: boolean
+  visible: boolean
+  focused: boolean
+  reason: string
+}
+
+export interface SidecarWidthOptions {
+  panelId?: string
+  width?: number
+  minWidth?: number
+  defaultWidth?: number
+  maxWidth?: number
+}
+
+export interface SidecarOpenOptions extends SidecarWidthOptions {}
+
+export interface SidecarPanelState {
+  ok: boolean
+  pluginId: string
+  panelId: string
+  isOpen: boolean
+  isVisible: boolean
+  isFocused: boolean
+  width: number
+  minWidth: number
+  defaultWidth: number
+  maxWidth: number
+  opened?: boolean
+  blockedBySessionTunnel?: boolean
 }
 
 export interface SidecarChatAction {
@@ -92,6 +137,17 @@ export interface SidecarHostAPI {
     set(key: string, value: unknown): Promise<void>
     delete(key: string): Promise<void>
   }
+  sidecar: {
+    open(options?: SidecarOpenOptions): Promise<SidecarPanelState>
+    close(options?: { panelId?: string }): Promise<{
+      ok: boolean
+      closed: boolean
+      pluginId: string
+      panelId: string
+    }>
+    setWidth(options: SidecarWidthOptions): Promise<SidecarPanelState>
+    getState(options?: { panelId?: string }): Promise<SidecarPanelState>
+  }
   ui: {
     postMessage(msg: {
       id?: string
@@ -109,6 +165,12 @@ export interface SidecarHostAPI {
 
 export interface SidecarController {
   onInit?(): Promise<void> | void
+  onOpen?(event: SidecarLifecycleEvent): Promise<void> | void
+  onClose?(event: SidecarLifecycleEvent): Promise<void> | void
+  onVisibilityChange?(event: SidecarLifecycleEvent): Promise<void> | void
+  onFocus?(event: SidecarLifecycleEvent): Promise<void> | void
+  onBlur?(event: SidecarLifecycleEvent): Promise<void> | void
+  onLifecycle?(event: SidecarLifecycleEvent): Promise<void> | void
   onMessage?(input: {
     text: string
     includeTerminalContext?: boolean
@@ -414,6 +476,24 @@ function permissionIssues(manifest: PluginManifest): ManifestIssue[] {
           message: "webview 面板必须声明插件目录内的相对 .html 文件路径",
         })
       }
+    }
+    if (panel.minWidth !== undefined && panel.maxWidth !== undefined && panel.minWidth > panel.maxWidth) {
+      issues.push({
+        path: `/museterm/sidecarPanels/${index}/maxWidth`,
+        message: "最大宽度不能小于最小宽度",
+      })
+    }
+    if (panel.minWidth !== undefined && panel.defaultWidth !== undefined && panel.defaultWidth < panel.minWidth) {
+      issues.push({
+        path: `/museterm/sidecarPanels/${index}/defaultWidth`,
+        message: "默认宽度不能小于最小宽度",
+      })
+    }
+    if (panel.maxWidth !== undefined && panel.defaultWidth !== undefined && panel.defaultWidth > panel.maxWidth) {
+      issues.push({
+        path: `/museterm/sidecarPanels/${index}/defaultWidth`,
+        message: "默认宽度不能大于最大宽度",
+      })
     }
   }
   if (manifest.ai !== undefined && !granted.has("ai.suggest")) {

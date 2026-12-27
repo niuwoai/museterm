@@ -21,6 +21,722 @@ nonisolated struct SidecarChatMessage: Identifiable, Equatable, Sendable {
     let timestamp: Date
 }
 
+/// Resolved and validated width bounds for a plugin Sidecar panel.
+nonisolated struct PluginSidecarWidthBounds: Equatable, Sendable {
+    static let hostMinWidth: Double = 280
+    static let hostMaxMinWidth: Double = 900
+    static let hostMaxDefaultWidth: Double = 960
+    static let hostMaxWidth: Double = 1200
+    static let fallbackMinWidth: Double = 320
+    static let fallbackDefaultWidth: Double = 390
+    static let fallbackMaxWidthFloor: Double = 880
+    static let minimumTerminalSafeWidth: Double = 320
+
+    nonisolated struct RuntimeOverride: Equatable, Sendable {
+        var minWidth: Double?
+        var defaultWidth: Double?
+        var maxWidth: Double?
+    }
+
+    let minWidth: Double
+    let defaultWidth: Double
+    let maxWidth: Double
+
+    static func resolved(
+        for panel: TerminalPluginSidecarPanel,
+        override: RuntimeOverride? = nil
+    ) -> PluginSidecarWidthBounds {
+        let rawMin = override?.minWidth ?? panel.minWidth
+        let rawMax = override?.maxWidth ?? panel.maxWidth
+        let rawDefault = override?.defaultWidth ?? panel.defaultWidth
+
+        let resolvedMin: Double
+        if let rawMin {
+            resolvedMin = min(max(rawMin, hostMinWidth), hostMaxMinWidth)
+        } else if let rawMax {
+            let clampedMax = min(max(rawMax, hostMinWidth), hostMaxWidth)
+            resolvedMin = min(max(min(fallbackMinWidth, clampedMax), hostMinWidth), hostMaxMinWidth)
+        } else {
+            resolvedMin = fallbackMinWidth
+        }
+
+        let resolvedMax: Double
+        if let rawMax {
+            resolvedMax = max(resolvedMin, min(max(rawMax, hostMinWidth), hostMaxWidth))
+        } else {
+            resolvedMax = min(hostMaxWidth, max(resolvedMin + 320, fallbackMaxWidthFloor))
+        }
+
+        let preferredDefault = rawDefault ?? max(fallbackDefaultWidth, resolvedMin)
+        let resolvedDefault = min(max(preferredDefault, resolvedMin), resolvedMax)
+        return PluginSidecarWidthBounds(
+            minWidth: resolvedMin,
+            defaultWidth: resolvedDefault,
+            maxWidth: resolvedMax
+        )
+    }
+
+    static func validateRuntimeUpdate(
+        panel: TerminalPluginSidecarPanel,
+        existingOverride: RuntimeOverride?,
+        minWidth: Double?,
+        defaultWidth: Double?,
+        maxWidth: Double?,
+        width: Double?
+    ) throws -> (override: RuntimeOverride, bounds: PluginSidecarWidthBounds, clampedWidth: Double?) {
+        if let minWidth {
+            guard minWidth.isFinite, (hostMinWidth...hostMaxMinWidth).contains(minWidth) else {
+                throw TerminalPluginError.invalidResponse("minWidth must be between \(Int(hostMinWidth)) and \(Int(hostMaxMinWidth))")
+            }
+        }
+        if let defaultWidth {
+            guard defaultWidth.isFinite, (hostMinWidth...hostMaxDefaultWidth).contains(defaultWidth) else {
+                throw TerminalPluginError.invalidResponse("defaultWidth must be between \(Int(hostMinWidth)) and \(Int(hostMaxDefaultWidth))")
+            }
+        }
+        if let maxWidth {
+            guard maxWidth.isFinite, (hostMinWidth...hostMaxWidth).contains(maxWidth) else {
+                throw TerminalPluginError.invalidResponse("maxWidth must be between \(Int(hostMinWidth)) and \(Int(hostMaxWidth))")
+            }
+        }
+        if let width {
+            guard width.isFinite, width > 0 else {
+                throw TerminalPluginError.invalidResponse("width must be a finite positive number")
+            }
+        }
+
+        var nextOverride = existingOverride ?? RuntimeOverride()
+        if let minWidth { nextOverride.minWidth = minWidth }
+        if let defaultWidth { nextOverride.defaultWidth = defaultWidth }
+        if let maxWidth { nextOverride.maxWidth = maxWidth }
+
+        let effectiveDeclaredMin = nextOverride.minWidth ?? panel.minWidth
+        let effectiveDeclaredMax = nextOverride.maxWidth ?? panel.maxWidth
+        let effectiveDeclaredDefault = nextOverride.defaultWidth ?? panel.defaultWidth
+
+        let effectiveMinForCheck = effectiveDeclaredMin ?? (
+            effectiveDeclaredMax.map { min(fallbackMinWidth, $0) } ?? fallbackMinWidth
+        )
+        let effectiveMaxForCheck = effectiveDeclaredMax ?? min(
+            hostMaxWidth,
+            max(effectiveMinForCheck + 320, fallbackMaxWidthFloor)
+        )
+
+        if effectiveMinForCheck > effectiveMaxForCheck {
+            throw TerminalPluginError.invalidResponse("minWidth cannot exceed maxWidth")
+        }
+        if let explicitDefault = defaultWidth {
+            if explicitDefault < effectiveMinForCheck || explicitDefault > effectiveMaxForCheck {
+                throw TerminalPluginError.invalidResponse("defaultWidth must fall within [minWidth, maxWidth]")
+            }
+        } else if let existingDefault = effectiveDeclaredDefault,
+                  minWidth != nil || maxWidth != nil,
+                  existingDefault < effectiveMinForCheck || existingDefault > effectiveMaxForCheck {
+            // Keep persisted/manifest default clamped when only bounds were tightened.
+            nextOverride.defaultWidth = min(max(existingDefault, effectiveMinForCheck), effectiveMaxForCheck)
+        }
+
+        let bounds = resolved(for: panel, override: nextOverride)
+        let clampedWidth = width.map { bounds.clamped($0) }
+        return (nextOverride, bounds, clampedWidth)
+    }
+
+    func clamped(_ candidate: Double) -> Double {
+        min(max(candidate, minWidth), maxWidth)
+    }
+
+    func effectiveDisplayWidth(preferred: Double, availableMaxWidth: Double?) -> Double {
+        let clampedPreferred = clamped(preferred)
+        guard let availableMaxWidth, availableMaxWidth.isFinite else {
+            return clampedPreferred
+        }
+        let safeCeiling = max(Self.hostMinWidth, availableMaxWidth)
+        return min(clampedPreferred, safeCeiling)
+    }
+
+    static func availableSidecarMaxWidth(
+        windowWidth: Double,
+        leftSidebarWidth: Double,
+        railWidth: Double,
+        resizeHandleWidth: Double = 8
+    ) -> Double {
+        max(
+            hostMinWidth,
+            windowWidth - leftSidebarWidth - railWidth - resizeHandleWidth - minimumTerminalSafeWidth
+        )
+    }
+}
+
+nonisolated enum PluginSidecarLifecycleEventKind: String, Codable, Equatable, Sendable {
+    case open
+    case close
+    case visibilityChange
+    case focus
+    case blur
+}
+
+nonisolated struct PluginSidecarLifecycleEvent: Equatable, Sendable {
+    let kind: PluginSidecarLifecycleEventKind
+    let pluginID: String
+    let panelID: String
+    let isOpen: Bool
+    let isVisible: Bool
+    let isFocused: Bool
+    let reason: String
+
+    var rpcMethod: String {
+        switch kind {
+        case .open: return "sidecar.open"
+        case .close: return "sidecar.close"
+        case .visibilityChange: return "sidecar.visibilityChange"
+        case .focus: return "sidecar.focus"
+        case .blur: return "sidecar.blur"
+        }
+    }
+
+    var payloadDictionary: [String: Any] {
+        [
+            "type": kind.rawValue,
+            "pluginId": pluginID,
+            "panelId": panelID,
+            "isOpen": isOpen,
+            "isVisible": isVisible,
+            "isFocused": isFocused,
+            "visible": isVisible,
+            "focused": isFocused,
+            "reason": reason,
+        ]
+    }
+}
+
+nonisolated struct PluginSidecarLifecycleState: Equatable, Sendable {
+    var isOpen = false
+    var isVisible = false
+    var isFocused = false
+}
+
+/// Deterministic state machine tracking sidecar panel open/close, visibility, and focus transitions.
+/// Guarantees ordered, non-duplicated events across long-lived sessions and panel switches.
+nonisolated struct PluginSidecarLifecycleCoordinator: Sendable {
+    nonisolated struct Key: Hashable, Sendable {
+        let pluginID: String
+        let panelID: String
+    }
+
+    private(set) var activeKey: Key?
+    private(set) var isWindowVisible = true
+    private(set) var isOverlayOccluded = false
+    private var states: [Key: PluginSidecarLifecycleState] = [:]
+
+    func state(pluginID: String, panelID: String) -> PluginSidecarLifecycleState {
+        states[Key(pluginID: pluginID, panelID: panelID)] ?? PluginSidecarLifecycleState()
+    }
+
+    mutating func setActivePanel(
+        pluginID: String,
+        panelID: String,
+        reason: String
+    ) -> [PluginSidecarLifecycleEvent] {
+        let nextKey = Key(pluginID: pluginID, panelID: panelID)
+        if activeKey == nextKey, states[nextKey]?.isOpen == true {
+            return []
+        }
+        var events: [PluginSidecarLifecycleEvent] = []
+        if let previous = activeKey, previous != nextKey {
+            events.append(contentsOf: closeEvents(for: previous, reason: reason))
+        }
+        activeKey = nextKey
+        let visible = isWindowVisible
+        states[nextKey] = PluginSidecarLifecycleState(isOpen: true, isVisible: visible, isFocused: false)
+        events.append(PluginSidecarLifecycleEvent(
+            kind: .open,
+            pluginID: pluginID,
+            panelID: panelID,
+            isOpen: true,
+            isVisible: visible,
+            isFocused: false,
+            reason: reason
+        ))
+        if visible {
+            events.append(PluginSidecarLifecycleEvent(
+                kind: .visibilityChange,
+                pluginID: pluginID,
+                panelID: panelID,
+                isOpen: true,
+                isVisible: true,
+                isFocused: false,
+                reason: reason
+            ))
+        }
+        return events
+    }
+
+    mutating func clearActivePanel(reason: String) -> [PluginSidecarLifecycleEvent] {
+        guard let previous = activeKey else { return [] }
+        activeKey = nil
+        return closeEvents(for: previous, reason: reason)
+    }
+
+    mutating func setWindowVisible(_ visible: Bool, reason: String) -> [PluginSidecarLifecycleEvent] {
+        guard isWindowVisible != visible else { return [] }
+        isWindowVisible = visible
+        guard let key = activeKey, var current = states[key], current.isOpen else { return [] }
+        var events: [PluginSidecarLifecycleEvent] = []
+        if !visible {
+            if current.isFocused {
+                current.isFocused = false
+                events.append(PluginSidecarLifecycleEvent(
+                    kind: .blur,
+                    pluginID: key.pluginID,
+                    panelID: key.panelID,
+                    isOpen: true,
+                    isVisible: current.isVisible,
+                    isFocused: false,
+                    reason: reason
+                ))
+            }
+            if current.isVisible {
+                current.isVisible = false
+                events.append(PluginSidecarLifecycleEvent(
+                    kind: .visibilityChange,
+                    pluginID: key.pluginID,
+                    panelID: key.panelID,
+                    isOpen: true,
+                    isVisible: false,
+                    isFocused: false,
+                    reason: reason
+                ))
+            }
+        } else if !current.isVisible {
+            current.isVisible = true
+            events.append(PluginSidecarLifecycleEvent(
+                kind: .visibilityChange,
+                pluginID: key.pluginID,
+                panelID: key.panelID,
+                isOpen: true,
+                isVisible: true,
+                isFocused: false,
+                reason: reason
+            ))
+        }
+        states[key] = current
+        return events
+    }
+
+    mutating func setOverlayOccluded(_ occluded: Bool, reason: String) -> [PluginSidecarLifecycleEvent] {
+        guard isOverlayOccluded != occluded else { return [] }
+        isOverlayOccluded = occluded
+        guard occluded, let key = activeKey, var current = states[key], current.isFocused else {
+            return []
+        }
+        current.isFocused = false
+        states[key] = current
+        return [
+            PluginSidecarLifecycleEvent(
+                kind: .blur,
+                pluginID: key.pluginID,
+                panelID: key.panelID,
+                isOpen: current.isOpen,
+                isVisible: current.isVisible,
+                isFocused: false,
+                reason: reason
+            )
+        ]
+    }
+
+    mutating func setFocus(
+        pluginID: String,
+        panelID: String,
+        isFocused: Bool,
+        reason: String
+    ) -> [PluginSidecarLifecycleEvent] {
+        let key = Key(pluginID: pluginID, panelID: panelID)
+        guard var current = states[key], current.isOpen else { return [] }
+        if isFocused {
+            guard current.isVisible, !isOverlayOccluded, !current.isFocused else { return [] }
+            current.isFocused = true
+            states[key] = current
+            return [
+                PluginSidecarLifecycleEvent(
+                    kind: .focus,
+                    pluginID: pluginID,
+                    panelID: panelID,
+                    isOpen: true,
+                    isVisible: true,
+                    isFocused: true,
+                    reason: reason
+                )
+            ]
+        } else {
+            guard current.isFocused else { return [] }
+            current.isFocused = false
+            states[key] = current
+            return [
+                PluginSidecarLifecycleEvent(
+                    kind: .blur,
+                    pluginID: pluginID,
+                    panelID: panelID,
+                    isOpen: current.isOpen,
+                    isVisible: current.isVisible,
+                    isFocused: false,
+                    reason: reason
+                )
+            ]
+        }
+    }
+
+    func snapshotEvents(
+        for pluginID: String,
+        panelID: String,
+        reason: String
+    ) -> [PluginSidecarLifecycleEvent] {
+        let current = state(pluginID: pluginID, panelID: panelID)
+        guard current.isOpen else { return [] }
+        var events: [PluginSidecarLifecycleEvent] = [
+            PluginSidecarLifecycleEvent(
+                kind: .open,
+                pluginID: pluginID,
+                panelID: panelID,
+                isOpen: true,
+                isVisible: current.isVisible,
+                isFocused: false,
+                reason: reason
+            )
+        ]
+        if current.isVisible {
+            events.append(PluginSidecarLifecycleEvent(
+                kind: .visibilityChange,
+                pluginID: pluginID,
+                panelID: panelID,
+                isOpen: true,
+                isVisible: true,
+                isFocused: false,
+                reason: reason
+            ))
+        }
+        if current.isFocused {
+            events.append(PluginSidecarLifecycleEvent(
+                kind: .focus,
+                pluginID: pluginID,
+                panelID: panelID,
+                isOpen: true,
+                isVisible: true,
+                isFocused: true,
+                reason: reason
+            ))
+        }
+        return events
+    }
+
+    private mutating func closeEvents(
+        for key: Key,
+        reason: String
+    ) -> [PluginSidecarLifecycleEvent] {
+        guard var current = states[key], current.isOpen else { return [] }
+        var events: [PluginSidecarLifecycleEvent] = []
+        if current.isFocused {
+            current.isFocused = false
+            events.append(PluginSidecarLifecycleEvent(
+                kind: .blur,
+                pluginID: key.pluginID,
+                panelID: key.panelID,
+                isOpen: true,
+                isVisible: current.isVisible,
+                isFocused: false,
+                reason: reason
+            ))
+        }
+        if current.isVisible {
+            current.isVisible = false
+            events.append(PluginSidecarLifecycleEvent(
+                kind: .visibilityChange,
+                pluginID: key.pluginID,
+                panelID: key.panelID,
+                isOpen: false,
+                isVisible: false,
+                isFocused: false,
+                reason: reason
+            ))
+        }
+        current.isOpen = false
+        events.append(PluginSidecarLifecycleEvent(
+            kind: .close,
+            pluginID: key.pluginID,
+            panelID: key.panelID,
+            isOpen: false,
+            isVisible: false,
+            isFocused: false,
+            reason: reason
+        ))
+        states[key] = current
+        return events
+    }
+}
+
+/// Manages long-lived Sidecar plugin sessions, remembers active panels and per-panel width
+/// bounds/persistence, and dispatches ordered lifecycle events (`open`, `close`,
+/// `visibilityChange`, `focus`, `blur`) to worker sessions and WebViews.
+@MainActor
+final class PluginSidecarHostManager: ObservableObject {
+    static let shared = PluginSidecarHostManager()
+
+    private enum Keys {
+        static let lastPluginID = "plugin.sidecar.lastPluginID"
+        static let lastPanelID = "plugin.sidecar.lastPanelID"
+    }
+
+    private struct Key: Hashable {
+        let pluginID: String
+        let panelID: String
+    }
+
+    @Published var isSidecarVisible = false
+    @Published private(set) var activePluginID: String?
+    @Published private(set) var activePanelID: String?
+    @Published private(set) var layoutVersion = 0
+
+    let userDefaults: UserDefaults
+    let notificationCenter: NotificationCenter
+    private var sessions: [Key: TerminalPluginSidecarSession] = [:]
+    private var widthOverrides: [Key: PluginSidecarWidthBounds.RuntimeOverride] = [:]
+    private var preferredWidths: [Key: Double] = [:]
+    private var lifecycle = PluginSidecarLifecycleCoordinator()
+    lazy var hostBridge: TerminalPluginHostBridge = TerminalPluginHostBridge(
+        sidecarManager: self,
+        notificationCenter: notificationCenter
+    )
+
+    init(
+        userDefaults: UserDefaults = .standard,
+        notificationCenter: NotificationCenter = .default
+    ) {
+        self.userDefaults = userDefaults
+        self.notificationCenter = notificationCenter
+    }
+
+    func rememberActivePanel(pluginID: String, panelID: String) {
+        userDefaults.set(pluginID, forKey: Keys.lastPluginID)
+        userDefaults.set(panelID, forKey: Keys.lastPanelID)
+    }
+
+    func resolvePanelToOpen() -> (pluginID: String, panelID: String)? {
+        let preferred = TerminalPluginStore.shared.enabledSidebarEntryPanels()
+        let panels = preferred.isEmpty ? TerminalPluginStore.shared.enabledSidecarPanels() : preferred
+        guard !panels.isEmpty else { return nil }
+        if let savedPlugin = userDefaults.string(forKey: Keys.lastPluginID),
+           let savedPanel = userDefaults.string(forKey: Keys.lastPanelID),
+           panels.contains(where: { $0.plugin.id == savedPlugin && $0.panel.id == savedPanel }) {
+            return (savedPlugin, savedPanel)
+        }
+        return (panels[0].plugin.id, panels[0].panel.id)
+    }
+
+    // MARK: - Width Bounds & Persistence
+
+    func widthStorageKey(pluginID: String, panelID: String) -> String {
+        "plugin.sidecar.width.\(pluginID)::\(panelID)"
+    }
+
+    func widthBounds(
+        for pluginID: String,
+        panel: TerminalPluginSidecarPanel
+    ) -> PluginSidecarWidthBounds {
+        let key = Key(pluginID: pluginID, panelID: panel.id)
+        return PluginSidecarWidthBounds.resolved(for: panel, override: widthOverrides[key])
+    }
+
+    func preferredWidth(
+        for pluginID: String,
+        panel: TerminalPluginSidecarPanel
+    ) -> Double {
+        let key = Key(pluginID: pluginID, panelID: panel.id)
+        let bounds = widthBounds(for: pluginID, panel: panel)
+        if let cached = preferredWidths[key] {
+            return bounds.clamped(cached)
+        }
+        let saved = userDefaults.double(forKey: widthStorageKey(pluginID: pluginID, panelID: panel.id))
+        if saved > 0 {
+            return bounds.clamped(saved)
+        }
+        return bounds.defaultWidth
+    }
+
+    @discardableResult
+    func setUserDraggedWidth(
+        _ width: Double,
+        pluginID: String,
+        panel: TerminalPluginSidecarPanel
+    ) -> Double {
+        let key = Key(pluginID: pluginID, panelID: panel.id)
+        let bounds = widthBounds(for: pluginID, panel: panel)
+        let clamped = bounds.clamped(width)
+        preferredWidths[key] = clamped
+        userDefaults.set(clamped, forKey: widthStorageKey(pluginID: pluginID, panelID: panel.id))
+        layoutVersion += 1
+        return clamped
+    }
+
+    @discardableResult
+    func configureWidth(
+        plugin: TerminalPlugin,
+        panel: TerminalPluginSidecarPanel,
+        width: Double?,
+        minWidth: Double?,
+        defaultWidth: Double?,
+        maxWidth: Double?
+    ) throws -> (bounds: PluginSidecarWidthBounds, width: Double) {
+        let key = Key(pluginID: plugin.id, panelID: panel.id)
+        let validated = try PluginSidecarWidthBounds.validateRuntimeUpdate(
+            panel: panel,
+            existingOverride: widthOverrides[key],
+            minWidth: minWidth,
+            defaultWidth: defaultWidth,
+            maxWidth: maxWidth,
+            width: width
+        )
+        widthOverrides[key] = validated.override
+
+        let storageKey = widthStorageKey(pluginID: plugin.id, panelID: panel.id)
+        let resolvedWidth: Double
+        if let explicitWidth = validated.clampedWidth {
+            resolvedWidth = explicitWidth
+            preferredWidths[key] = resolvedWidth
+            userDefaults.set(resolvedWidth, forKey: storageKey)
+        } else if let existingPreferred = preferredWidths[key] {
+            resolvedWidth = validated.bounds.clamped(existingPreferred)
+            preferredWidths[key] = resolvedWidth
+            userDefaults.set(resolvedWidth, forKey: storageKey)
+        } else {
+            let saved = userDefaults.double(forKey: storageKey)
+            if saved > 0 {
+                resolvedWidth = validated.bounds.clamped(saved)
+                preferredWidths[key] = resolvedWidth
+                userDefaults.set(resolvedWidth, forKey: storageKey)
+            } else {
+                resolvedWidth = validated.bounds.defaultWidth
+                preferredWidths[key] = resolvedWidth
+            }
+        }
+        layoutVersion += 1
+        return (validated.bounds, resolvedWidth)
+    }
+
+    // MARK: - Lifecycle Dispatch
+
+    func isPanelOpen(pluginID: String, panelID: String) -> Bool {
+        lifecycle.state(pluginID: pluginID, panelID: panelID).isOpen
+    }
+
+    func lifecycleState(pluginID: String, panelID: String) -> PluginSidecarLifecycleState {
+        lifecycle.state(pluginID: pluginID, panelID: panelID)
+    }
+
+    func updateActivePanel(
+        pluginID: String?,
+        panelID: String?,
+        reason: String
+    ) {
+        let events: [PluginSidecarLifecycleEvent]
+        if let pluginID, let panelID {
+            activePluginID = pluginID
+            activePanelID = panelID
+            isSidecarVisible = true
+            events = lifecycle.setActivePanel(pluginID: pluginID, panelID: panelID, reason: reason)
+        } else {
+            activePluginID = nil
+            activePanelID = nil
+            isSidecarVisible = false
+            events = lifecycle.clearActivePanel(reason: reason)
+        }
+        deliver(events)
+    }
+
+    func updateWindowVisibility(_ visible: Bool, reason: String) {
+        deliver(lifecycle.setWindowVisible(visible, reason: reason))
+    }
+
+    func updateOverlayOcclusion(_ occluded: Bool, reason: String) {
+        deliver(lifecycle.setOverlayOccluded(occluded, reason: reason))
+    }
+
+    func updateFocus(
+        pluginID: String,
+        panelID: String,
+        isFocused: Bool,
+        reason: String
+    ) {
+        deliver(lifecycle.setFocus(pluginID: pluginID, panelID: panelID, isFocused: isFocused, reason: reason))
+    }
+
+    private func deliver(_ events: [PluginSidecarLifecycleEvent]) {
+        for event in events {
+            let key = Key(pluginID: event.pluginID, panelID: event.panelID)
+            sessions[key]?.deliverLifecycleEvent(event)
+        }
+    }
+
+    // MARK: - Session Management
+
+    func session(
+        for plugin: TerminalPlugin,
+        panel: TerminalPluginSidecarPanel,
+        workspace: TerminalWorkspace,
+        preferences: TerminalPreferences
+    ) -> TerminalPluginSidecarSession {
+        hostBridge.workspace = workspace
+        hostBridge.preferences = preferences
+        return session(for: plugin, panel: panel)
+    }
+
+    func session(
+        for plugin: TerminalPlugin,
+        panel: TerminalPluginSidecarPanel,
+        sandboxEnabled: Bool = true,
+        runtimeOverride: URL? = nil
+    ) -> TerminalPluginSidecarSession {
+        let key = Key(pluginID: plugin.id, panelID: panel.id)
+        if let existing = sessions[key], existing.plugin.version == plugin.version, existing.plugin.enabled == plugin.enabled {
+            return existing
+        }
+        sessions[key]?.stop()
+        let created = TerminalPluginSidecarSession(
+            plugin: plugin,
+            panel: panel,
+            hostBridge: hostBridge,
+            sandboxEnabled: sandboxEnabled,
+            runtimeOverride: runtimeOverride
+        )
+        sessions[key] = created
+        let snapshot = lifecycle.snapshotEvents(for: plugin.id, panelID: panel.id, reason: "session_attach")
+        for event in snapshot {
+            created.deliverLifecycleEvent(event)
+        }
+        return created
+    }
+
+    func stop(pluginID: String) {
+        if activePluginID == pluginID {
+            updateActivePanel(pluginID: nil, panelID: nil, reason: "plugin_stopped")
+        }
+        let matching = sessions.keys.filter { $0.pluginID == pluginID }
+        for key in matching {
+            sessions.removeValue(forKey: key)?.stop()
+        }
+        let overrideKeys = widthOverrides.keys.filter { $0.pluginID == pluginID }
+        for key in overrideKeys {
+            widthOverrides.removeValue(forKey: key)
+        }
+    }
+
+    func stopAll() {
+        updateActivePanel(pluginID: nil, panelID: nil, reason: "shutdown")
+        for (_, session) in sessions { session.stop() }
+        sessions.removeAll()
+        widthOverrides.removeAll()
+        preferredWidths.removeAll()
+    }
+}
+
 /// Bidirectional NDJSON JSON-RPC 2.0 session hosting a long-lived sandboxed Bun (or Node)
 /// worker process for one plugin Sidecar panel (`chat` or `webview`).
 @MainActor
@@ -30,11 +746,13 @@ final class TerminalPluginSidecarSession: ObservableObject {
     @Published private(set) var statusText: String?
     @Published private(set) var lastError: String?
     @Published private(set) var logs: [String] = []
+    @Published private(set) var lifecycleState = PluginSidecarLifecycleState()
 
     let plugin: TerminalPlugin
     let panel: TerminalPluginSidecarPanel
     private weak var hostBridge: TerminalPluginHostBridge?
     var onWebMessageFromPlugin: ((String) -> Void)?
+    var onLifecycleEventForWebView: ((PluginSidecarLifecycleEvent) -> Void)?
 
     private var process: Process?
     private var stdinHandle: FileHandle?
@@ -44,6 +762,9 @@ final class TerminalPluginSidecarSession: ObservableObject {
     private var stdoutBuffer = Data()
     private var nextHostID = 1
     private var pendingHostReplies: [String: CheckedContinuation<[String: Any], Error>] = [:]
+    private var hasCompletedInit = false
+    private var pendingLifecycleEvents: [PluginSidecarLifecycleEvent] = []
+    private let maxPendingLifecycleEvents = 32
     private let maxLogLines = 200
     private let sandboxEnabled: Bool
     private let runtimeOverride: URL?
@@ -68,6 +789,8 @@ final class TerminalPluginSidecarSession: ObservableObject {
             // Pure-WebView sidecar panels (e.g. classic games) run directly in the sandboxed WebView
             // without spawning any Bun/Node worker process.
             isRunning = true
+            hasCompletedInit = true
+            pendingLifecycleEvents.removeAll()
             lastError = nil
             return
         }
@@ -181,6 +904,8 @@ final class TerminalPluginSidecarSession: ObservableObject {
 
         do {
             _ = try await sendHostRequest(method: "sidecar.init", params: ["panelId": panel.id])
+            hasCompletedInit = true
+            flushPendingLifecycleEvents()
         } catch {
             stop()
             throw error
@@ -200,6 +925,8 @@ final class TerminalPluginSidecarSession: ObservableObject {
         stdoutHandle = nil
         stderrHandle = nil
         isRunning = false
+        hasCompletedInit = false
+        pendingLifecycleEvents.removeAll()
         statusText = nil
         let pending = pendingHostReplies
         pendingHostReplies.removeAll()
@@ -306,6 +1033,78 @@ final class TerminalPluginSidecarSession: ObservableObject {
             "jsonrpc": "2.0",
             "method": "host.ai.chunk",
             "params": ["streamId": streamID, "delta": delta],
+        ])
+    }
+
+    /// Delivers a lifecycle event (`open`, `close`, `visibilityChange`, `focus`, `blur`)
+    /// to both the worker controller (queued until `sidecar.init` completes) and any attached WebView.
+    func deliverLifecycleEvent(_ event: PluginSidecarLifecycleEvent) {
+        lifecycleState = PluginSidecarLifecycleState(
+            isOpen: event.isOpen,
+            isVisible: event.isVisible,
+            isFocused: event.isFocused
+        )
+        onLifecycleEventForWebView?(event)
+        guard !panel.isPureWebView else { return }
+        if isRunning && hasCompletedInit {
+            sendLifecycleNotification(event)
+        } else {
+            pendingLifecycleEvents.append(event)
+            if pendingLifecycleEvents.count > maxPendingLifecycleEvents {
+                pendingLifecycleEvents.removeFirst(pendingLifecycleEvents.count - maxPendingLifecycleEvents)
+            }
+        }
+    }
+
+    private func flushPendingLifecycleEvents() {
+        guard isRunning && hasCompletedInit && !panel.isPureWebView else { return }
+        let queued = pendingLifecycleEvents
+        pendingLifecycleEvents.removeAll()
+        if !queued.isEmpty {
+            for event in queued {
+                sendLifecycleNotification(event)
+            }
+        } else if lifecycleState.isOpen {
+            let openEvent = PluginSidecarLifecycleEvent(
+                kind: .open,
+                pluginID: plugin.id,
+                panelID: panel.id,
+                isOpen: true,
+                isVisible: lifecycleState.isVisible,
+                isFocused: false,
+                reason: "worker_started"
+            )
+            sendLifecycleNotification(openEvent)
+            if lifecycleState.isVisible {
+                sendLifecycleNotification(PluginSidecarLifecycleEvent(
+                    kind: .visibilityChange,
+                    pluginID: plugin.id,
+                    panelID: panel.id,
+                    isOpen: true,
+                    isVisible: true,
+                    isFocused: false,
+                    reason: "worker_started"
+                ))
+            }
+            if lifecycleState.isFocused {
+                sendLifecycleNotification(PluginSidecarLifecycleEvent(
+                    kind: .focus,
+                    pluginID: plugin.id,
+                    panelID: panel.id,
+                    isOpen: true,
+                    isVisible: true,
+                    isFocused: true,
+                    reason: "worker_started"
+                ))
+            }
+        }
+    }
+
+    private func sendLifecycleNotification(_ event: PluginSidecarLifecycleEvent) {
+        writeJSONLine([
+            "jsonrpc": "2.0",
+            "method": event.rpcMethod,
+            "params": event.payloadDictionary,
         ])
     }
 
@@ -476,6 +1275,8 @@ final class TerminalPluginSidecarSession: ObservableObject {
     private func handleProcessTerminated(status: Int32) {
         guard process != nil else { return }
         isRunning = false
+        hasCompletedInit = false
+        pendingLifecycleEvents.removeAll()
         statusText = nil
         let pending = pendingHostReplies
         pendingHostReplies.removeAll()
@@ -543,6 +1344,12 @@ final class TerminalPluginSidecarSession: ObservableObject {
         copyImage: (id) => callHost("host.pasteHistory.copyImage", { id }),
         clear: () => callHost("host.pasteHistory.clear", {}).then(() => undefined),
       },
+      sidecar: {
+        open: (options = {}) => callHost("host.sidecar.open", options),
+        close: (options = {}) => callHost("host.sidecar.close", options),
+        setWidth: (options = {}) => callHost("host.sidecar.setWidth", options),
+        getState: (options = {}) => callHost("host.sidecar.getState", options),
+      },
       ui: {
         postMessage: (msg) => send({ jsonrpc: "2.0", method: "ui.postMessage", params: msg }),
         appendDelta: (messageId, delta) => send({ jsonrpc: "2.0", method: "ui.appendDelta", params: { messageId, delta } }),
@@ -584,6 +1391,20 @@ final class TerminalPluginSidecarSession: ObservableObject {
       }
       if (msg.method === "sidecar.cancel") {
         try { await controller?.onCancel?.(); } catch {}
+        return;
+      }
+      const lifecycleHandlers = {
+        "sidecar.open": "onOpen",
+        "sidecar.close": "onClose",
+        "sidecar.visibilityChange": "onVisibilityChange",
+        "sidecar.focus": "onFocus",
+        "sidecar.blur": "onBlur",
+      };
+      if (Object.prototype.hasOwnProperty.call(lifecycleHandlers, msg.method)) {
+        const handlerName = lifecycleHandlers[msg.method];
+        const event = msg.params ?? {};
+        try { await controller?.[handlerName]?.(event); } catch {}
+        try { await controller?.onLifecycle?.(event); } catch {}
         return;
       }
       const respond = (result, error) => {

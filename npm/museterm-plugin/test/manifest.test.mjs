@@ -452,3 +452,72 @@ test("内置 AGY 清单覆盖修复版及后续版本，排除旧宿主", () => 
     assert.ok(paths(checkPluginPackage(pkg, { appVersion })).includes("/museterm/engines/museterm"))
   }
 })
+
+test("侧边栏面板校验 minWidth/defaultWidth/maxWidth 范围与大小关系", () => {
+  const panel = (overrides = {}) => ({
+    id: "custom-pane",
+    title: localized("Custom Pane", "自定义侧边栏"),
+    kind: "webview",
+    export: "createPane",
+    webEntry: "web/index.html",
+    ...overrides,
+  })
+  const sidecarManifest = (panelOverrides = {}, permissions = ["sidecar.panel"]) => ({
+    schemaVersion: 1,
+    engines: { museterm: ">=1.281.0" },
+    entry: "dist/index.js",
+    displayName: localized("Sidecar", "侧边栏"),
+    permissions,
+    sidecarPanels: [panel(panelOverrides)],
+  })
+
+  // Omitting maxWidth remains backward compatible
+  assert.deepEqual(
+    checkPluginPackage(packageFor(sidecarManifest({ minWidth: 320, defaultWidth: 420 }))),
+    [],
+  )
+  // Valid full bounds
+  assert.deepEqual(
+    checkPluginPackage(packageFor(sidecarManifest({ minWidth: 320, defaultWidth: 480, maxWidth: 800 }))),
+    [],
+  )
+  // Boundary values
+  assert.deepEqual(
+    checkPluginPackage(packageFor(sidecarManifest({ minWidth: 280, defaultWidth: 280, maxWidth: 1200 }))),
+    [],
+  )
+
+  // Missing sidecar.panel permission
+  assert.ok(
+    paths(checkPluginPackage(packageFor(sidecarManifest({}, ["palette"])))).includes("/museterm/permissions"),
+  )
+
+  // Out-of-range maxWidth
+  assert.ok(
+    paths(checkPluginPackage(packageFor(sidecarManifest({ maxWidth: 200 })))).includes("/museterm/sidecarPanels/0/maxWidth"),
+  )
+  assert.ok(
+    paths(checkPluginPackage(packageFor(sidecarManifest({ maxWidth: 1500 })))).includes("/museterm/sidecarPanels/0/maxWidth"),
+  )
+
+  // minWidth > maxWidth
+  assert.ok(
+    paths(checkPluginPackage(packageFor(sidecarManifest({ minWidth: 600, maxWidth: 500 })))).includes(
+      "/museterm/sidecarPanels/0/maxWidth",
+    ),
+  )
+
+  // defaultWidth < minWidth
+  assert.ok(
+    paths(checkPluginPackage(packageFor(sidecarManifest({ minWidth: 500, defaultWidth: 400, maxWidth: 700 })))).includes(
+      "/museterm/sidecarPanels/0/defaultWidth",
+    ),
+  )
+
+  // defaultWidth > maxWidth
+  assert.ok(
+    paths(checkPluginPackage(packageFor(sidecarManifest({ minWidth: 320, defaultWidth: 720, maxWidth: 600 })))).includes(
+      "/museterm/sidecarPanels/0/defaultWidth",
+    ),
+  )
+})
