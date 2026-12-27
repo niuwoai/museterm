@@ -16,6 +16,7 @@ struct ContentView: View {
     @State private var isSessionTunnelSheetPresented = false
     @State private var isSkillGuideSheetPresented = false
     @State private var presentedModalSurface: (pluginID: String, surfaceID: String)?
+    @State private var containerWidth: CGFloat = 0
 
     init(preferences: TerminalPreferences = TerminalPreferences()) {
         self.preferences = preferences
@@ -100,8 +101,11 @@ struct ContentView: View {
                         panel: panel,
                         workspace: workspace,
                         preferences: preferences,
+                        availableMaxWidth: availableSidecarMaxWidth,
+                        isOccludedByOverlay: isKeyboardOverlayActive,
                         onDismiss: { rightPanel = nil }
                     )
+                    .id([pluginID, panelID])
                 }
                 if rightPanel == nil {
                     TerminalPreviewSidebar(sourceID: workspace.selectedID)
@@ -136,9 +140,14 @@ struct ContentView: View {
         // 没有这条信号，输入就会被终端（shell）截走。
         .environment(
             \.terminalKeyboardOverlayActive,
-            commandPalettePresentation.isPresented
-                || aiCommandAssistant.phase == .composing
-                || presentedModalSurface != nil
+            isKeyboardOverlayActive
+        )
+        .background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { containerWidth = proxy.size.width }
+                    .onChange(of: proxy.size.width) { containerWidth = $0 }
+            }
         )
         .background(WindowConfigurator(workspace: workspace))
         .background(
@@ -207,6 +216,13 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .openPluginSidecar)) { notification in
             guard let pluginID = notification.userInfo?["pluginID"] as? String,
                   let panelID = notification.userInfo?["panelID"] as? String else { return }
+            guard workspace.selectedTab?.sessionTunnelStatus?.occupiesTerminal != true else {
+                rightPanel = .sessionTunnel
+                return
+            }
+            guard pluginStore.enabledSidecarPanels().contains(where: {
+                $0.plugin.id == pluginID && $0.panel.id == panelID
+            }) else { return }
             let forceOpen = (notification.userInfo?["forceOpen"] as? Bool) ?? false
             PluginSidecarHostManager.shared.rememberActivePanel(pluginID: pluginID, panelID: panelID)
             let target: TerminalRightPanel = .pluginSidecar(pluginID: pluginID, panelID: panelID)
@@ -215,6 +231,13 @@ struct ContentView: View {
                 rightPanel = target
             } else {
                 toggleRightPanel(target)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .closePluginSidecar)) { notification in
+            guard let pluginID = notification.userInfo?["pluginID"] as? String,
+                  let panelID = notification.userInfo?["panelID"] as? String else { return }
+            if rightPanel == .pluginSidecar(pluginID: pluginID, panelID: panelID) {
+                rightPanel = nil
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .togglePluginSidecar)) { _ in
@@ -239,10 +262,52 @@ struct ContentView: View {
             }
         }
         .onChange(of: rightPanel) { next in
-            if case .pluginSidecar = next {
-                PluginSidecarHostManager.shared.isSidecarVisible = true
-            } else {
-                PluginSidecarHostManager.shared.isSidecarVisible = false
+            switch next {
+            case let .pluginSidecar(pluginID, panelID):
+                PluginSidecarHostManager.shared.updateActivePanel(
+                    pluginID: pluginID,
+                    panelID: panelID,
+                    reason: "panel_selected"
+                )
+            case .sessionTunnel:
+                PluginSidecarHostManager.shared.updateActivePanel(
+                    pluginID: nil,
+                    panelID: nil,
+                    reason: "session_tunnel"
+                )
+            case .commandInspector:
+                PluginSidecarHostManager.shared.updateActivePanel(
+                    pluginID: nil,
+                    panelID: nil,
+                    reason: "command_inspector"
+                )
+            case .tasks:
+                PluginSidecarHostManager.shared.updateActivePanel(
+                    pluginID: nil,
+                    panelID: nil,
+                    reason: "task_panel"
+                )
+            case nil:
+                PluginSidecarHostManager.shared.updateActivePanel(
+                    pluginID: nil,
+                    panelID: nil,
+                    reason: "panel_closed"
+                )
+            }
+        }
+        .onChange(of: isKeyboardOverlayActive) { occluded in
+            PluginSidecarHostManager.shared.updateOverlayOcclusion(
+                occluded,
+                reason: occluded ? "overlay_presented" : "overlay_dismissed"
+            )
+        }
+        .onDisappear {
+            if case .pluginSidecar = rightPanel {
+                PluginSidecarHostManager.shared.updateActivePanel(
+                    pluginID: nil,
+                    panelID: nil,
+                    reason: "window_closed"
+                )
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .showCommandPalette)) { _ in
@@ -348,6 +413,26 @@ struct ContentView: View {
                 presentedModalSurface = (pluginID: candidate.plugin.id, surfaceID: candidate.surface.id)
             }
         }
+    }
+
+    private var isKeyboardOverlayActive: Bool {
+        commandPalettePresentation.isPresented
+            || aiCommandAssistant.phase == .composing
+            || presentedModalSurface != nil
+    }
+
+    private var availableSidecarMaxWidth: CGFloat? {
+        guard containerWidth > 0 else { return nil }
+        let leftWidth: Double = preferences.showsTabList ? preferences.sidebarExpandedWidth : 88
+        let railWidth: Double = (
+            workspace.selectedTab?.sessionTunnelStatus?.occupiesTerminal != true
+                && !pluginStore.enabledSidebarEntryPanels().isEmpty
+        ) ? Double(PluginSidecarRailView.railWidth) : 0
+        return CGFloat(PluginSidecarWidthBounds.availableSidecarMaxWidth(
+            windowWidth: Double(containerWidth),
+            leftSidebarWidth: leftWidth,
+            railWidth: railWidth
+        ))
     }
 
     private var activePluginSidecar: (pluginID: String, panelID: String)? {

@@ -297,6 +297,29 @@ AGY 优化器在主仓保留内置副本，并与独立插件仓同步。索引�
 - 不让插件读取应用里的模型 API Key 或密钥库明文。
 - 不做项目仓库级 `.museterm/` 自动加载。
 
+## 从命令打开右侧面板
+
+MuseTerm 1.281.0 起，已启用的插件可通过 `sidecar.panel` 权限控制自己在 `sidecarPanels` 中声明的面板。命令还需 `palette` 权限。即使尚未启动面板 Worker，命令也可以直接返回下列结果。
+
+```js
+return { type: "openSidecar", panelId: "inspector", width: 440 }
+```
+
+返回 `{ type: "closeSidecar", panelId: "inspector" }` 只会关闭该面板。主终端会随右侧面板的开关和拖动自动调整布局。
+
+清单可选填 `minWidth`（280–900）、`defaultWidth`（280–960）和 `maxWidth`（280–1200），按从小到大排列。用户拖动后的宽度按面板保存，窗口较小时宿主还会为终端预留空间。
+
+Worker 的 `host.sidecar` 和网页的 `window.museterm.sidecar` 提供相同的异步操作。
+
+```js
+await host.sidecar.open({ panelId: "inspector" })
+await host.sidecar.setWidth({ minWidth: 320, defaultWidth: 440, maxWidth: 720, width: 480 })
+const state = await host.sidecar.getState()
+await host.sidecar.close()
+```
+
+省略 `panelId` 时默认操作当前会话的面板。Worker 控制器可实现 `onOpen`、`onClose`、`onVisibilityChange`、`onFocus` 和 `onBlur`，也可用 `onLifecycle(event)` 统一处理。网页用 `const unsubscribe = window.museterm.onLifecycle(callback)` 订阅，销毁时调用 `unsubscribe()`。事件含 `type`、`panelId`、`isOpen`、`isVisible` 和 `isFocused`。
+
 ## v2 扩展：Bun + TypeScript 引擎、插件中心与 Sidecar 面板
 
 在 P0–P4 沙箱基线上新增了以下能力（全部保持 API Key 零暴露、Seatbelt 沙箱隔离与用户显式权限确认）：

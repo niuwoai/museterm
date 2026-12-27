@@ -307,7 +307,7 @@ enum TerminalPluginManifest {
         }
         var issues: [TerminalPluginIssue] = []
         var ids = Set<String>()
-        let allowed = Set(["id", "title", "symbol", "kind", "export", "webEntry", "priority", "minWidth", "defaultWidth", "sidebarEntry"])
+        let allowed = Set(["id", "title", "symbol", "kind", "export", "webEntry", "priority", "minWidth", "defaultWidth", "maxWidth", "sidebarEntry"])
         for (offset, panel) in panels.enumerated() {
             let path = "/museterm/sidecarPanels/\(offset)"
             for key in panel.keys where !allowed.contains(key) {
@@ -343,19 +343,40 @@ enum TerminalPluginManifest {
                     issues.append(issue("\(path)/webEntry", "webview 面板必须声明插件目录内的相对 .html 文件路径"))
                 }
             }
+            var parsedMinWidth: Double?
             if let rawMinWidth = panel["minWidth"] {
-                guard let number = doubleNumber(rawMinWidth), (280...900).contains(number) else {
+                if let number = doubleNumber(rawMinWidth), (280...900).contains(number) {
+                    parsedMinWidth = number
+                } else {
                     issues.append(issue("\(path)/minWidth", "最小宽度必须在 280 到 900 之间"))
-                    continue
                 }
             }
+            var parsedDefaultWidth: Double?
             if let rawDefaultWidth = panel["defaultWidth"] {
-                guard let number = doubleNumber(rawDefaultWidth), (280...960).contains(number) else {
+                if let number = doubleNumber(rawDefaultWidth), (280...960).contains(number) {
+                    parsedDefaultWidth = number
+                } else {
                     issues.append(issue("\(path)/defaultWidth", "默认宽度必须在 280 到 960 之间"))
-                    continue
                 }
             }
-            if let rawSidebarEntry = panel["sidebarEntry"], !(rawSidebarEntry is Bool) {
+            var parsedMaxWidth: Double?
+            if let rawMaxWidth = panel["maxWidth"] {
+                if let number = doubleNumber(rawMaxWidth), (280...1200).contains(number) {
+                    parsedMaxWidth = number
+                } else {
+                    issues.append(issue("\(path)/maxWidth", "最大宽度必须在 280 到 1200 之间"))
+                }
+            }
+            if let minW = parsedMinWidth, let maxW = parsedMaxWidth, minW > maxW {
+                issues.append(issue("\(path)/maxWidth", "最大宽度不能小于最小宽度"))
+            }
+            if let minW = parsedMinWidth, let defW = parsedDefaultWidth, defW < minW {
+                issues.append(issue("\(path)/defaultWidth", "默认宽度不能小于最小宽度"))
+            }
+            if let maxW = parsedMaxWidth, let defW = parsedDefaultWidth, defW > maxW {
+                issues.append(issue("\(path)/defaultWidth", "默认宽度不能大于最大宽度"))
+            }
+            if let rawSidebarEntry = panel["sidebarEntry"], jsonBoolean(rawSidebarEntry) == nil {
                 issues.append(issue("\(path)/sidebarEntry", "sidebarEntry 必须是布尔值"))
             }
             if let priority = panel["priority"] {
@@ -381,7 +402,8 @@ enum TerminalPluginManifest {
         let priority = min(max(value["priority"] as? Int ?? 100, 0), TerminalPluginCommand.maximumPriority)
         let minWidth = doubleNumber(value["minWidth"])
         let defaultWidth = doubleNumber(value["defaultWidth"])
-        let sidebarEntry = (value["sidebarEntry"] as? Bool) ?? true
+        let maxWidth = doubleNumber(value["maxWidth"])
+        let sidebarEntry = jsonBoolean(value["sidebarEntry"]) ?? true
         return TerminalPluginSidecarPanel(
             id: id,
             title: title,
@@ -392,6 +414,7 @@ enum TerminalPluginManifest {
             priority: priority,
             minWidth: minWidth,
             defaultWidth: defaultWidth,
+            maxWidth: maxWidth,
             sidebarEntry: sidebarEntry
         )
     }
@@ -558,9 +581,9 @@ enum TerminalPluginManifest {
     }
 
     private static func doubleNumber(_ value: Any?) -> Double? {
-        if let n = value as? Double { return n }
-        if let n = value as? Int { return Double(n) }
-        return nil
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        let resolved = number.doubleValue
+        return resolved.isFinite ? resolved : nil
     }
 
     private static func screenProviderIssues(_ value: Any?) -> [TerminalPluginIssue] {

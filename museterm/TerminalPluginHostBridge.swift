@@ -2,6 +2,9 @@ import AppKit
 import Foundation
 
 extension Notification.Name {
+    static let openPluginSidecar = Notification.Name("museTermOpenPluginSidecar")
+    static let closePluginSidecar = Notification.Name("museTermClosePluginSidecar")
+    static let togglePluginSidecar = Notification.Name("museTermTogglePluginSidecar")
     static let openPluginModal = Notification.Name("museTermOpenPluginModal")
     static let closePluginModal = Notification.Name("museTermClosePluginModal")
     static let openSessionTunnelSheet = Notification.Name("museTermOpenSessionTunnelSheet")
@@ -15,15 +18,25 @@ final class TerminalPluginHostBridge {
     weak var workspace: TerminalWorkspace?
     weak var preferences: TerminalPreferences?
     let pasteHistory: TerminalPasteHistory
+    private weak var sidecarManagerRef: PluginSidecarHostManager?
+    let notificationCenter: NotificationCenter
+
+    private var sidecarManager: PluginSidecarHostManager {
+        sidecarManagerRef ?? .shared
+    }
 
     init(
         workspace: TerminalWorkspace? = nil,
         preferences: TerminalPreferences? = nil,
-        pasteHistory: TerminalPasteHistory = .shared
+        pasteHistory: TerminalPasteHistory = .shared,
+        sidecarManager: PluginSidecarHostManager? = nil,
+        notificationCenter: NotificationCenter = .default
     ) {
         self.workspace = workspace
         self.preferences = preferences
         self.pasteHistory = pasteHistory
+        self.sidecarManagerRef = sidecarManager
+        self.notificationCenter = notificationCenter
     }
 
     func handleRPC(
@@ -230,6 +243,18 @@ final class TerminalPluginHostBridge {
             try requirePermission("paste.history", on: plugin)
             pasteHistory.clear()
             return ["ok": true]
+
+        case "host.sidecar.open":
+            return try openSidecar(params: params, plugin: plugin, session: session)
+
+        case "host.sidecar.close":
+            return try closeSidecar(params: params, plugin: plugin, session: session)
+
+        case "host.sidecar.setWidth":
+            return try setSidecarWidth(params: params, plugin: plugin, session: session)
+
+        case "host.sidecar.getState":
+            return try getSidecarState(params: params, plugin: plugin, session: session)
 
         default:
             throw TerminalPluginError.invalidResponse("Unsupported host method: \(method)")
@@ -542,6 +567,194 @@ final class TerminalPluginHostBridge {
         guard plugin.permissions.contains(permission) else {
             throw TerminalPluginError.missingPermission(permission)
         }
+    }
+
+    // MARK: - Sidecar Panel Control (strictly scoped to plugin's own declared panels)
+
+    private func resolveOwnedSidecarPanel(
+        params: [String: Any],
+        plugin: TerminalPlugin,
+        session: TerminalPluginSidecarSession?
+    ) throws -> TerminalPluginSidecarPanel {
+        guard plugin.enabled else {
+            throw TerminalPluginError.disabled(plugin.displayName)
+        }
+        try requirePermission("sidecar.panel", on: plugin)
+
+        if let rawPluginID = (params["pluginId"] as? String) ?? (params["pluginID"] as? String) {
+            let trimmedPluginID = rawPluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedPluginID.isEmpty && trimmedPluginID != plugin.id {
+                throw TerminalPluginError.missingPermission("sidecar.panel")
+            }
+        }
+
+        let rawPanelID = ((params["panelId"] as? String) ?? (params["panelID"] as? String))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetPanelID: String
+        if let rawPanelID, !rawPanelID.isEmpty {
+            targetPanelID = rawPanelID
+        } else if let sessionPanelID = session?.panel.id {
+            targetPanelID = sessionPanelID
+        } else if plugin.sidecarPanels.count == 1, let onlyPanel = plugin.sidecarPanels.first {
+            targetPanelID = onlyPanel.id
+        } else {
+            throw TerminalPluginError.invalidResponse("Missing panelId")
+        }
+
+        guard let panel = plugin.sidecarPanels.first(where: { $0.id == targetPanelID }) else {
+            throw TerminalPluginError.invalidResponse("Unknown sidecar panel: \(targetPanelID)")
+        }
+        return panel
+    }
+
+    private func optionalStrictDouble(_ params: [String: Any], key: String) throws -> Double? {
+        guard let raw = params[key], !(raw is NSNull) else { return nil }
+        guard let number = raw as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID(),
+              number.doubleValue.isFinite else {
+            throw TerminalPluginError.invalidResponse("\(key) must be a finite number")
+        }
+        return number.doubleValue
+    }
+
+    private func sidecarStatePayload(
+        plugin: TerminalPlugin,
+        panel: TerminalPluginSidecarPanel,
+        ok: Bool = true,
+        extra: [String: Any] = [:]
+    ) -> [String: Any] {
+        let bounds = sidecarManager.widthBounds(for: plugin.id, panel: panel)
+        let width = sidecarManager.preferredWidth(for: plugin.id, panel: panel)
+        let lifecycle = sidecarManager.lifecycleState(pluginID: plugin.id, panelID: panel.id)
+        var payload: [String: Any] = [
+            "ok": ok,
+            "pluginId": plugin.id,
+            "panelId": panel.id,
+            "isOpen": lifecycle.isOpen,
+            "isVisible": lifecycle.isVisible,
+            "isFocused": lifecycle.isFocused,
+            "width": width,
+            "minWidth": bounds.minWidth,
+            "defaultWidth": bounds.defaultWidth,
+            "maxWidth": bounds.maxWidth,
+        ]
+        for (key, value) in extra {
+            payload[key] = value
+        }
+        return payload
+    }
+
+    private func openSidecar(
+        params: [String: Any],
+        plugin: TerminalPlugin,
+        session: TerminalPluginSidecarSession?
+    ) throws -> [String: Any] {
+        let panel = try resolveOwnedSidecarPanel(params: params, plugin: plugin, session: session)
+        let width = try optionalStrictDouble(params, key: "width")
+        let minWidth = try optionalStrictDouble(params, key: "minWidth")
+        let defaultWidth = try optionalStrictDouble(params, key: "defaultWidth")
+        let maxWidth = try optionalStrictDouble(params, key: "maxWidth")
+
+        if width != nil || minWidth != nil || defaultWidth != nil || maxWidth != nil {
+            _ = try sidecarManager.configureWidth(
+                plugin: plugin,
+                panel: panel,
+                width: width,
+                minWidth: minWidth,
+                defaultWidth: defaultWidth,
+                maxWidth: maxWidth
+            )
+        }
+
+        if workspace?.selectedTab?.sessionTunnelStatus?.occupiesTerminal == true {
+            return sidecarStatePayload(
+                plugin: plugin,
+                panel: panel,
+                ok: false,
+                extra: [
+                    "opened": false,
+                    "blockedBySessionTunnel": true,
+                ]
+            )
+        }
+
+        sidecarManager.rememberActivePanel(pluginID: plugin.id, panelID: panel.id)
+        if NSApp != nil, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            activateMainWindow()
+        }
+        notificationCenter.post(
+            name: .openPluginSidecar,
+            object: nil,
+            userInfo: [
+                "pluginID": plugin.id,
+                "panelID": panel.id,
+                "forceOpen": true,
+            ]
+        )
+        return sidecarStatePayload(
+            plugin: plugin,
+            panel: panel,
+            ok: true,
+            extra: ["opened": true]
+        )
+    }
+
+    private func closeSidecar(
+        params: [String: Any],
+        plugin: TerminalPlugin,
+        session: TerminalPluginSidecarSession?
+    ) throws -> [String: Any] {
+        let panel = try resolveOwnedSidecarPanel(params: params, plugin: plugin, session: session)
+        let wasOpen = sidecarManager.isPanelOpen(pluginID: plugin.id, panelID: panel.id)
+        notificationCenter.post(
+            name: .closePluginSidecar,
+            object: nil,
+            userInfo: [
+                "pluginID": plugin.id,
+                "panelID": panel.id,
+            ]
+        )
+        return [
+            "ok": true,
+            "closed": wasOpen,
+            "pluginId": plugin.id,
+            "panelId": panel.id,
+        ]
+    }
+
+    private func setSidecarWidth(
+        params: [String: Any],
+        plugin: TerminalPlugin,
+        session: TerminalPluginSidecarSession?
+    ) throws -> [String: Any] {
+        let panel = try resolveOwnedSidecarPanel(params: params, plugin: plugin, session: session)
+        let width = try optionalStrictDouble(params, key: "width")
+        let minWidth = try optionalStrictDouble(params, key: "minWidth")
+        let defaultWidth = try optionalStrictDouble(params, key: "defaultWidth")
+        let maxWidth = try optionalStrictDouble(params, key: "maxWidth")
+
+        guard width != nil || minWidth != nil || defaultWidth != nil || maxWidth != nil else {
+            throw TerminalPluginError.invalidResponse("setWidth requires at least one of width, minWidth, defaultWidth, or maxWidth")
+        }
+
+        _ = try sidecarManager.configureWidth(
+            plugin: plugin,
+            panel: panel,
+            width: width,
+            minWidth: minWidth,
+            defaultWidth: defaultWidth,
+            maxWidth: maxWidth
+        )
+        return sidecarStatePayload(plugin: plugin, panel: panel, ok: true)
+    }
+
+    private func getSidecarState(
+        params: [String: Any],
+        plugin: TerminalPlugin,
+        session: TerminalPluginSidecarSession?
+    ) throws -> [String: Any] {
+        let panel = try resolveOwnedSidecarPanel(params: params, plugin: plugin, session: session)
+        return sidecarStatePayload(plugin: plugin, panel: panel, ok: true)
     }
 
     // MARK: - Guide State & Safe Native UI Navigation (zero secret exposure)

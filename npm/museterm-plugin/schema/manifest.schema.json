@@ -149,6 +149,7 @@
           "priority": { "type": "integer", "minimum": 0, "maximum": 380 },
           "minWidth": { "type": "number", "minimum": 280, "maximum": 900 },
           "defaultWidth": { "type": "number", "minimum": 280, "maximum": 960 },
+          "maxWidth": { "type": "number", "minimum": 280, "maximum": 1200 },
           "sidebarEntry": { "type": "boolean" }
         }
       }

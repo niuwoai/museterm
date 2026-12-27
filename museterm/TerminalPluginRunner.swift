@@ -420,6 +420,60 @@ nonisolated enum TerminalPluginRunner {
                 throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
             }
             return .fill(command: command)
+        case "openSidecar":
+            guard plugin.permissions.contains("sidecar.panel") else {
+                throw TerminalPluginError.missingPermission("sidecar.panel")
+            }
+            let foreignPlugin = trimmed(result["pluginId"] ?? result["pluginID"], limit: 128)
+            if !foreignPlugin.isEmpty && foreignPlugin != plugin.id {
+                throw TerminalPluginError.missingPermission("sidecar.panel")
+            }
+            let requestedID = trimmed(result["panelId"] ?? result["panelID"], limit: 64)
+            let resolvedID: String
+            if requestedID.isEmpty {
+                guard plugin.sidecarPanels.count == 1, let only = plugin.sidecarPanels.first else {
+                    throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
+                }
+                resolvedID = only.id
+            } else {
+                guard plugin.sidecarPanels.contains(where: { $0.id == requestedID }) else {
+                    throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
+                }
+                resolvedID = requestedID
+            }
+            var requestedWidth: Double?
+            if let rawWidth = result["width"], !(rawWidth is NSNull) {
+                guard let number = rawWidth as? NSNumber,
+                      CFGetTypeID(number) != CFBooleanGetTypeID(),
+                      number.doubleValue.isFinite,
+                      number.doubleValue > 0 else {
+                    throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
+                }
+                requestedWidth = number.doubleValue
+            }
+            return .openSidecar(panelID: resolvedID, width: requestedWidth)
+        case "closeSidecar":
+            guard plugin.permissions.contains("sidecar.panel") else {
+                throw TerminalPluginError.missingPermission("sidecar.panel")
+            }
+            let foreignPlugin = trimmed(result["pluginId"] ?? result["pluginID"], limit: 128)
+            if !foreignPlugin.isEmpty && foreignPlugin != plugin.id {
+                throw TerminalPluginError.missingPermission("sidecar.panel")
+            }
+            let requestedID = trimmed(result["panelId"] ?? result["panelID"], limit: 64)
+            let resolvedID: String
+            if requestedID.isEmpty {
+                guard plugin.sidecarPanels.count == 1, let only = plugin.sidecarPanels.first else {
+                    throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
+                }
+                resolvedID = only.id
+            } else {
+                guard plugin.sidecarPanels.contains(where: { $0.id == requestedID }) else {
+                    throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
+                }
+                resolvedID = requestedID
+            }
+            return .closeSidecar(panelID: resolvedID)
         default:
             throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
         }

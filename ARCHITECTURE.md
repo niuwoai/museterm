@@ -1,6 +1,8 @@
 # MuseTerm 架构
 
-> 当前版本：v1.280.0-rc1（Build 462）
+> 当前版本：v1.281.0（Build 463）
+
+`TerminalPluginHostBridge` 校验插件权限与面板归属。`PluginSidecarHostManager` 按插件和面板标识维护会话、宽度偏好与生命周期状态。宿主把状态变更分发给 Worker 和 WebView，右侧面板与终端共享窗口的可用宽度。
 
 `TerminalWorkspace.swift` 按项目布局的侧栏行切换标签，同一分屏只选当前焦点。桌面挂件把命中范围上报给宿主，宿主按屏幕坐标切换窗口鼠标穿透，拖动期间保持鼠标归属。
 
