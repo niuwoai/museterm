@@ -1,6 +1,8 @@
 # MuseTerm 架构
 
-> 当前版本：v1.280.0（Build 461）
+> 当前版本：v1.280.0-rc1（Build 462）
+
+`TerminalWorkspace.swift` 按项目布局的侧栏行切换标签，同一分屏只选当前焦点。桌面挂件把命中范围上报给宿主，宿主按屏幕坐标切换窗口鼠标穿透，拖动期间保持鼠标归属。
 
 MuseTerm 是 macOS SwiftUI/AppKit 应用。SwiftTerm 负责终端渲染；独立 Runtime 可以持有 PTY、会话和回放，让关闭界面不必终止终端进程。Runtime 的升级与兼容边界见 [运行时升级](docs/UPGRADING_QTERM_RUNTIME.md) 和 [事件与等待契约](docs/RUNTIME_EVENTS_WAIT.md)。产品功能及 CLI 分发见 [产品概览](PRODUCT_OVERVIEW.md)。
 
