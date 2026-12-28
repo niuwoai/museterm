@@ -171,9 +171,7 @@ nonisolated struct TerminalAgentImageUploadTracker {
     }
 
     static func signature(for screen: String) -> ScreenSignature {
-        let lines = screen.split(whereSeparator: \.isNewline).map {
-            $0.trimmingCharacters(in: rowBorders)
-        }
+        let lines = screen.split(whereSeparator: \.isNewline).map(normalizedRow)
         var result = ScreenSignature()
         var index = 0
         while index < lines.count {
@@ -188,6 +186,15 @@ nonisolated struct TerminalAgentImageUploadTracker {
             }
         }
         return result
+    }
+
+    // AGY prefixes the attachment summary with a disclosure triangle. Strip it before
+    // joining wrapped rows, without treating ordinary list bullets as input prompts.
+    private static func normalizedRow(_ row: Substring) -> String {
+        let line = row.trimmingCharacters(in: rowBorders)
+        guard let marker = line.unicodeScalars.first, disclosureMarkers.contains(marker) else { return line }
+        let content = line.dropFirst().trimmingCharacters(in: .whitespaces)
+        return content.unicodeScalars.first == "📎" ? content : line
     }
 
     private static func read(_ row: String, into result: inout ScreenSignature) -> Bool {
@@ -250,6 +257,7 @@ nonisolated struct TerminalAgentImageUploadTracker {
     private static let separators = CharacterSet.whitespaces.union(CharacterSet(charactersIn: "·,|•"))
     private static let chipBorders = CharacterSet.whitespaces.union(CharacterSet(charactersIn: "[]📎🖼📷\u{FE0F}"))
     private static let promptMarkers = Set(">❯›➜❱")
+    private static let disclosureMarkers = CharacterSet(charactersIn: "▸▾▶▼►")
     private static let icon = #"(?:📎|🖼|📷)\x{FE0F}?\s*"#
     private static let media = #"(?:image|attachment|media)(?:s|\(s\))?"#
     private static let label = #"(?:(?:pasted\s+)?(?:image|img|attachment)|图片)"#

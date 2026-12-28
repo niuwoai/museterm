@@ -28,12 +28,23 @@ final class TerminalAgentImageUploadTrackerTests: XCTestCase {
         }
     }
 
+    func testAGYDisclosureOnlyCreditsNewAttachments() {
+        let now = start.addingTimeInterval(2)
+        var tracker = pair(baseline: "▸ 📎 2 media attached  (ctrl+o to expand)")
+        XCTAssertTrue(tracker.evaluate(screen: "▾ 📎 2 media attached  (ctrl+o to collapse)", now: now).isEmpty)
+        let next = "▸ 📎 3 media attached  (ctrl+o to expand)"
+        XCTAssertEqual(tracker.evaluate(screen: next, now: now).completedIDs, ["A"])
+        XCTAssertTrue(tracker.evaluate(screen: next, now: now).isEmpty)
+        XCTAssertEqual(tracker.evaluate(screen: "▸ 📎 4 media attached", now: now).completedIDs, ["B"])
+    }
+
     func testInlinePromptAndWrappedRows() {
         let screens = [
             "│ ❯ Summarize [Image #1] please │", "> uploaded_media_123_abc.png describe",
             "› 我想问一下 📎 1 media attached (a.png, PNG)  (1 KB)",
             "│ ❯ [Pasted Ima│\n│ge #1] │", "📎 1 media att\nached  (13 KB)",
             "📎 [Image #1] 1 image attached",
+            "│ ▸ 📎 1 media att│\n│ached  (ctrl+o to expand) │",
         ]
         for screen in screens {
             var tracker = pair()
@@ -50,6 +61,8 @@ final class TerminalAgentImageUploadTrackerTests: XCTestCase {
             "I can see [Image #1] in your example.", "Image #1 is a screenshot.",
             "See uploaded_media_123_abc.png for details.", "This says Upload failed",
             "> upload 2 images", "📎 uploading 2 images...", "Reading [Attachment #2] now",
+            "▸ 2 images", "▸ See 📎 2 media attached", "▸ 📎 2 media attached to that message.",
+            "▸ Read [Image #1] for context",
         ]
         for screen in screens {
             var tracker = pair()
