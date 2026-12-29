@@ -1,5 +1,11 @@
 # MuseTerm
 
+[Sitio oficial](https://museterm.app/) · [Instalación en Mac (en inglés)](https://museterm.app/help-start.html) · [Ver la demostración](https://museterm.app/terminal-handoff.html)
+
+```sh
+brew install --cask niuwoai/tap/museterm
+```
+
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | **Español** | [Français](README.fr.md)
 
 **Una terminal de macOS diseñada para la era de la IA: atajos grabados al instante, gestión multi-harness, asistencia de comandos con doble pulsación de Ctrl, túneles de sesión y actualizaciones sin cortes, todo en una sola app nativa.**
