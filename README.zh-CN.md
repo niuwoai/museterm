@@ -1,5 +1,11 @@
 # MuseTerm
 
+[官方网站](https://museterm.app/) · [Mac 安装指南（英文）](https://museterm.app/help-start.html) · [查看终端接管演示](https://museterm.app/terminal-handoff.html)
+
+```sh
+brew install --cask niuwoai/tap/museterm
+```
+
 [English](README.md) | **简体中文** | [日本語](README.ja.md) | [Español](README.es.md) | [Français](README.fr.md)
 
 **专为 AI 时代打造的 macOS 终端——快捷录制、多 Harness 管理、连按 Ctrl 出命令、会话隧道，一个都不少。**
