@@ -1,6 +1,6 @@
 # MuseTerm 架构
 
-> 当前版本：v1.281.0-rc3（Build 466）
+> 当前版本：v1.297.0（Build 481）
 
 `TerminalShortcutSection.shortcutRow` 为指纹图标保留 20 点宽度，使用弹性高度对齐标题和标签的整体中心。身份验证条件和其他状态图标保持不变。
 
@@ -8,7 +8,21 @@
 
 `TerminalWorkspace.swift` 按项目布局的侧栏行切换标签，同一分屏只选当前焦点。桌面挂件把命中范围上报给宿主，宿主按屏幕坐标切换窗口鼠标穿透，拖动期间保持鼠标归属。
 
+Ops 授权使用 [Creem 客户端许可接口与订阅服务](docs/ops/CREEM.md)。Mac 从包内读取公开商品配置，直连 Creem 验证授权和设备。独立 Node 服务接收签名事件并按许可证 ID 映射当期权益，通过 `X-App-Version` 返回与客户端源码一致的版本号。服务不使用商户 API 密钥。
+
+OpsDashboard 根据历史和当前主机身份汇总状态。OpsIncidentBook 按来源和指标跟踪未恢复问题，与调度状态一同原子保存。OpsSubscription 管理本机试用和设备订阅，OpsLicenseAPI 负责托管许可证验证。授权信息留在钥匙串，计划和品牌保存时检查额度。详见[运维总览与订阅](docs/ops/DASHBOARD.md)。
+
+MuseTermEntry 根据启动参数选择 SwiftUI 或 OpsBackground。后者由应用包内的登录代理按分钟启动，取得 OpsLease 独占锁后读取本机状态，按相同的 SSH 批准规则执行到期计划，等待历史与通知队列完成后退出。前台持锁期间代理直接退出。OpsRoute 仅将渠道类型与随机引用写入配置，按客户分隔钥匙串条目。OpsBrand 保存报告外观，渲染时使用任务局部语言资源，自动 HTML 不包含模型输出。
+
 MuseTerm 是 macOS SwiftUI/AppKit 应用。SwiftTerm 负责终端渲染；独立 Runtime 可以持有 PTY、会话和回放，让关闭界面不必终止终端进程。Runtime 的升级与兼容边界见 [运行时升级](docs/UPGRADING_QTERM_RUNTIME.md) 和 [事件与等待契约](docs/RUNTIME_EVENTS_WAIT.md)。产品功能及 CLI 分发见 [产品概览](PRODUCT_OVERVIEW.md)。
+
+## 自动化剧本与健康检查
+
+每个 TerminalWorkspace 持有一个 OperationsRun。确认页把目标和展开后的步骤固定为 OpsPlan。TabOpsTransport 复用终端的审批和写入路径，PlaybookChannel 在会话内核对写入回执、步骤标识、退出码和 Shell 身份。每台主机只有一个在途步骤。OpsHealthSelection 将勾选的模板和经过校验的证书路径编译成固定探针。OpsMetric 按类型验证数值并确定单位与复核条件。导出只使用模板说明、受限读数与状态。详见[执行契约与验收](docs/ops/NATIVE.md)。
+
+OpsHistory 在多个窗口之间共享，通过独立 actor 读写版本化 JSON。OpsSnapshot 只保留类型化指标、状态和匹配标识。OpsComparison 以主机配置 ID、连接指纹、指标和证书范围关联记录。OpsAnalysisRequest 仅从已筛选的异常构造模型输入。OpsDelivery 在本地生成单文件 HTML，由禁用脚本的 WebKit 预览和打印。详见[历史与报告的数据边界](docs/ops/HISTORY.md)。
+
+OpsAutomation 作为应用级调度器，在首个工作区出现时接入共享历史和通知协调器。计划仅接受 OpsHealthSelection 的内置探针。触发前先将本次占用标记与下一时点一起写入 automation-v1.json。OpsScheduledTransport 为每台主机启动独立无交互 OpenSSH 连接，通过受限 Bash 输入传递检查命令，逐条核对步骤 ID 和读数。计划之间串行，同一计划复用 OperationsRun 的并发上限与取消机制。手动和定时巡检共用 OpsHistory，按已选客户 ID 隔离比较基准。详见[调度和异常处理](docs/ops/AUTOMATION.md)。
 
 ## 技能指南
 

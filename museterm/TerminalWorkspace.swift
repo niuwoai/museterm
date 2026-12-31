@@ -58,6 +58,7 @@ enum TerminalContextExecutionError: LocalizedError {
 }
 
 final class TerminalWorkspace: ObservableObject {
+    let operations = OperationsRun()
     let runtimeWorkspaceID: UUID
     var onRuntimePersistenceNeeded: (() -> Void)?
     var onRuntimeCreationPersistence: (() throws -> Void)?
@@ -286,8 +287,9 @@ final class TerminalWorkspace: ObservableObject {
     }
 
     @discardableResult
-    func openSSH(profile: SSHConnectionProfile) -> TerminalSession {
+    func openSSH(profile: SSHConnectionProfile, forOperations: Bool = false) -> TerminalSession {
         let tab = makeTab(launchConfiguration: .ssh(profile))
+        tab.usesOperationsSSHConfig = forOperations
         tab.attentionReporter = attentionReporter
         tabs.append(tab)
         sessionRegistry.register(tab)

@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		ABCD00000000000000000001 /* Inspections agent */ = {isa = PBXBuildFile; fileRef = ABCD00000000000000000002; };
 		A25300010000000000000001 /* Markdown in Frameworks */ = {isa = PBXBuildFile; productRef = A25300010000000000000002 /* Markdown */; };
 		5CB51EA02FF2F2500010675C /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 5CB51E9F2FF2F2500010675C /* SwiftTerm */; };
 		8A9F219FE8C16A99E23EA90E /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 5C6103F847CC9EC58053615E /* Sparkle */; };
@@ -29,7 +30,20 @@
 		};
 /* End PBXContainerItemProxy section */
 
+/* Begin PBXCopyFilesBuildPhase section */
+		ABCD00000000000000000003 /* Embed inspection agent */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/Library/LaunchAgents;
+			dstSubfolderSpec = 1;
+			files = (ABCD00000000000000000001,);
+			name = "Embed inspection agent";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
+		ABCD00000000000000000002 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Support/im.some.museterm.inspections.plist; sourceTree = SOURCE_ROOT; };
 		5CB51E702FF2EAAD0010675C /* MuseTerm.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MuseTerm.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		5CB51E7F2FF2EAB20010675C /* musetermTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = musetermTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		5CB51E892FF2EAB20010675C /* musetermUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = musetermUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -108,6 +122,7 @@
 			isa = PBXGroup;
 			children = (
 				5CB51E722FF2EAAD0010675C /* museterm */,
+				ABCD00000000000000000002,
 				5CB51E822FF2EAB20010675C /* musetermTests */,
 				5CB51E8C2FF2EAB20010675C /* musetermUITests */,
 				5CB51E712FF2EAAD0010675C /* Products */,
@@ -134,6 +149,7 @@
 				5CB51E6C2FF2EAAD0010675C /* Sources */,
 				5CB51E6D2FF2EAAD0010675C /* Frameworks */,
 				5CB51E6E2FF2EAAD0010675C /* Resources */,
+				ABCD00000000000000000003 /* Embed inspection agent */,
 				A01C6E170000000000000001 /* Build terminal runtime */,
 				A01C6E170000000000000002 /* Bundle built-in plugins */,
 			);
@@ -596,7 +612,7 @@
 				CODE_SIGN_ENTITLEMENTS = museterm/SecretsVault.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 466;
+				CURRENT_PROJECT_VERSION = 481;
 				DEVELOPMENT_TEAM = ZH2S7D6PL6;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -618,7 +634,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.281.0-rc3;
+				MARKETING_VERSION = "1.297.0";
 				PRODUCT_BUNDLE_IDENTIFIER = im.some.museterm;
 				PRODUCT_MODULE_NAME = museterm;
 				PRODUCT_NAME = MuseTerm;
@@ -640,7 +656,7 @@
 				CODE_SIGN_ENTITLEMENTS = museterm/SecretsVault.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 466;
+				CURRENT_PROJECT_VERSION = 481;
 				DEVELOPMENT_TEAM = ZH2S7D6PL6;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -662,7 +678,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.281.0-rc3;
+				MARKETING_VERSION = "1.297.0";
 				PRODUCT_BUNDLE_IDENTIFIER = im.some.museterm;
 				PRODUCT_MODULE_NAME = museterm;
 				PRODUCT_NAME = MuseTerm;
@@ -681,7 +697,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 466;
+				CURRENT_PROJECT_VERSION = 481;
 				GENERATE_INFOPLIST_FILE = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = im.some.musetermTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -699,7 +715,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 466;
+				CURRENT_PROJECT_VERSION = 481;
 				GENERATE_INFOPLIST_FILE = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = im.some.musetermTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -716,7 +732,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 466;
+				CURRENT_PROJECT_VERSION = 481;
 				GENERATE_INFOPLIST_FILE = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = im.some.musetermUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -733,7 +749,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 466;
+				CURRENT_PROJECT_VERSION = 481;
 				GENERATE_INFOPLIST_FILE = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = im.some.musetermUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";

@@ -8,6 +8,22 @@ enum RemoteShellIntegration {
         return [installCommand]
     }
 
+    // A single large write can overrun the remote line discipline while
+    // interactive Bash changes tty modes between prompts. Split only the
+    // built-in script at existing line boundaries, never user commands.
+    static func bootstrapChunks(_ script: String) -> [String] {
+        let maximumBytes = 480
+        var chunks: [String] = []
+        for line in script.components(separatedBy: "\n") {
+            if let last = chunks.last, last.utf8.count + line.utf8.count < maximumBytes {
+                chunks[chunks.count - 1] += "\n" + line
+            } else {
+                chunks.append(line)
+            }
+        }
+        return chunks
+    }
+
     private static let installCommand = """
         _museterm_remote_hex() { printf '%s' "$1" | od -An -tx1 | tr -d ' \\n'; }
         _museterm_remote_emit_context() {

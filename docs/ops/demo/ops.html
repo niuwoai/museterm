@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>Linux Server Health Checks over SSH for Mac | MuseTerm Ops</title>
+  <meta name="description" content="Check Linux servers over SSH from macOS, review changes and export branded reports. Try the MuseTerm Ops interactive demo with fictional data.">
+  <meta property="og:title" content="Linux Server Health Checks over SSH for Mac | MuseTerm Ops">
+  <meta property="og:description" content="Check Linux servers over SSH from macOS, review changes and export branded reports. Try the MuseTerm Ops interactive demo with fictional data.">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="icon.png">
+  <link rel="stylesheet" href="screen.css">
+  <script defer src="site.js"></script>
+  <script defer src="demo.js"></script>
+</head>
+<body class="ops">
+<a class="skip" href="#main">Skip to content</a>
+<header class="mast"><div class="wrap">
+  <div class="wordmark"><a class="brand" href="index.html"><img alt="" width="38" height="38" src="icon.png">MuseTerm</a><span class="separator" aria-hidden="true">/</span><a class="opsName" href="ops.html">Ops</a></div>
+  <nav id="navigation" aria-label="Main"><a href="ops.html" aria-current="page">Ops overview</a><a href="demo.html">Product demo</a><a href="pricing.html">Pricing</a><a href="help.html">Help</a></nav>
+  <a class="btn small" href="demo.html">Try the demo <i data-icon="arrow"></i></a>
+  <button class="menu" aria-expanded="false" aria-controls="navigation" aria-label="Toggle navigation"><i data-icon="menu"></i></button>
+</div></header>
+<main id="main">
+<section class="hero">
+  <div class="landscape" aria-hidden="true"></div>
+  <div class="wrap">
+    <p class="eyebrow"><span class="signal"></span> MuseTerm Ops <span>·</span> Built into MuseTerm for Mac</p>
+    <h1>From Linux checks<br><em>to client reports.</em></h1>
+    <p class="lead">Run Linux health checks over SSH, catch changes across clients, and turn the results into a branded report from your Mac.</p>
+    <div class="actions">
+      <a class="btn primary" id="sample" href="demo.html#run"><i data-icon="play"></i>Run sample checks</a>
+      <a class="btn outline" href="report.html"><i data-icon="file"></i>View sample report</a>
+    </div>
+    <p class="note">Ops preview · Included in MuseTerm for Mac · Try the demo without a login</p>
+    <section class="app" aria-label="Interactive sample workspace">
+  <div class="chrome"><span class="lights" aria-hidden="true"></span>
+    <span class="chromeTitle"><i data-icon="window"></i> MuseTerm <span class="muted">/</span> Operations</span>
+    <span class="stamp" id="source">Sample data</span>
+  </div>
+  <div class="inside">
+    <aside>
+      <div class="sideLabel">Workspace</div>
+      <a href="demo.html" class="selected"><i data-icon="grid"></i>Overview</a>
+      <a href="demo.html#repeat"><i data-icon="bell"></i>Alerts</a>
+      <a href="report.html"><i data-icon="file"></i>Reports</a>
+      <div class="sideLabel">Clients</div>
+      <div class="switch">
+        <button id="studio" aria-pressed="true"><span>NS</span>Northwind</button>
+        <button id="lab" aria-pressed="false"><span>FL</span>Fjord Labs</button>
+      </div>
+    </aside>
+    <div class="dashboard">
+      <div class="boardHead">
+        <div><h2 id="title" tabindex="-1">Northwind Studio</h2><span id="time">Sample run · 09:00 UTC</span></div>
+        <a class="btn outline compact" href="report.html" id="openReport"><i data-icon="file"></i>View report</a>
+      </div>
+      <div id="stats" class="stats"></div>
+      <div class="sectionHead"><h3>Server health</h3><span id="summary" role="status"></span></div>
+      <table>
+        <thead><tr><th>Server</th><th>Disk</th><th>Memory</th><th>Result</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div id="detail" hidden>
+        <div class="sectionHead"><h3>Follow-up</h3><span id="notice"></span></div>
+        <ul id="findings"></ul>
+        <button id="export" class="btn outline compact">Download report <i data-icon="download"></i></button>
+      </div>
+    </div>
+  </div>
+</section>
+    <p class="caption">Simulated workspace · Select a client to explore their results.</p>
+  </div>
+</section>
+<section class="wrap features" id="workflow">
+  <p class="kicker">Inside the Mac app</p>
+  <h2>One place for every client’s checks.</h2>
+  <div class="three">
+    <article><i data-icon="server"></i><h3>Schedule read-only checks</h3><p>Group SSH hosts by client. Check disk, memory, load, Docker, Nginx and TLS certificates on an hourly, daily or weekly schedule.</p><a href="help-linux-checklist.html">What each Linux check measures</a></article>
+    <article><i data-icon="bell"></i><h3>Follow an issue to recovery</h3><p>Get a summary by Slack, Telegram, email or webhook. Repeated issues stay quiet for 24 hours. A passing recheck confirms recovery.</p><a href="help-checks.html">Read a sample incident</a></article>
+    <article><i data-icon="file"></i><h3>Hand over the evidence</h3><p>Compare readings and flag missing checks. Add a logo, notes and host aliases. Save a standalone HTML report or print to PDF.</p><a href="help-schedules.html">Schedule a client report</a></article>
+  </div>
+</section>
+<section class="wrap walkthrough">
+  <div>
+    <p class="kicker">A sample incident</p>
+    <h2>What changed on <em>api-02?</em></h2>
+    <p>Disk usage crossed 90%. Follow the next two runs to see how MuseTerm handles repeat alerts and confirms recovery.</p><a href="help-checks.html">Read a sample incident</a>
+    <a class="textLink" href="demo.html#run">Walk through the incident <i data-icon="arrow"></i></a>
+  </div>
+  <div class="timeline">
+    <div><time>09:00</time><b class="review">94%</b><span>Review disk usage</span></div>
+    <div><time>10:00</time><b>95%</b><span>Repeat alert suppressed</span></div>
+    <div><time>11:00</time><b class="pass">68%</b><span>Recovery confirmed</span></div>
+  </div>
+</section>
+<section class="wrap faq" id="faq">
+  <div><p class="kicker">Before you start</p><h2>Common questions</h2></div>
+  <div>
+    <details open><summary>What can I try today?</summary><p>Run the browser demo with fictional hosts, download a Markdown report, or print a sample report. MuseTerm for Mac includes Ops checks and a local trial. <span>Paid checkout is closed.</span></p></details>
+    <details><summary>What do my servers need?</summary><p>MuseTerm runs on macOS 13 or later. Scheduled checks need SSH key or agent access, a verified host key and a remote Bash shell. Each template needs its corresponding Linux tools and read permissions.</p></details>
+    <details><summary>Can checks run after I quit the app?</summary><p>With the optional login agent enabled, yes. You must stay logged in and keep your Mac awake. Checks over five minutes late are marked missed. The dashboard shows sampled results rather than continuous uptime.</p></details>
+    <details><summary>What leaves my Mac?</summary><p>SSH connects to your hosts. Inspection history and reports stay local. You can choose to send alert summaries or submit selected evidence to your AI provider for review. The preview has no live checkout. The Mac trial is tracked locally.</p></details>
+    <details><summary>How does the trial work?</summary><p>Start a 14-day Agency trial in MuseTerm under SSH Hosts → Clients &amp; schedules → Subscription. It requires no card and returns to Free when it ends. <a href="pricing.html">Compare plans</a>.</p></details>
+  </div>
+</section>
+</main>
+<footer><div class="wrap">
+  <a class="brand" href="index.html"><img alt="" width="38" height="38" src="icon.png">MuseTerm</a>
+  <nav aria-label="Footer"><a href="ops.html">MuseTerm Ops</a><a href="pricing.html">Pricing</a><a href="help.html">Help</a><a href="privacy.html">Privacy</a><a href="terms.html">Terms</a><a href="refunds.html">Refunds</a></nav>
+  <a class="support" href="mailto:support@museterm.app">support@museterm.app</a>
+  <div class="legalLine"><small>MuseTerm · 1.297.0</small><a href="https://creem.io/portal/login">Manage billing or cancel</a></div>
+</div></footer>
+</body>
+</html>

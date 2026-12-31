@@ -1,0 +1,31 @@
+{
+  "mode": "test",
+  "store": "",
+  "entitlementURL": null,
+  "products": [
+    {
+      "id": "",
+      "plan": "pro",
+      "annual": false,
+      "checkout": ""
+    },
+    {
+      "id": "",
+      "plan": "pro",
+      "annual": true,
+      "checkout": ""
+    },
+    {
+      "id": "",
+      "plan": "agency",
+      "annual": false,
+      "checkout": ""
+    },
+    {
+      "id": "",
+      "plan": "agency",
+      "annual": true,
+      "checkout": ""
+    }
+  ]
+}

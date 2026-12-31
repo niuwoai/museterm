@@ -4,6 +4,9 @@ DerivedData/
 .build/
 .app-backups/
 .scratch/
+museterm/OpsCatalog.json
+.env
+.env.local
 *.xcuserstate
 xcuserdata/
 .DS_Store

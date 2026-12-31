@@ -195,6 +195,7 @@ struct ContentView: View {
             }
             TerminalToolBridge.shared.attach(workspace: workspace)
             notificationCoordinator.attach(workspace: workspace, preferences: preferences)
+            OpsAutomation.shared.start(preferences: preferences)
             PluginDesktopPetManager.shared.attach(workspace: workspace, preferences: preferences)
             presentFirstLaunchPluginModalIfNeeded()
             #if DEBUG

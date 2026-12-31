@@ -1,0 +1,51 @@
+{
+  "version": "1.286.0-rc1",
+  "build": 467,
+  "date": "2026-12-28",
+  "platform": "macOS arm64 Debug",
+  "scheme": "MuseTermUnitTests",
+  "scope": "selected XCTest suites and cases",
+  "suites": {
+    "OperationsRunTests": 16,
+    "OpsAutomationTests": 13,
+    "OpsBackgroundTests": 12,
+    "OpsHealthTemplateTests": 7,
+    "OpsHistoryTests": 12,
+    "OpsScheduledTransportTests": 5,
+    "PlaybookDraftTests": 15,
+    "PlaybookEditorTests": 4,
+    "SSHConfigImportTests": 21,
+    "SSHConnectionProfileTests": 68,
+    "TerminalAttentionHookTests": 6,
+    "TerminalRuntimeCommandTests": 7,
+    "TerminalRuntimeViewTests": 3,
+    "TerminalSafetyInputAnalyzerTests": 15,
+    "TerminalShellIntegrationParserTests": 7,
+    "TerminalWorkspaceTests": 52
+  },
+  "passed": 263,
+  "failed": 0,
+  "skipped": 0,
+  "backgroundCases": [
+    "testBackgroundPassPersistsOnceAndExportsBrandedHTML()",
+    "testEmbeddedAgentStartsOnlyInspectionMode()",
+    "testHTTPSubmissionChecksStatusAndResponseBodyWithoutNetwork()",
+    "testLeaseBlocksSecondWriterAndReleases()",
+    "testLogoIsReencodedAndReportLanguageIsScoped()",
+    "testNewPanelsMountWithoutEnablingAnything()",
+    "testOldSettingsAreOptedOut()",
+    "testOnlySelectedClientReceivesMissedNoticeAndFailureIsRecorded()",
+    "testProviderPayloadsContainOnlyApprovedSummary()",
+    "testRejectMalformedOrMisdirectedChannels()",
+    "testRouteSecretsAreScopedReplacedAndRemoved()",
+    "testUnsentNoticeDoesNotFollowRouteChange()",
+    "testBackgroundPassUsesLoopbackSSHAndDrainsNotification()"
+  ],
+  "unverified": [
+    "system agent registration and launch at login",
+    "live keychain access",
+    "remote Linux and sleep/wake",
+    "external provider delivery",
+    "UI automation"
+  ]
+}
