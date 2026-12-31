@@ -891,9 +891,10 @@ struct TerminalShortcutSection: View {
                     Spacer(minLength: 2)
                     if shortcut.requiresUserAuthentication {
                         Image(systemName: "touchid")
-                            .font(.system(size: 9))
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.secondary)
-                            .padding(.top, 1)
+                            .frame(width: 20)
+                            .frame(maxHeight: .infinity, alignment: .center)
                     } else if shortcut.hasProtectedInput {
                         Image(systemName: "lock.shield")
                             .font(.system(size: 9))
