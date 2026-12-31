@@ -1,6 +1,6 @@
 # 运维总览、告警和订阅
 
-1.298.0 · Build 482 · [巡检配置](AUTOMATION.md) · [测试记录](DASHBOARD_TESTS.md) · [实机验收](LINUX_PILOT.md)
+1.298.0-rc1 · Build 483 · [巡检配置](AUTOMATION.md) · [测试记录](DASHBOARD_TESTS.md) · [实机验收](LINUX_PILOT.md)
 
 ## 查看运维总览
 

@@ -70,8 +70,8 @@ nonisolated struct UsageLedger: Codable {
     // The v1 key "enabled" always means explicit permission for detailed events.
     var enabled = false
     var deleting = false
-    private var installationEnabled: Bool?
-    private(set) var initialFresh: Bool?
+    // Never treat the preview's timer-based installationEnabled flag as consent.
+    private var installationConsent: Bool?
     var id: UUID?
     var source = UsageSource.unknown
     var version = ""
@@ -79,48 +79,41 @@ nonisolated struct UsageLedger: Codable {
     private var day = ""
     private var seen = Set<UsageFeature>()
 
-    // A missing field in a decided v1 ledger must preserve the user's choice.
-    var sharesInstallation: Bool { !deleting && (installationEnabled ?? (!decided || enabled)) }
-    var needsNotice: Bool { !decided && sharesInstallation && id == nil }
+    // v1.297.0 enabled details only after an affirmative choice.
+    var sharesInstallation: Bool { decided && !deleting && (enabled || installationConsent == true) }
+    var needsNotice: Bool { !decided && !deleting && id == nil }
 
-    mutating func prepareNotice(fresh: Bool) {
-        guard needsNotice, initialFresh == nil else { return }
-        initialFresh = fresh
-    }
-
-    mutating func enableInstallation(now: Date, release: String) {
+    mutating func consentToInstallation(fresh: Bool, now: Date, release: String) {
         guard !deleting else { return }
-        let first = !decided && initialFresh == true
-        initialFresh = nil
+        let first = !decided && fresh
         decided = true
-        installationEnabled = true
+        installationConsent = true
         guard id == nil else { return }
         id = UUID()
         version = release
         pending.append(UsageDay(day: UsageDay.utc(now), version: release,
-                                name: first ? .firstOpen : .existing, channel: source))
+                                name: first ? .firstOpen : .existing, channel: .unknown))
     }
 
     mutating func enroll(fresh: Bool, channel: UsageSource, now: Date, release: String) {
         guard !deleting, !enabled else { return }
-        prepareNotice(fresh: fresh)
+        consentToInstallation(fresh: fresh, now: now, release: release)
         if source == .unknown { source = channel }
-        enableInstallation(now: now, release: release)
         enabled = true
         version = release
         record(.active, now: now, release: release)
     }
 
     mutating func stopDetails() {
+        guard enabled, sharesInstallation else { return }
         enabled = false
-        installationEnabled = true
+        installationConsent = true
         pending.removeAll { !$0.name.isInstallation }
     }
 
     mutating func stop(erase: Bool) {
         enabled = false
-        installationEnabled = false
-        initialFresh = nil
+        installationConsent = false
         decided = true
         pending = []
         if erase && id != nil { deleting = true }
@@ -134,7 +127,7 @@ nonisolated struct UsageLedger: Codable {
 
     @discardableResult
     mutating func record(_ feature: UsageFeature, now: Date, release: String) -> Bool {
-        guard enabled, id != nil, !deleting, !feature.isInstallation else { return false }
+        guard sharesInstallation, enabled, id != nil, !feature.isInstallation else { return false }
         let today = UsageDay.utc(now)
         if today != day {
             day = today
@@ -147,6 +140,10 @@ nonisolated struct UsageLedger: Codable {
     }
 
     mutating func resume(now: Date, release: String) {
+        guard sharesInstallation else {
+            pending.removeAll()
+            return
+        }
         guard enabled else { return }
         if version != release {
             if release.compare(version, options: .numeric) == .orderedDescending {
@@ -186,17 +183,10 @@ final class ProductUsage: ObservableObject {
     @Published private(set) var retrying = false
     @Published private(set) var erased = false
     @Published private(set) var started = false
-    private var fresh = false
+    // Consult the existing onboarding flow only after the user opts in.
+    private var fresh: Bool { PluginGuidePreferences.shared.didScheduleFirstLaunchModalThisRun }
     private var worker: Task<Void, Never>?
     private var delay = 30
-
-    func inspectBeforeLaunch() {
-        guard let bundle = Bundle.main.bundleIdentifier else { return }
-        let domain = UserDefaults.standard.persistentDomain(forName: bundle) ?? [:]
-        fresh = !domain.keys.contains { $0.hasPrefix("terminal.") || $0.hasPrefix("NSWindow Frame ") ||
-            $0 == "plugin.guide.hasShownFirstLaunchModal.v1" || $0 == "diagnostics.performanceInstallID" ||
-            $0 == "SUHasLaunchedBefore" || $0 == key }
-    }
 
     func start() {
         guard !started, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
@@ -205,27 +195,22 @@ final class ProductUsage: ObservableObject {
             guard let saved = try? JSONDecoder().decode(UsageLedger.self, from: data) else { return }
             ledger = saved
         }
-        ledger.prepareNotice(fresh: fresh)
         started = true
+        guard !ledger.needsNotice else { return }
         ledger.resume(now: Date(), release: AppVersion.value)
         persistAndSend()
-    }
-
-    func finishNotice() {
-        guard started, ledger.needsNotice else { return }
-        setInstallation(true)
     }
 
     func setInstallation(_ on: Bool) {
         guard started, !ledger.deleting else { return }
         guard on else { stop(); return }
         erased = false
-        ledger.enableInstallation(now: Date(), release: AppVersion.value)
+        ledger.consentToInstallation(fresh: fresh, now: Date(), release: AppVersion.value)
         persistAndSend()
     }
 
     func prompt() {
-        guard started, !ledger.deleting, !ledger.enabled else { return }
+        guard started, ledger.sharesInstallation, !ledger.enabled else { return }
         let alert = NSAlert()
         alert.messageText = L10n.string("usage.title")
         alert.informativeText = L10n.string("usage.help")

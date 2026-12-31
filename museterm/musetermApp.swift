@@ -84,7 +84,6 @@ struct musetermApp: App {
     @StateObject private var preferences: TerminalPreferences
 
     init() {
-        ProductUsage.shared.inspectBeforeLaunch()
         let preferences = TerminalPreferences()
         #if DEBUG
         TerminalToolAccessTestFixture.configure(preferences)

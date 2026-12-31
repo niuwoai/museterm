@@ -5,29 +5,41 @@ final class ProductUsageTests: XCTestCase {
     private let t = Date(timeIntervalSince1970: 1_800_000_000)
     private let v = "1.296.0"
 
+    @MainActor
+    func testFirstLaunchHintIsLimitedToTheOnboardingRun() throws {
+        let suite = "ProductUsageTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let guide = PluginGuidePreferences(defaults: defaults)
+        XCTAssertFalse(guide.didScheduleFirstLaunchModalThisRun)
+        guide.hasShownFirstLaunchModal = true
+        XCTAssertTrue(guide.didScheduleFirstLaunchModalThisRun)
+        let restarted = PluginGuidePreferences(defaults: defaults)
+        XCTAssertTrue(restarted.hasShownFirstLaunchModal)
+        XCTAssertFalse(restarted.didScheduleFirstLaunchModalThisRun)
+    }
+
     func testFirstOpenIsOneShotEvenAfterUpgrade() throws {
         var state = UsageLedger()
-        state.prepareNotice(fresh: true)
-        XCTAssertTrue(state.sharesInstallation)
+        XCTAssertFalse(state.sharesInstallation)
         XCTAssertTrue(state.needsNotice)
         XCTAssertNil(state.id)
         XCTAssertNil(state.next)
-        state.enableInstallation(now: t, release: v)
+        state.consentToInstallation(fresh: true, now: t, release: v)
         let request = try XCTUnwrap(state.next)
         XCTAssertEqual(request.events, [UsageDay(day: UsageDay.utc(t), version: v, name: .firstOpen, channel: .unknown)])
         XCTAssertFalse(state.enabled)
         state.confirm(request)
         state = try JSONDecoder().decode(UsageLedger.self, from: JSONEncoder().encode(state))
         state.resume(now: t.addingTimeInterval(86400), release: "1.298.0")
-        state.enableInstallation(now: t, release: v)
+        state.consentToInstallation(fresh: false, now: t, release: v)
         XCTAssertNil(state.next)
         XCTAssertFalse(state.needsNotice)
     }
 
     func testExistingInstallationNeverQueuesDailyEventsByDefault() {
         var state = UsageLedger()
-        state.prepareNotice(fresh: false)
-        state.enableInstallation(now: t, release: v)
+        state.consentToInstallation(fresh: false, now: t, release: v)
         for feature: UsageFeature in [.active, .upgrade, .local, .ssh, .transfer, .claude, .codex,
                                       .mcp, .playbook, .check, .report, .trial, .checkout, .license] {
             XCTAssertFalse(state.record(feature, now: t, release: v))
@@ -35,22 +47,49 @@ final class ProductUsageTests: XCTestCase {
         XCTAssertEqual(state.next?.events?.map(\.name), [.existing])
     }
 
-    func testClosingDuringNoticePreservesFreshClassificationWithoutSending() throws {
+    func testNoResponseAcrossRestartsNeverEnablesReporting() throws {
         var state = UsageLedger()
-        state.prepareNotice(fresh: true)
-        state = try JSONDecoder().decode(UsageLedger.self, from: JSONEncoder().encode(state))
-        state.prepareNotice(fresh: false)
+        for days in [0, 1, 8, 120] {
+            state = try JSONDecoder().decode(UsageLedger.self, from: JSONEncoder().encode(state))
+            state.resume(now: t.addingTimeInterval(Double(days) * 86400), release: v)
+            XCTAssertTrue(state.needsNotice)
+            XCTAssertFalse(state.sharesInstallation)
+            XCTAssertNil(state.id)
+            XCTAssertNil(state.next)
+        }
+    }
+
+    func testTimerBasedPreviewCannotReplayUnapprovedInstall() throws {
+        let payload = """
+        {"decided":true,"enabled":false,"installationEnabled":true,"deleting":false,
+         "source":"unknown","id":"\(UUID().uuidString)","version":"1.298.0","day":"","seen":[],
+         "pending":[{"day":"\(UsageDay.utc(t))","name":"first_open","version":"1.298.0","channel":"unknown"}]}
+        """
+        var state = try JSONDecoder().decode(UsageLedger.self, from: Data(payload.utf8))
         XCTAssertNil(state.next)
-        state.enableInstallation(now: t, release: v)
-        XCTAssertEqual(state.next?.events?.map(\.name), [.firstOpen])
+        state.resume(now: t, release: v)
+        XCTAssertFalse(state.sharesInstallation)
+        XCTAssertTrue(state.pending.isEmpty)
+        state.stop(erase: true)
+        let deletion = try XCTUnwrap(state.next)
+        XCTAssertNil(deletion.events)
+    }
+
+    func testInstallReportExcludesRegionAndDetailedEvents() throws {
+        var state = UsageLedger()
+        state.consentToInstallation(fresh: true, now: t, release: v)
+        let request = try XCTUnwrap(state.next)
+        let body = try JSONEncoder().encode(request)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(Set(payload.keys), ["events", "install_id"])
+        let events = try XCTUnwrap(payload["events"] as? [[String: String]])
+        XCTAssertEqual(events, [["day": UsageDay.utc(t), "version": v, "name": "first_open", "channel": "unknown"]])
     }
 
     func testTurnOffDuringNoticeSurvivesRestart() throws {
         var state = UsageLedger()
-        state.prepareNotice(fresh: true)
         state.stop(erase: false)
         state = try JSONDecoder().decode(UsageLedger.self, from: JSONEncoder().encode(state))
-        state.prepareNotice(fresh: false)
         XCTAssertFalse(state.sharesInstallation)
         XCTAssertFalse(state.needsNotice)
         XCTAssertNil(state.id)
@@ -64,7 +103,6 @@ final class ProductUsageTests: XCTestCase {
              "id":"\(UUID().uuidString)","version":"1.297.0","pending":[],"day":"","seen":[]}
             """
             var state = try JSONDecoder().decode(UsageLedger.self, from: Data(payload.utf8))
-            state.prepareNotice(fresh: false)
             state.resume(now: t, release: "1.298.0")
             XCTAssertFalse(state.needsNotice)
             XCTAssertEqual(state.enabled, allowed)
@@ -75,7 +113,7 @@ final class ProductUsageTests: XCTestCase {
 
     func testTurningOffDetailsRetainsOnlyPendingInstallation() throws {
         var state = UsageLedger()
-        state.enableInstallation(now: t, release: v)
+        state.consentToInstallation(fresh: false, now: t, release: v)
         let first = try XCTUnwrap(state.next)
         state.enroll(fresh: false, channel: .homebrew, now: t, release: v)
         state.record(.ssh, now: t, release: v)
@@ -85,18 +123,17 @@ final class ProductUsageTests: XCTestCase {
         XCTAssertEqual(state.next?.install_id, first.install_id)
         state.stop(erase: false)
         XCTAssertNil(state.next)
-        state.enableInstallation(now: t, release: v)
+        state.consentToInstallation(fresh: false, now: t, release: v)
         XCTAssertNil(state.next)
     }
 
     func testDeletingInstallOnlyDoesNotReenrollOnNextLaunch() throws {
         var state = UsageLedger()
-        state.enableInstallation(now: t, release: v)
+        state.consentToInstallation(fresh: false, now: t, release: v)
         state.stop(erase: true)
         let deletion = try XCTUnwrap(state.next)
         XCTAssertNil(deletion.events)
         state.confirm(deletion)
-        state.prepareNotice(fresh: false)
         XCTAssertNil(state.id)
         XCTAssertFalse(state.sharesInstallation)
         XCTAssertFalse(state.needsNotice)

@@ -2,8 +2,6 @@ import SwiftUI
 
 struct InstallationCountNotice: View {
     @ObservedObject private var usage = ProductUsage.shared
-    @Environment(\.scenePhase) private var scenePhase
-    private static let noticeDuration: Duration = .seconds(20)
 
     var body: some View {
         if usage.started && usage.ledger.needsNotice {
@@ -12,21 +10,50 @@ struct InstallationCountNotice: View {
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                Button(L10n.string("usage.install.disable")) { usage.stop() }
-                    .controlSize(.small)
+                InstallationPrivacyInfo()
+                Button(L10n.string("usage.install.decline")) { usage.stop() }
+                Button(L10n.string("usage.install.accept")) { usage.setInstallation(true) }
             }
+            .controlSize(.small)
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
             .background(.regularMaterial)
-            .task(id: scenePhase) {
-                guard scenePhase == .active else { return }
-                do { try await Task.sleep(for: Self.noticeDuration) }
-                catch { return } // Window closed, backgrounded, or the user opted out.
-                guard !Task.isCancelled else { return }
-                usage.finishNotice()
-            }
         }
     }
+}
+
+private struct InstallationPrivacyInfo: View {
+    @State private var showingInfo = false
+
+    var body: some View {
+        Button(L10n.string("usage.install.info")) { showingInfo = true }
+            .buttonStyle(.link)
+            .popover(isPresented: $showingInfo) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(L10n.string("usage.install.help"))
+                    Text(L10n.string("usage.install.processing"))
+                    Text(L10n.format("usage.install.region", regionName))
+                        .foregroundStyle(.secondary)
+                    Link(L10n.string("usage.install.policy"), destination: Self.privacyURL)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: 340, alignment: .leading)
+                .padding()
+            }
+    }
+
+    // The system preference is informational only. It cannot verify physical presence
+    // or authorize default collection. No region has been cleared for that purpose.
+    private var regionName: String {
+        let locale = Locale.autoupdatingCurrent
+        guard let region = locale.region?.identifier,
+              let name = locale.localizedString(forRegionCode: region) else {
+            return L10n.string("usage.install.unknown")
+        }
+        return name
+    }
+
+    private static let privacyURL = URL(string: "https://museterm.app/privacy.html")!
 }
 
 struct ProductUsageSettings: View {
@@ -41,6 +68,7 @@ struct ProductUsageSettings: View {
             )).disabled(!usage.started || usage.ledger.deleting)
             Text(L10n.string("usage.install.help")).font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            InstallationPrivacyInfo()
             Toggle(L10n.string("usage.toggle"), isOn: Binding(
                 get: { usage.ledger.enabled },
                 set: { if $0 { usage.prompt() } else { usage.stopDetails() } }

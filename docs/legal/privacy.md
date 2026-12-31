@@ -3,6 +3,8 @@ title: Privacy Policy
 order: 1
 description: What stays on your Mac, which services receive data, and how to manage or delete it.
 ---
+Last revised 31 December 2026
+
 ## Who this covers
 
 MuseTerm operates this site and provides the Mac terminal and its optional MuseTerm Ops features. For privacy questions or requests, contact [support@museterm.app](mailto:support@museterm.app). The Mac app includes an optional Ops preview.
@@ -37,17 +39,17 @@ Never submit secrets or client data to a tool or service without authorization. 
 
 ## Optional Mac usage statistics
 
-**One-time installation count.** Starting in 1.298.0, this is on by default if you have never made a choice. MuseTerm honors earlier choices, including turning statistics off or requesting deletion. In 1.297.0, all usage statistics required opt-in. Website analytics and performance reports have separate controls.
+**One-time installation count.** In 1.298.0-rc1, you can allow a single count separately from detailed statistics. No region is approved for automatic counts. MuseTerm honors previous choices, including opt-outs and deletion requests. In 1.297.0, sharing usage statistics required a single opt-in.
 
-A notice appears at the bottom of the Mac window before the first automatic report. Choose **Turn off install counts** to prevent it. After the notice has been visible in the foreground for 20 seconds, MuseTerm queues a single event for some.im at og.niuwoai.com. It contains a random installation ID, UTC day, app version, an estimated first open or existing installation flag and an unknown source. We estimate first opens from existing app preferences. This setting alone sends no daily activity or feature events.
+**Allow and send** in the bottom bar or enabling **Share a one-time installation count** in Settings allows MuseTerm to send one event to some.im at og.niuwoai.com. Choose **Don’t send** or leave the prompt unanswered to send nothing. The event contains a random installation ID, UTC day, app version, a first-open or existing-installation flag estimated after consent from whether the first-run guide was scheduled during this launch and an unknown source. We use it to estimate installations. If the guide did not run or you consent on a later launch, we count an existing installation. Opening **Details** shows your Mac’s region setting locally. We do not send that setting, look up your location or treat it as permission to share.
 
 **Detailed usage statistics** are off unless you opt in. When enabled, MuseTerm uses the same installation ID to send an optional download source and daily activity flags, including upgrades, return visits, local and SSH terminal use, completed file transfers, Claude Code, Codex, remote control, playbooks, server checks, report exports, trial starts, checkout opens and production license activation. Neither mode sends commands, output, server addresses, file paths, credentials, license keys, chat content or hardware identifiers. Network infrastructure processes IP addresses to handle and rate-limit requests.
 
-The statistics table stores a hash of the random ID and keeps daily records for 120 UTC days. Administrators see aggregates. Offline events can be retried for up to seven days. In **Settings → Behavior**, switch off **Share detailed usage statistics** to stop daily reporting or **Share a one-time installation count** to stop both and discard unsent events. Neither setting affects terminal features. The local ID remains available for deletion. Choose **Delete usage statistics…** to turn sharing off and request deletion for this installation. If offline, reopen the app when online so it can retry. After confirmation the app drops the ID. The service keeps a hashed deletion marker for eight days to block late uploads. Delete before clearing app preferences, as losing the ID prevents matching this installation to its records.
+The usage statistics database is in mainland China. This location refers to the database only. The statistics table stores a hash of the random ID and keeps daily records for 120 UTC days. Administrators see aggregates. Offline events can be retried for up to seven days. In **Settings → Behavior**, switch off **Share detailed usage statistics** to stop daily reporting or **Share a one-time installation count** to stop both and discard unsent events. Neither setting affects terminal features. The local ID remains available for deletion. Choose **Delete usage statistics…** to turn sharing off and request deletion for this installation. If offline, reopen the app when online so it can retry. After confirmation the app drops the ID. The service keeps a hashed deletion marker for eight days to block late uploads. Delete before clearing app preferences, as losing the ID prevents matching this installation to its records.
 
 ## Updates and performance reports
 
-Update checks contact some.im for release information. **Share performance reports** is on by default in the current Mac build. Sustained high CPU use can trigger a report with a random installation ID, app and system versions, architecture, language, timing, CPU measurements, foreground or background state and redacted call stacks. The report is designed to exclude terminal commands and output. The reporting service uses the niuwoai.com infrastructure for diagnostics.
+Update checks contact some.im for release information. Starting with 1.298.0-rc1, **Share performance reports** defaults to off. Explicit preferences are retained. In 1.297.0 this setting defaulted to on. Sustained high CPU use can trigger a report with a random installation ID, app and system versions, architecture, language, timing, CPU measurements, foreground or background state and redacted call stacks. The report is designed to exclude terminal commands and output. The reporting service uses the niuwoai.com infrastructure for diagnostics.
 
 To stop sharing, turn off **Share performance reports** in Settings. **Delete shared reports…** turns off sharing and requests deletion of reports associated with this installation. If the request fails, retry while online.
 
