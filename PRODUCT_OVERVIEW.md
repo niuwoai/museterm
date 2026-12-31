@@ -1,6 +1,8 @@
 # Product Overview
 
-> 最后更新：2026-12-31 | 当前版本：v1.298.0-rc1（Build 483）
+> 最后更新：2026-12-31 | 当前版本：v1.298.0-rc2（Build 484）
+
+[隐私政策](docs/legal/privacy.md)列明运营主体杭州若然科技有限公司、隐私请求邮箱和各项统计的关闭与删除方式。
 
 侧栏「录制捷径」用更大的指纹图标标识需要身份验证的捷径。无论是否带标签，图标都在行内垂直居中。
 
@@ -18,7 +20,7 @@
 
 [Creem 授权与订阅](docs/ops/CREEM.md)使用托管结账、桌面授权和单独部署的订阅状态服务。服务接收签名回调，按许可证 ID 返回权益和截止时间。[部署及测试指南](docs/ops/CREEM_DEPLOY.md)覆盖 Docker 持久化、健康检查与真实沙盒订单。正式商店尚未配置。
 
-[MuseTerm 英文主站](docs/ops/demo/index.html)介绍 Mac 终端、SSH 与 AI 协作，包含真实操作录屏。[MuseTerm Ops](docs/ops/demo/ops.html)是集成在终端内的运维产品，单独展示[运维套餐](docs/ops/demo/pricing.html)、多客户交互演示和英文示例报告。见[官网打包和部署说明](docs/ops/WEBSITE.md)。[英文帮助](docs/help/README.md)、隐私政策、服务条款和退款政策已随官网部署至 [museterm.app](https://museterm.app/)。1.298.0-rc1 公开下载含 Ops 预览。可在本地试用，真实收款关闭。
+[MuseTerm 英文主站](docs/ops/demo/index.html)介绍 Mac 终端、SSH 与 AI 协作，包含真实操作录屏。[MuseTerm Ops](docs/ops/demo/ops.html)是集成在终端内的运维产品，单独展示[运维套餐](docs/ops/demo/pricing.html)、多客户交互演示和英文示例报告。见[官网打包和部署说明](docs/ops/WEBSITE.md)。[英文帮助](docs/help/README.md)、隐私政策、服务条款和退款政策已随官网部署至 [museterm.app](https://museterm.app/)。1.298.0-rc2 公开下载含 Ops 预览。可在本地试用，真实收款关闭。
 
 [运维总览与订阅](docs/ops/DASHBOARD.md)现已集成在「SSH 主机 → 客户与定时巡检」。支持客户筛选、主机状态、批次趋势、持续异常合并与恢复提醒。Free、Ops Pro 和 Agency 按定时主机、趋势天数与品牌数量区分。可主动试用 Agency 14 天。正式商店尚未配置，当前不收款。
 

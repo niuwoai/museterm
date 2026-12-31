@@ -52,7 +52,7 @@ module SitePages
         </div>
         <article>
           #{GuideLanguages.switcher(page["url"])}
-          <p class="kicker">#{label} · Updated December 29, 2026</p>
+          <p class="kicker">#{label} · Updated #{CGI.escapeHTML(page.fetch("updated", "December 29, 2026"))}</p>
           <h1>#{CGI.escapeHTML(page["title"])}</h1>
           <p class="abstract">#{CGI.escapeHTML(page["description"])}</p>
           #{render(page, group)}
