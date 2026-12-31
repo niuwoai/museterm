@@ -1,6 +1,8 @@
 # MuseTerm 架构
 
-> 当前版本：v1.281.0-rc2（Build 465）
+> 当前版本：v1.281.0-rc3（Build 466）
+
+`TerminalShortcutSection.shortcutRow` 为指纹图标保留 20 点宽度，使用弹性高度对齐标题和标签的整体中心。身份验证条件和其他状态图标保持不变。
 
 `TerminalPluginHostBridge` 校验插件权限与面板归属。`PluginSidecarHostManager` 按插件和面板标识维护会话、宽度偏好与生命周期状态。宿主把状态变更分发给 Worker 和 WebView，右侧面板与终端共享窗口的可用宽度；`@niuwoai/museterm-plugin` 的 TypeScript 类型、JSON Schema 与清单校验与宿主对齐，允许静态本地 HTML `webview` 侧栏省略 `entry` 与面板 `export`，仅在声明聊天面板、面板导出函数或 Worker 能力时要求 `entry`。
 
