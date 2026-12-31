@@ -1,5 +1,9 @@
 "app.name" = "MuseTerm";
-"usage.title" = "Share optional usage statistics?";
+"usage.install.notice" = "To estimate installs, MuseTerm will send some.im a one-time first or existing install flag, random ID, date and version.";
+"usage.install.disable" = "Turn off install counts";
+"usage.install.toggle" = "Share a one-time installation count";
+"usage.install.help" = "Sends a random installation ID, UTC date, version and first or existing install flag. Records expire after 120 days. Turning this off also stops detailed statistics. You can delete previous records below.";
+"usage.title" = "Share detailed usage statistics?";
 "usage.help" = "Help improve MuseTerm by sending some.im a separate random installation ID, UTC day, app version, optional source and daily feature flags (including terminal, agents, Ops, trial and activation). No commands, output, host details, paths, keys or chat. Records expire after 120 days. Turn this off or delete data in Settings. Independent of performance reports.";
 "usage.skip" = "Keep off";
 "usage.allow" = "Allow sharing";
@@ -7,7 +11,7 @@
 "usage.source.website" = "MuseTerm website";
 "usage.source.homebrew" = "Homebrew";
 "usage.source.github" = "GitHub";
-"usage.toggle" = "Share usage statistics";
+"usage.toggle" = "Share detailed usage statistics";
 "usage.delete" = "Delete usage statistics…";
 "usage.confirm" = "Turn off sharing and delete this installation’s usage statistics from some.im?";
 "usage.deleting" = "Sharing is off. Deletion is pending and retries automatically when online.";

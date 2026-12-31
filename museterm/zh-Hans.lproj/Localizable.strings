@@ -1,5 +1,9 @@
 "app.name" = "MuseTerm";
-"usage.title" = "是否自愿共享使用统计？";
+"usage.install.notice" = "为估算安装量，MuseTerm 将向 some.im 发送一次首启或存量标记、随机安装标识、日期和版本。";
+"usage.install.disable" = "关闭安装统计";
+"usage.install.toggle" = "共享一次性安装统计";
+"usage.install.help" = "仅发送随机安装标识、UTC 日期、版本和首启或存量标记。记录保留 120 天。关闭后也会停止详细统计，已发送的记录可在下方删除。";
+"usage.title" = "是否共享详细使用统计？";
 "usage.help" = "向 some.im 发送独立随机安装标识、UTC 日期、版本、可选来源和每日使用标记（终端、智能体、运维、试用及激活等）。不含命令、输出、主机信息、路径、密钥或对话。记录保留 120 天。可在设置中关闭或删除。此项与性能报告独立。";
 "usage.skip" = "保持关闭";
 "usage.allow" = "同意共享";
@@ -7,7 +11,7 @@
 "usage.source.website" = "MuseTerm 官网";
 "usage.source.homebrew" = "Homebrew";
 "usage.source.github" = "GitHub";
-"usage.toggle" = "共享使用统计";
+"usage.toggle" = "共享详细使用统计";
 "usage.delete" = "删除使用统计…";
 "usage.confirm" = "关闭共享并从 some.im 删除此安装的使用统计？";
 "usage.deleting" = "共享已关闭。正在等待删除，联网后自动重试。";

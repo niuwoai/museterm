@@ -1,6 +1,6 @@
 # 巡检历史、前后差异与客户交付
 
-1.297.0 · Build 481 · [巡检入口](NATIVE.md) · [模拟客户报告](demo/client-report.html) · [验证记录](HISTORY_TESTS.md) · [客户与定时巡检](AUTOMATION.md) · [运维总览与订阅](DASHBOARD.md)
+1.298.0 · Build 482 · [巡检入口](NATIVE.md) · [模拟客户报告](demo/client-report.html) · [验证记录](HISTORY_TESTS.md) · [客户与定时巡检](AUTOMATION.md) · [运维总览与订阅](DASHBOARD.md)
 
 可在「客户分组 → 通知与品牌 → 报告品牌」预设此客户的标志、服务商、客户显示名、署名、页脚、主题色和中英文语言。进入手动报告时按客户标识载入，仅采用用户明确填写的公开名称。语言切换只影响报告内置文字，手填文字和审核后的 AI 建议保留原文。按计划保存 HTML 须单独开启，详见[自动归档](AUTOMATION.md#品牌与自动归档)。
 

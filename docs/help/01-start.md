@@ -8,9 +8,9 @@ description: "Install the free Mac terminal, add an SSH host, check its fingerpr
 
 Using Homebrew? Run `brew install --cask niuwoai/tap/museterm` from the [official tap](https://github.com/niuwoai/homebrew-tap), then open MuseTerm from Applications. For a direct installation, use the steps below.
 
-1. On macOS 13 or later, [download MuseTerm 1.297.0](https://img.niuwoai.com/mac-apps/MuseTerm-1.297.0.dmg).
+1. On macOS 13 or later, [download MuseTerm 1.298.0](https://img.niuwoai.com/mac-apps/MuseTerm-1.298.0.dmg).
 2. Open the disk image, drag MuseTerm into Applications and launch it from there.
-3. Choose whether to share optional usage statistics. Select **Keep off** to decline. At the shell prompt, type `pwd` and press Return. You should see your current folder. This local session needs no server or AI account.
+3. To skip the one-time installation count, select **Turn off install counts** in the bottom bar. Detailed usage statistics stay off unless you enable them. At the shell prompt, type `pwd` and press Return. You should see your current folder. This local session needs no server or AI account.
 
 If macOS cannot verify the application, stop and check the source of the download. Send the exact warning to support without sharing account information.
 
