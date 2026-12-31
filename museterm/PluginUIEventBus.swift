@@ -140,9 +140,14 @@ final class PluginGuidePreferences: ObservableObject {
         set { defaults.set(newValue, forKey: Keys.hasCelebratedAllTodos) }
     }
 
+    private(set) var didScheduleFirstLaunchModalThisRun = false
+
     var hasShownFirstLaunchModal: Bool {
         get { defaults.bool(forKey: Keys.hasShownFirstLaunchModal) }
-        set { defaults.set(newValue, forKey: Keys.hasShownFirstLaunchModal) }
+        set {
+            didScheduleFirstLaunchModalThisRun = newValue
+            defaults.set(newValue, forKey: Keys.hasShownFirstLaunchModal)
+        }
     }
 
     var activeStagePluginID: String? {

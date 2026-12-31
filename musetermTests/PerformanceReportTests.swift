@@ -51,12 +51,12 @@ struct PerformanceReportTests {
         #expect(attempt(startingAt: 23 + 86_400))
     }
 
-    @Test func reportsAreEnabledByDefaultAndSelectionPersists() throws {
+    @Test func reportsRequireOptInAndSelectionPersists() throws {
         let suite = "museterm.performance-tests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = TerminalPreferences(defaults: defaults)
-        #expect(preferences.performanceReportsEnabled)
+        #expect(!preferences.performanceReportsEnabled)
         preferences.performanceReportsEnabled = false
         #expect(!TerminalPreferences(defaults: defaults).performanceReportsEnabled)
         preferences.performanceReportsEnabled = true

@@ -1,6 +1,6 @@
 # MuseTerm 英文官网与 Ops 收款准备
 
-1.297.0 · Build 481 · 2026-12-31 · [原生授权现状](DASHBOARD.md)
+1.298.0 · Build 485 · 2026-12-31 · [原生授权现状](DASHBOARD.md)
 
 ## 官网与审核
 
@@ -33,7 +33,7 @@ Search Console 使用 museterm.app 网域资源。保留 Cloudflare 根域 Googl
 
 GA4 使用独立 MuseTerm 账号的 MuseTerm Website 数据流，报表按北京时间和美元显示。公开衡量 ID 在 tools/ops/analytics.js 中。访客允许后才加载 Google 代码，Cookie settings 可撤回。禁用增强型衡量与广告功能。交互演示、报告和计算器保留本地脚本限制。离线和沙盒包不加载统计。发布后用干净浏览器检查拒绝、允许、撤回和实时报告。
 
-[英文官网](https://museterm.app/)使用 Railway 的 museterm 项目、production 环境、website 服务和端口 8080。Cloudflare 为根域及 www 设置各自的 CNAME 和所有权验证 TXT，使用仅 DNS 模式。Railway 分别签发证书，Nginx 将 www 永久重定向到根域并保留路径与查询参数。绑定变更后复测 /help.html 与 /healthz。稳定版公开下载为 1.297.0，包含 Ops 预览及本地试用，真实收款保持关闭。
+[英文官网](https://museterm.app/)使用 Railway 的 museterm 项目、production 环境、website 服务和端口 8080。Cloudflare 为根域及 www 设置各自的 CNAME 和所有权验证 TXT，使用仅 DNS 模式。Railway 分别签发证书，Nginx 将 www 永久重定向到根域并保留路径与查询参数。绑定变更后复测 /help.html 与 /healthz。稳定版公开下载为 1.298.0，包含 Ops 预览及本地试用，真实收款保持关闭。
 
 Cloudflare Email Routing 将 support、billing、privacy 三个地址转发至同一已验证收件箱。这里只配置收信。保留 Cloudflare 管理的 MX、SPF 和 DKIM 记录，发信服务另行配置。变更目标邮箱时先验证新目标。
 
@@ -94,8 +94,8 @@ ruby scripts/check_release_versions.rb
 
 ### 从下载到使用
 
-1. 官网在 GA4 按来源或落地页查看 `museterm_download_click`。下载点击与 Mac 自愿统计使用独立的同意流程，不做跨端身份匹配。
-2. 在运营后台，查看近 30 个 UTC 日的首启、存量首次接入、升级和活跃。只有支持此功能且用户同意后才上报。1.280.0 及更早版本不会上报。首启根据启动前的偏好判断，清空偏好、迁移系统或多机使用都会影响估算。来源为自报值，保留未知，不用 GA4 点击量除以首启量推断真实安装率。
+1. 官网在 GA4 按来源或落地页查看 `museterm_download_click`。网站分析与 Mac 统计分开控制，不做跨端身份匹配。
+2. 1.280.0 没有客户端统计。1.297.0 主动授权后共享使用统计。1.298.0 仅在主动同意后计数一次，暂停详细统计。没有核实可以默认计数的地区，系统地区不参与授权。统计新增只看自愿参与的首启，单列存量首次接入。仪表盘的活跃计数包含仅报告一次安装的设备，无法据此推断其后续使用或流失。
 3. 在近 30 天首启中查看有效使用、试用、结账入口和生产授权激活。使用本地或 SSH 终端、传输成功、使用智能体或接管、运行剧本或巡检、导出报告都算核心使用。同一安装每天每项只计一次。生产授权激活排除测试商店和自动续验，核对实收及退款以支付平台为准。
 4. D1、D7、D30 分别取观察日已经完整结束的最近 30 个首启日。分母为空显示横线，最后一周可能被离线补报修订。留存、功能和转化均有自愿参与偏差。客户端未启用时不生成安装标识，关闭将清空队列，删除成功后再次加入会重建标识并计入存量。
 

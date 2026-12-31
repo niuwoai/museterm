@@ -3,7 +3,7 @@ services:
     build:
       context: ../../..
       dockerfile: tools/ops/creem/Dockerfile
-    image: "museterm-billing:${OPS_BUILD:-1.297.0}"
+    image: "museterm-billing:${OPS_BUILD:-1.298.0}"
     ports:
       - "127.0.0.1:${OPS_PORT:-18787}:8787"
     restart: unless-stopped
@@ -23,7 +23,7 @@ services:
       - state:/state:rw
   configure:
     profiles: [setup]
-    image: "museterm-billing:${OPS_BUILD:-1.297.0}"
+    image: "museterm-billing:${OPS_BUILD:-1.298.0}"
     network_mode: none
     read_only: true
     cap_drop: [ALL]
