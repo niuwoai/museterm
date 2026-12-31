@@ -1,5 +1,11 @@
 # MuseTerm
 
+[公式サイト](https://museterm.app/) · [Mac へのインストール](https://museterm.app/help-start-ja.html) · [ターミナルの操作デモ](https://museterm.app/terminal-handoff.html)
+
+```sh
+brew install --cask niuwoai/tap/museterm
+```
+
 [English](README.md) | [简体中文](README.zh-CN.md) | **日本語** | [Español](README.es.md) | [Français](README.fr.md)
 
 **AI 時代のために設計された macOS ターミナル —— クイック録画ショートカット、マルチハーネス管理、Control 2回押し AI コマンド支援、セッショントンネル、UI/Runtime 分離による無停止アップデートを 1 つのネイティブアプリに。**
