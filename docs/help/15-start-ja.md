@@ -11,7 +11,9 @@ Homebrew をお使いなら、[公式の Tap](https://github.com/niuwoai/homebre
 
     brew install --cask niuwoai/tap/museterm
 
-手動でインストールする場合は、[MuseTerm 1.297.0 をダウンロード](https://img.niuwoai.com/mac-apps/MuseTerm-1.297.0.dmg)し、ディスクイメージを開きます。MuseTerm を「アプリケーション」にドラッグして起動してください。macOS がアプリを検証できないと表示した場合は、操作を中止して配布元を確認してください。
+手動でインストールする場合は、[MuseTerm 1.298.0 をダウンロード](https://img.niuwoai.com/mac-apps/MuseTerm-1.298.0.dmg)し、ディスクイメージを開きます。MuseTerm を「アプリケーション」にドラッグして起動してください。macOS がアプリを検証できないと表示した場合は、操作を中止して配布元を確認してください。
+
+初回のインストール集計に協力する場合は、画面下部で **Allow and send** を選びます。**Don’t send** を選ぶか、何も選ばなければ送信されません。詳細な使用統計の収集は停止しています。
 
 最初のタブで `pwd` と入力し、Return キーを押します。現在のフォルダが表示されれば準備完了です。ローカルのシェルを使うだけなら、サーバーも AI のアカウントも必要ありません。
 

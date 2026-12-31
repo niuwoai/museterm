@@ -1,6 +1,6 @@
 # 客户、定时巡检与异常提醒
 
-1.297.0 · Build 481 · 2026-12-31 · [检查模板](NATIVE.md) · [历史与报告](HISTORY.md) · [后台验收](BACKGROUND_TESTS.md) · [上版记录](AUTOMATION_TESTS.md) · [运维总览与订阅](DASHBOARD.md)
+1.298.0 · Build 485 · 2026-12-31 · [检查模板](NATIVE.md) · [历史与报告](HISTORY.md) · [后台验收](BACKGROUND_TESTS.md) · [上版记录](AUTOMATION_TESTS.md) · [运维总览与订阅](DASHBOARD.md)
 
 入口在「SSH 主机 → 客户与定时巡检」。新计划和系统提醒默认关闭。安装或更新应用不会创建试用任务、连接新主机或发送外部消息。
 

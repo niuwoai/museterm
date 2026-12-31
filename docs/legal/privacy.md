@@ -1,11 +1,23 @@
 ---
 title: Privacy Policy
 order: 1
+updated: December 31, 2026
 description: What stays on your Mac, which services receive data, and how to manage or delete it.
 ---
-## Who this covers
+## Who operates MuseTerm
 
-MuseTerm operates this site and provides the Mac terminal and its optional MuseTerm Ops features. For privacy questions or requests, contact [support@museterm.app](mailto:support@museterm.app). The Mac app includes an optional Ops preview.
+**杭州若然科技有限公司** operates this website, the MuseTerm Mac app and its optional Ops features. We are the data controller for MuseTerm’s own analytics and diagnostics. For privacy questions or to exercise your rights, email [support@museterm.app](mailto:support@museterm.app). Please do not include passwords, private keys or terminal logs.
+
+MuseTerm 和 some.im 均由**杭州若然科技有限公司**运营。客户端安装和使用统计由本公司通过 some.im 接收，处理和访问均在中国大陆。1.298.0 仅在主动同意后发送一次安装统计，详细行为统计已暂停。安装统计和独立的性能报告可在「设置 → 行为」中关闭或删除。拒绝共享不影响终端使用。如需查询、更正或删除个人信息，或撤回同意，请联系 [support@museterm.app](mailto:support@museterm.app)。
+
+## Services that receive information
+
+- **Mac installation and usage statistics.** We operate both MuseTerm and some.im. Our service at og.niuwoai.com receives statistics directly from your Mac after you opt in. We process and access these statistics in mainland China, including the gateway, logs and backups. If you use MuseTerm elsewhere, your Mac sends the events to China.
+- **Website hosting and downloads.** Railway serves website requests. The download host at img.niuwoai.com delivers Mac installers. These requests include network information such as your IP address.
+- **Website analytics.** Google Analytics receives browser events only if you allow it on this site. It does not receive the Mac installation ID.
+- **Support.** Cloudflare routes email sent to our support address. Your email provider and ours process the sender address, message and any attachments to deliver your request.
+
+The location described for Mac installation and usage statistics does not apply to the website, email or services you configure yourself.
 
 ## Website and browser demo
 
@@ -37,15 +49,21 @@ Never submit secrets or client data to a tool or service without authorization. 
 
 ## Optional Mac usage statistics
 
-**Share usage statistics** is off by default. You can choose **Keep off** without losing any features. This choice is separate from website analytics and performance reports.
+**One-time installation count.** Starting with 1.298.0, you can allow a single installation count. We ask for permission in every region. MuseTerm honors previous choices, including opt-outs and deletion requests. In 1.297.0, sharing usage statistics required a single opt-in.
 
-If you opt in, MuseTerm sends a separate random installation ID, UTC day, app version, optional download source and daily activity flags to some.im at og.niuwoai.com. We use these to estimate first opens, existing installations, upgrades, return visits and feature adoption. Flags cover local and SSH terminal use, completed file transfers, Claude Code, Codex, remote control, playbooks, server checks, report exports, trial starts, checkout opens and production license activation. We do not include commands, output, server addresses, file paths, credentials, license keys, chat content or hardware identifiers in these statistics. Network infrastructure processes IP addresses to handle and rate-limit requests.
+**Allow and send** in the bottom bar or enabling **Share a one-time installation count** in Settings allows MuseTerm to send one event to some.im at og.niuwoai.com. Choose **Don’t send** or leave the prompt unanswered to send nothing. The event contains a random installation ID, UTC day, app version, a first-open or existing-installation flag estimated after consent from whether the first-run guide was scheduled during this launch and an unknown source. We use it to estimate installations. If the guide did not run or you consent on a later launch, we count an existing installation. Opening **Details** shows your Mac’s region setting locally. We do not send that setting, look up your location or treat it as permission to share.
 
-The statistics table stores a hash of the random ID and keeps daily records for 120 UTC days. Administrators see aggregates. Offline events can be retried for up to seven days. In Settings, switch off **Share usage statistics** to stop collection and discard unsent events. The local ID remains available for deletion. Choose **Delete usage statistics…** to turn sharing off and request deletion for this installation. If offline, reopen the app when online so it can retry. After confirmation the app drops the ID. The service keeps a hashed deletion marker for eight days to block late uploads. Delete before clearing app preferences, as losing the ID prevents matching this installation to its records.
+**Detailed usage statistics are paused in 1.298.0.** This version discards queued activity on upgrade and does not collect or send daily activity, feature use, referrals or trial events. The installation count excludes commands, output, server addresses, file paths, credentials, license keys, chat content and hardware identifiers. Network infrastructure processes IP addresses to handle and rate-limit requests.
+
+The statistics table stores a hash of the random ID. If you opted in on 1.297.0, previously received events may include download source, daily activity, feature use, trial and activation flags linked by that hash for aggregate reports. You can delete those records in this version. Daily records are scheduled for deletion after 120 UTC days. The dashboard shows aggregates. Offline events can be retried for up to seven days.
+
+In **Settings → Behavior**, switch off **Share a one-time installation count** to discard an unsent event. Declining does not affect terminal features. The local ID remains available for deletion. Choose **Delete usage statistics…** to turn sharing off and request deletion for this installation. If offline, reopen the app when online so it can retry. After confirmation the app drops the ID. The service keeps a hashed deletion marker for eight days to block late uploads. Delete before clearing app preferences, as losing the ID prevents matching this installation to its records.
 
 ## Updates and performance reports
 
-Update checks contact some.im for release information. **Share performance reports** is on by default in the current Mac build. Sustained high CPU use can trigger a report with a random installation ID, app and system versions, architecture, language, timing, CPU measurements, foreground or background state and redacted call stacks. The report is designed to exclude terminal commands and output. The reporting service uses the niuwoai.com infrastructure for diagnostics.
+Update checks contact some.im with the application name, platform and release channel. **Share performance reports** defaults to off in 1.298.0. Explicit preferences are retained. In 1.297.0 this setting defaulted to on.
+
+When sharing is on, sustained high CPU use can trigger a diagnostic report to some.im at og.niuwoai.com. Each report includes a report ID, a separate random installation ID, app and system versions, architecture, language, timing, CPU measurements, memory footprint when available, foreground or background state and redacted call stacks. We use these reports to diagnose performance issues. The service schedules reports for deletion based on the configured diagnostic retention period, which defaults to 30 days. The report is designed to exclude terminal commands and output.
 
 To stop sharing, turn off **Share performance reports** in Settings. **Delete shared reports…** turns off sharing and requests deletion of reports associated with this installation. If the request fails, retry while online.
 
@@ -57,8 +75,10 @@ The Mac saves the license key in Keychain. Creem receives the key and a random d
 
 ## Use, storage and your choices
 
+We rely on your consent for optional website analytics and, in 1.298.0, for installation counts and performance reports. Each has its own control. You can withdraw consent at any time using the controls above. Withdrawal stops future collection and does not affect the lawfulness of processing before withdrawal.
+
 We use information to provide requested features, maintain reliability, answer support requests, secure the service and meet legal obligations. We do not sell personal information. Our providers may process it outside your country. We may disclose information when legally required or to protect users and the service.
 
 Support messages and billing records are retained as needed for support, access verification, fraud prevention, disputes and applicable recordkeeping obligations. Local data remains under your control. Removing the app may leave files or Keychain records behind.
 
-Where applicable, you can request access, correction, deletion, restriction or a copy of your information, object to processing or withdraw consent. Email us with enough information to locate the relevant record. We may need to verify your identity. You may also contact your local data protection authority. We will publish changes here with a revised date.
+Where applicable, you can request access, correction, deletion, restriction or portability of your information, object to processing or withdraw consent. Email us with enough information to locate the relevant record. We may need to verify your identity. You may also lodge a complaint with your local data protection authority. We will publish changes here with a revised date.

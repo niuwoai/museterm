@@ -2,6 +2,11 @@ import AppKit
 import Combine
 import Foundation
 
+nonisolated enum UsagePolicy {
+    // Release gate. Local preferences, remote configuration and old queues cannot override it.
+    static let detailedReporting = false
+}
+
 nonisolated enum UsageSource: String, Codable, CaseIterable {
     case unknown, website, homebrew, github
 }
@@ -9,6 +14,8 @@ nonisolated enum UsageSource: String, Codable, CaseIterable {
 nonisolated enum UsageFeature: String, Codable {
     case firstOpen = "first_open"
     case existing, upgrade, active, local, ssh, transfer, claude, codex, mcp, playbook, check, report, trial, checkout, license
+
+    var isInstallation: Bool { self == .firstOpen || self == .existing }
 }
 
 nonisolated struct UsageDay: Codable, Equatable {
@@ -38,7 +45,13 @@ nonisolated struct UsageRequest: Encodable {
         return events == nil ? ack.data.deleted && !ack.data.stored : ack.data.stored && !ack.data.deleted
     }
 
+    var allowedInCurrentRelease: Bool {
+        guard !UsagePolicy.detailedReporting, let events else { return true }
+        return events.count == 1 && events[0].name.isInstallation && events[0].channel == .unknown
+    }
+
     func send() async throws -> Bool {
+        guard allowedInCurrentRelease else { return false }
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
@@ -65,8 +78,11 @@ private nonisolated final class UsageRedirectPolicy: NSObject, URLSessionTaskDel
 
 nonisolated struct UsageLedger: Codable {
     var decided = false
+    // The v1 key "enabled" always means explicit permission for detailed events.
     var enabled = false
     var deleting = false
+    // Never treat the preview's timer-based installationEnabled flag as consent.
+    private var installationConsent: Bool?
     var id: UUID?
     var source = UsageSource.unknown
     var version = ""
@@ -74,22 +90,41 @@ nonisolated struct UsageLedger: Codable {
     private var day = ""
     private var seen = Set<UsageFeature>()
 
-    mutating func enroll(fresh: Bool, channel: UsageSource, now: Date, release: String) {
-        guard !deleting, !enabled else { return }
+    // v1.297.0 enabled details only after an affirmative choice.
+    var sharesInstallation: Bool { decided && !deleting && (enabled || installationConsent == true) }
+    var needsNotice: Bool { !decided && !deleting && id == nil }
+
+    mutating func consentToInstallation(fresh: Bool, now: Date, release: String) {
+        guard !deleting else { return }
         let first = !decided && fresh
         decided = true
+        installationConsent = true
+        guard id == nil else { return }
+        id = UUID()
+        version = release
+        pending.append(UsageDay(day: UsageDay.utc(now), version: release,
+                                name: first ? .firstOpen : .existing, channel: .unknown))
+    }
+
+    mutating func enroll(fresh: Bool, channel: UsageSource, now: Date, release: String) {
+        guard !deleting, !enabled else { return }
+        consentToInstallation(fresh: fresh, now: now, release: release)
+        if source == .unknown { source = channel }
         enabled = true
-        if id == nil {
-            id = UUID()
-            source = channel
-            record(first ? .firstOpen : .existing, now: now, release: release)
-        }
         version = release
         record(.active, now: now, release: release)
     }
 
+    mutating func stopDetails() {
+        guard enabled, sharesInstallation else { return }
+        enabled = false
+        installationConsent = true
+        pending.removeAll { !$0.name.isInstallation }
+    }
+
     mutating func stop(erase: Bool) {
         enabled = false
+        installationConsent = false
         decided = true
         pending = []
         if erase && id != nil { deleting = true }
@@ -103,7 +138,7 @@ nonisolated struct UsageLedger: Codable {
 
     @discardableResult
     mutating func record(_ feature: UsageFeature, now: Date, release: String) -> Bool {
-        guard enabled, id != nil, !deleting else { return false }
+        guard sharesInstallation, enabled, id != nil, !feature.isInstallation else { return false }
         let today = UsageDay.utc(now)
         if today != day {
             day = today
@@ -115,7 +150,26 @@ nonisolated struct UsageLedger: Codable {
         return true
     }
 
+    mutating func resumeForCurrentRelease(now: Date, release: String) {
+        if !UsagePolicy.detailedReporting {
+            // Do not turn a previous combined opt-in into new installation consent.
+            enabled = false
+            source = .unknown
+            day = ""
+            seen.removeAll()
+            pending.removeAll { !$0.name.isInstallation || $0.channel != .unknown }
+            if !sharesInstallation || id == nil || pending.count > 1 {
+                pending.removeAll()
+            }
+        }
+        resume(now: now, release: release)
+    }
+
     mutating func resume(now: Date, release: String) {
+        guard sharesInstallation else {
+            pending.removeAll()
+            return
+        }
         guard enabled else { return }
         if version != release {
             if release.compare(version, options: .numeric) == .orderedDescending {
@@ -129,8 +183,10 @@ nonisolated struct UsageLedger: Codable {
     var next: UsageRequest? {
         guard let id else { return nil }
         if deleting { return UsageRequest(install_id: id, events: nil) }
-        guard enabled, !pending.isEmpty else { return nil }
-        return UsageRequest(install_id: id, events: Array(pending.prefix(64)))
+        guard sharesInstallation else { return nil }
+        let allowed = enabled ? pending : pending.filter { $0.name.isInstallation }
+        guard !allowed.isEmpty else { return nil }
+        return UsageRequest(install_id: id, events: Array(allowed.prefix(64)))
     }
 
     mutating func confirm(_ request: UsageRequest) {
@@ -152,18 +208,11 @@ final class ProductUsage: ObservableObject {
     @Published private(set) var ledger = UsageLedger()
     @Published private(set) var retrying = false
     @Published private(set) var erased = false
-    private var started = false
-    private var fresh = false
+    @Published private(set) var started = false
+    // Consult the existing onboarding flow only after the user opts in.
+    private var fresh: Bool { PluginGuidePreferences.shared.didScheduleFirstLaunchModalThisRun }
     private var worker: Task<Void, Never>?
     private var delay = 30
-
-    func inspectBeforeLaunch() {
-        guard let bundle = Bundle.main.bundleIdentifier else { return }
-        let domain = UserDefaults.standard.persistentDomain(forName: bundle) ?? [:]
-        fresh = !domain.keys.contains { $0.hasPrefix("terminal.") || $0.hasPrefix("NSWindow Frame ") ||
-            $0 == "plugin.guide.hasShownFirstLaunchModal.v1" || $0 == "diagnostics.performanceInstallID" ||
-            $0 == "SUHasLaunchedBefore" || $0 == key }
-    }
 
     func start() {
         guard !started, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
@@ -173,13 +222,21 @@ final class ProductUsage: ObservableObject {
             ledger = saved
         }
         started = true
-        if !ledger.decided { prompt(); return }
-        ledger.resume(now: Date(), release: AppVersion.value)
+        guard !ledger.needsNotice else { return }
+        ledger.resumeForCurrentRelease(now: Date(), release: AppVersion.value)
+        persistAndSend()
+    }
+
+    func setInstallation(_ on: Bool) {
+        guard started, !ledger.deleting else { return }
+        guard on else { stop(); return }
+        erased = false
+        ledger.consentToInstallation(fresh: fresh, now: Date(), release: AppVersion.value)
         persistAndSend()
     }
 
     func prompt() {
-        guard started, !ledger.deleting, !ledger.enabled else { return }
+        guard UsagePolicy.detailedReporting, started, ledger.sharesInstallation, !ledger.enabled else { return }
         let alert = NSAlert()
         alert.messageText = L10n.string("usage.title")
         alert.informativeText = L10n.string("usage.help")
@@ -187,28 +244,38 @@ final class ProductUsage: ObservableObject {
         alert.addButton(withTitle: L10n.string("usage.allow"))
         let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 290, height: 26))
         picker.addItems(withTitles: UsageSource.allCases.map { L10n.string("usage.source." + $0.rawValue) })
-        if ledger.id == nil { alert.accessoryView = picker }
+        if ledger.source == .unknown { alert.accessoryView = picker }
         if alert.runModal() == .alertSecondButtonReturn {
             erased = false
             ledger.enroll(fresh: fresh, channel: UsageSource.allCases[picker.indexOfSelectedItem],
                           now: Date(), release: AppVersion.value)
             persistAndSend()
-        } else {
-            stop()
         }
+    }
+
+    private func cancelWorker() {
+        worker?.cancel()
+        worker = nil
+        retrying = false
+        delay = 30
+    }
+
+    func stopDetails() {
+        guard started, ledger.enabled else { return }
+        cancelWorker()
+        ledger.stopDetails()
+        persistAndSend()
     }
 
     func stop(erase: Bool = false) {
         guard started else { return }
-        worker?.cancel()
-        worker = nil
-        retrying = false
+        cancelWorker()
         ledger.stop(erase: erase)
         persistAndSend()
     }
 
     func record(_ name: UsageFeature) {
-        guard started, ledger.enabled else { return }
+        guard UsagePolicy.detailedReporting, started, ledger.enabled else { return }
         // Avoid publishing changes on every keystroke/command, especially from agent state updates.
         var next = ledger
         guard next.record(name, now: Date(), release: AppVersion.value) else { return }
@@ -220,7 +287,7 @@ final class ProductUsage: ObservableObject {
         ledger.prune(Date())
         guard let data = try? JSONEncoder().encode(ledger) else { return }
         UserDefaults.standard.set(data, forKey: key)
-        guard worker == nil, let request = ledger.next else { return }
+        guard worker == nil, let request = ledger.next, request.allowedInCurrentRelease else { return }
         let wait = retrying ? delay : (ledger.deleting ? 0 : 2)
         worker = Task {
             let success: Bool

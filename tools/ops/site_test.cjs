@@ -27,7 +27,7 @@ const external = new Set(["mailto:support@museterm.app", "https://creem.io/porta
   "https://www.termius.com/", "https://docs.docker.com/reference/cli/docker/container/ls/",
   "https://nginx.org/en/docs/switches.html", "https://docs.openssl.org/3.0/man1/openssl-x509/",
   "https://policies.google.com/technologies/partner-sites",
-  "https://www.creem.io/privacy", "https://img.niuwoai.com/mac-apps/MuseTerm-1.297.0.dmg"]);
+  "https://www.creem.io/privacy", "https://img.niuwoai.com/mac-apps/MuseTerm-1.298.0.dmg"]);
 
 async function layout(page, name, width) {
   await page.setViewportSize({ width, height: 900 });
@@ -38,6 +38,15 @@ async function layout(page, name, width) {
   for (const required of ["help.html","pricing.html","terms.html","privacy.html","refunds.html",
     "mailto:support@museterm.app","https://creem.io/portal/login"]) assert.ok(footer.includes(required));
   assert.equal(await page.locator("h1").count(),1);
+  if (name === "privacy") {
+    const article = page.locator("article");
+    assert.match(await article.innerText(), /杭州若然科技有限公司/);
+    assert.match(await article.innerText(), /Detailed usage statistics are paused/);
+    assert.match(await article.innerText(), /We operate both MuseTerm and some\.im/);
+    assert.match(await article.innerText(), /process and access these statistics in mainland China/);
+    assert.match(await article.locator(".kicker").innerText(), /December 31, 2026/i);
+    assert.ok(await article.locator('a[href="mailto:support@museterm.app"]').first().isVisible());
+  }
   const targets = await page.locator("a[href],img[src]").evaluateAll(links => links.map(link => link.href || link.src));
   for (const target of targets) {
     if (external.has(target)) continue;

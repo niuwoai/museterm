@@ -491,7 +491,7 @@ final class TerminalPreferences: ObservableObject {
         confirmMultilinePaste = defaults.object(forKey: Keys.confirmMultilinePaste) as? Bool ?? true
         confirmDangerousCommands = defaults.object(forKey: Keys.confirmDangerousCommands) as? Bool ?? true
         sshRemoteCommandTrackingEnabled = defaults.object(forKey: Keys.sshRemoteCommandTrackingEnabled) as? Bool ?? true
-        performanceReportsEnabled = defaults.object(forKey: Keys.performanceReportsEnabled) as? Bool ?? true
+        performanceReportsEnabled = defaults.object(forKey: Keys.performanceReportsEnabled) as? Bool ?? false
         customDangerousCommandRules = defaults.string(forKey: Keys.customDangerousCommandRules) ?? ""
         agentAutoRespondEnabled = defaults.object(forKey: Keys.agentAutoRespondEnabled) as? Bool ?? false
         agentAutoRespondDeniedTools = defaults.string(forKey: Keys.agentAutoRespondDeniedTools)
