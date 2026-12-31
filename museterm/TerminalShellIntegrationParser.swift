@@ -5,6 +5,7 @@ nonisolated enum TerminalShellIntegrationEvent: Equatable {
     case commandFinished(Int32)
     case shellDetected(String)
     case executionContext(TerminalShellReportedContext)
+    case playbookStep(UUID, Int32, Int?)
 }
 
 nonisolated struct TerminalLocatedShellEvent: Equatable {
@@ -62,6 +63,16 @@ final class TerminalShellIntegrationParser {
     }
 
     private static func event(from payload: String) -> TerminalShellIntegrationEvent? {
+        if payload.hasPrefix("ops=") {
+            let parts = payload.dropFirst(4).split(separator: ",", omittingEmptySubsequences: false)
+            guard parts.count == 3, let id = UUID(uuidString: String(parts[0])),
+                  let code = Int32(parts[1]), (0...255).contains(code) else { return nil }
+            // Transport only accepts bounded unsigned decimal data. The selected
+            // metric imposes its own range (load may be greater than 100%).
+            guard parts[2].count <= 7, parts[2].utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+            let reading = Int(parts[2])
+            return .playbookStep(id, code, reading)
+        }
         if payload.hasPrefix("start=") {
             let hex = payload.dropFirst("start=".count)
             guard let command = command(fromHex: String(hex)) else { return nil }

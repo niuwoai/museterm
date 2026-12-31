@@ -1,0 +1,62 @@
+# frozen_string_literal: true
+
+require_relative "search_metadata"
+
+module ProductionSite
+  ORIGIN = SearchMetadata::ORIGIN
+  WIDTHS = [784, 1400, 2240].freeze
+  LOCAL_PAGES = %w[demo.html report.html help-tools.html].freeze
+  SCRIPT = "script-src 'self' https://www.googletagmanager.com"
+  CONNECT = "connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com"
+  POLICY = "#{SCRIPT}; #{CONNECT}"
+  module_function
+
+  def publish(directory)
+    WIDTHS.each do |width|
+      system("cwebp", "-quiet", "-q", "88", "-resize", width.to_s, "0",
+        File.join(directory, "museterm-overview-en.png"), "-o",
+        File.join(directory, "terminal-#{width}.webp"), exception: true)
+    end
+    pages = Dir.children(directory).grep(/\.html\z/).sort
+    sitemap = pages.filter_map { |page| decorate(directory, page) }.join("\n")
+    File.write(File.join(directory, "sitemap.xml"), <<~XML)
+      <?xml version="1.0" encoding="UTF-8"?>
+      <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:video="http://www.google.com/schemas/sitemap-video/1.1">
+      #{sitemap}
+      </urlset>
+    XML
+    File.write(File.join(directory, "robots.txt"), "User-agent: *\nAllow: /\n\nSitemap: #{ORIGIN}/sitemap.xml\n")
+    %w[analytics.js analytics.css].each { |file| FileUtils.cp(File.join(__dir__, file), directory) }
+  end
+
+  def responsive_media(html, page)
+    sources = WIDTHS.map { |w| "terminal-#{w}.webp #{w}w" }.join(", ")
+    hero = page == "index.html"
+    loading = hero ? 'fetchpriority="high"' : 'loading="lazy" width="2240" height="1360"'
+    sizes = hero ? "min(90vw, 1000px)" : "min(90vw, 760px)"
+    html.gsub!(%r{<img src="(?:\./)?museterm-overview-en.png"}) do |image|
+      %Q(#{image} #{loading} decoding="async" srcset="#{sources}" sizes="#{sizes}")
+    end
+    html.gsub!('poster="./museterm-overview-en.png"', %Q(poster="terminal-#{hero ? 784 : 1400}.webp"))
+  end
+
+  def decorate(directory, page)
+    path = File.join(directory, page)
+    html = File.read(path)
+    metadata = SearchMetadata.new(page, html)
+    head = metadata.head
+    html.gsub!('href="index.html"', 'href="./"')
+    html.sub!('<main id="main"', metadata.navigation + '<main id="main"')
+    html.sub!('property="og:type" content="website"', 'property="og:type" content="video.other"') if page == SearchMetadata::WATCH
+    responsive_media(html, page)
+    unless LOCAL_PAGES.include?(page)
+      abort "Unexpected content policy on #{page}" unless html.include?("connect-src 'none'") && html.include?("script-src 'self'")
+      html.sub!("connect-src 'none'", CONNECT)
+      html.sub!("script-src 'self'", SCRIPT)
+      head += "\n  <link rel=\"stylesheet\" href=\"analytics.css\">\n  <script defer src=\"analytics.js\"></script>"
+    end
+    html.sub!("</head>", "  #{head}\n</head>") || abort("No head in #{page}")
+    File.write(path, html)
+    metadata.sitemap_entry
+  end
+end

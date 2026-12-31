@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>Interactive SSH health check demo · MuseTerm Ops</title>
+  <meta name="description" content="Follow a sample Linux server incident from the first alert through a repeat check and recovery. Export a client report in your browser.">
+  <meta property="og:title" content="Interactive SSH health check demo · MuseTerm Ops">
+  <meta property="og:description" content="Follow a sample Linux server incident from the first alert through a repeat check and recovery. Export a client report in your browser.">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="icon.png">
+  <link rel="stylesheet" href="screen.css">
+  <script defer src="site.js"></script>
+  <script defer src="demo.js"></script>
+</head>
+<body class="demo">
+<a class="skip" href="#main">Skip to content</a>
+<header class="mast"><div class="wrap">
+  <div class="wordmark"><a class="brand" href="index.html"><img alt="" width="38" height="38" src="icon.png">MuseTerm</a><span class="separator" aria-hidden="true">/</span><a class="opsName" href="ops.html">Ops</a></div>
+  <nav id="navigation" aria-label="Main"><a href="ops.html">Ops overview</a><a href="demo.html" aria-current="page">Product demo</a><a href="pricing.html">Pricing</a><a href="help.html">Help</a></nav>
+  <a class="btn small" href="pricing.html">See plans <i data-icon="arrow"></i></a>
+  <button class="menu" aria-expanded="false" aria-controls="navigation" aria-label="Toggle navigation"><i data-icon="menu"></i></button>
+</div></header>
+<main id="main">
+<span id="run"></span>
+<section class="wrap interactive">
+  <p class="kicker">MuseTerm Ops · Interactive demo</p>
+  <h1>SSH health check demo</h1>
+  <p class="lead">Inspect four fictional servers. Follow a disk alert through three checks and see which hosts still need attention.</p>
+  <div class="steps" aria-label="Sample runs">
+    <button id="sample" aria-pressed="true"><b>01</b>Run sample checks</button>
+    <button id="repeat" aria-pressed="false"><b>02</b>Repeat check</button>
+    <button id="recover" aria-pressed="false"><b>03</b>Confirm recovery</button>
+  </div>
+  <div class="callout" role="status" id="story"></div>
+  <section class="app" aria-label="Interactive sample workspace">
+  <div class="chrome"><span class="lights" aria-hidden="true"></span>
+    <span class="chromeTitle"><i data-icon="window"></i> MuseTerm <span class="muted">/</span> Operations</span>
+    <span class="stamp" id="source">Sample data</span>
+  </div>
+  <div class="inside">
+    <aside>
+      <div class="sideLabel">Workspace</div>
+      <a href="demo.html" class="selected"><i data-icon="grid"></i>Overview</a>
+      <a href="demo.html#repeat"><i data-icon="bell"></i>Alerts</a>
+      <a href="report.html"><i data-icon="file"></i>Reports</a>
+      <div class="sideLabel">Clients</div>
+      <div class="switch">
+        <button id="studio" aria-pressed="true"><span>NS</span>Northwind</button>
+        <button id="lab" aria-pressed="false"><span>FL</span>Fjord Labs</button>
+      </div>
+    </aside>
+    <div class="dashboard">
+      <div class="boardHead">
+        <div><h2 id="title" tabindex="-1">Northwind Studio</h2><span id="time">Sample run · 09:00 UTC</span></div>
+        <a class="btn outline compact" href="report.html" id="openReport"><i data-icon="file"></i>View report</a>
+      </div>
+      <div id="stats" class="stats"></div>
+      <div class="sectionHead"><h3>Server health</h3><span id="summary" role="status"></span></div>
+      <table>
+        <thead><tr><th>Server</th><th>Disk</th><th>Memory</th><th>Result</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div id="detail" hidden>
+        <div class="sectionHead"><h3>Follow-up</h3><span id="notice"></span></div>
+        <ul id="findings"></ul>
+        <button id="export" class="btn outline compact">Download report <i data-icon="download"></i></button>
+      </div>
+    </div>
+  </div>
+</section>
+  <div class="importer">
+    <div><h3>Try a local snapshot</h3><p>Open a MuseTerm Ops checker JSON file up to 4 KB. The browser reads it on this device. No uploads, SSH sessions or AI calls.</p></div>
+    <button id="import" class="btn outline compact">Open local snapshot <i data-icon="upload"></i></button>
+    <input hidden id="file" type="file" accept=".json,application/json">
+  </div>
+  <p id="error" role="alert"></p>
+  <details><summary>How are the sample results calculated?</summary><p>Disk and memory readings at or above 90% need review. A missing reading makes a check incomplete. The sample compares successive readings and groups open issues by client, server and metric. Each step is one hour apart. No shell commands run here.</p></details>
+</section>
+</main>
+<footer><div class="wrap">
+  <a class="brand" href="index.html"><img alt="" width="38" height="38" src="icon.png">MuseTerm</a>
+  <nav aria-label="Footer"><a href="ops.html">MuseTerm Ops</a><a href="pricing.html">Pricing</a><a href="help.html">Help</a><a href="privacy.html">Privacy</a><a href="terms.html">Terms</a><a href="refunds.html">Refunds</a></nav>
+  <a class="support" href="mailto:support@museterm.app">support@museterm.app</a>
+  <div class="legalLine"><small>MuseTerm · 1.297.0</small><a href="https://creem.io/portal/login">Manage billing or cancel</a></div>
+</div></footer>
+</body>
+</html>

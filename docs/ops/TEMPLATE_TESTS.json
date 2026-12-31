@@ -1,0 +1,43 @@
+{
+  "version": "1.283.0-rc1",
+  "build": 464,
+  "date": "2026-12-27",
+  "platform": "macOS arm64 Debug",
+  "scope": "selected XCTest suites and cases",
+  "suites": {
+    "OperationsRunTests": 16,
+    "OpsHealthTemplateTests": 7,
+    "PlaybookDraftTests": 15,
+    "PlaybookEditorTests": 4,
+    "SSHConfigImportTests": 21,
+    "SSHConnectionProfileTests": 68,
+    "TerminalRuntimeCommandTests": 7,
+    "TerminalRuntimeViewTests": 3,
+    "TerminalSafetyInputAnalyzerTests": 15,
+    "TerminalShellIntegrationParserTests": 7,
+    "TerminalWorkspaceTests": 52
+  },
+  "passed": 215,
+  "failed": 0,
+  "skipped": 0,
+  "templateCases": [
+    "testDockerHealthAndExitClassification()",
+    "testLinuxLoadAcrossCPUsAndStrictPercentageBoundary()",
+    "testNativeReviewCanPresentAllTemplatesWithoutConnecting()",
+    "testNginxExcludesMasterZombiesAndDrainingWorkers()",
+    "testOnlyBoundedNumericReadingsPassParser()",
+    "testRealOpenSSLWithSyntheticClock()",
+    "testSelectionPreservesDefaultsAndRequiresValidInput()",
+    "testTemplateReportOverTwoRealSSHConnections()"
+  ],
+  "ssh": "isolated loopback OpenSSH",
+  "linux": "synthetic process, load, Docker and clock fixtures",
+  "certificate": "local public PEM, real OpenSSL, simulated date",
+  "externalHosts": 0,
+  "repeatedOperations": {
+    "cases": 23,
+    "iterations": 2,
+    "passed": 46,
+    "failed": 0
+  }
+}

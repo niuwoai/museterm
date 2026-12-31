@@ -1392,13 +1392,6 @@ enum TerminalAutomationPlaybookRunner {
         return matches.count == 1 ? matches[0] : nil
     }
 
-    private static func safetyRuleSignatures(
-        for commands: [String],
-        customRulesText: String
-    ) -> [String?] {
-        commands.map { SafetyInputAnalyzer.dangerousRule(for: $0, customRulesText: customRulesText)?.localizedName }
-    }
-
     static func requiresConfirmation(
         _ playbook: TerminalAutomationPlaybook,
         report: TerminalAutomationPlaybookTestReport,
@@ -1468,75 +1461,6 @@ enum TerminalAutomationPlaybookRunner {
         return (sessions, failures)
     }
 
-    @MainActor
-    static func run(
-        _ playbook: TerminalAutomationPlaybook,
-        in workspace: TerminalWorkspace,
-        sshProfiles: [SSHConnectionProfile],
-        completion: @escaping (TerminalAutomationPlaybookRunReport) -> Void
-    ) {
-        let candidate = playbook.normalized
-        let report = test(candidate, sshProfiles: sshProfiles)
-        guard report.isValid else {
-            completion(TerminalAutomationPlaybookRunReport(targetCount: 0, succeeded: 0, failures: report.errors))
-            return
-        }
-        guard let shortcut = try? playbook.terminalShortcut() else {
-            completion(TerminalAutomationPlaybookRunReport(targetCount: 0, succeeded: 0,
-                failures: [L10n.string("automation.playbook.error.invalid_ai_response")]))
-            return
-        }
-
-        let commands = candidate.steps.map { candidate.renderedCommand($0.command) }
-        let approvedSafetyRuleSignatures = safetyRuleSignatures(
-            for: commands,
-            customRulesText: workspace.preferences?.customDangerousCommandRules ?? ""
-        )
-
-        let (targets, resolutionFailures) = openTargets(for: candidate, in: workspace, sshProfiles: sshProfiles)
-        guard !targets.isEmpty else {
-            completion(TerminalAutomationPlaybookRunReport(targetCount: 0, succeeded: 0, failures: resolutionFailures))
-            return
-        }
-
-        let uniqueTargets = Dictionary(grouping: targets, by: \.id).compactMap(\.value.first)
-        var remaining = uniqueTargets.count
-        var succeeded = 0
-        var failures = resolutionFailures
-        for tab in uniqueTargets {
-            tab.playShortcut(shortcut, onError: { error in
-                failures.append(error.localizedDescription)
-            }, validateStep: {
-                let currentSafetyRuleSignatures = Self.safetyRuleSignatures(
-                    for: commands,
-                    customRulesText: workspace.preferences?.customDangerousCommandRules ?? ""
-                )
-                guard currentSafetyRuleSignatures == approvedSafetyRuleSignatures else {
-                    throw TerminalAIControlError.inputRejected
-                }
-            }, completion: { result in
-                switch result {
-                case .success: succeeded += 1
-                case .failure(let error): failures.append(error.localizedDescription)
-                }
-                remaining -= 1
-                guard remaining == 0 else { return }
-                completion(TerminalAutomationPlaybookRunReport(
-                    targetCount: uniqueTargets.count,
-                    succeeded: succeeded,
-                    failures: failures
-                ))
-            })
-        }
-    }
-}
-
-struct TerminalAutomationPlaybookRunReport: Equatable {
-    let targetCount: Int
-    let succeeded: Int
-    let failures: [String]
-
-    var isSuccess: Bool { failures.isEmpty && succeeded == targetCount }
 }
 
 @MainActor

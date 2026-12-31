@@ -11,6 +11,7 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppIconManager.apply(TerminalPreferences.savedAppIcon(from: .standard))
+        ProductUsage.shared.start()
         SomeIMUpdateController.shared.start()
         PerformanceWatchdog.shared.start(isActive: NSApp.isActive)
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
@@ -23,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        ProductUsage.shared.record(.active)
         PerformanceWatchdog.shared.setActive(true)
     }
 
@@ -55,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        OpsAutomation.shared.stop()
         PerformanceWatchdog.shared.stop()
         PluginDesktopPetManager.shared.shutdown()
         // Closing the mobile-access gateway invalidates every temporary pairing
@@ -66,11 +69,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @main
+enum MuseTermEntry {
+    @MainActor static func main() {
+        guard CommandLine.arguments.dropFirst().contains(OpsBackground.argument) else {
+            musetermApp.main()
+            return
+        }
+        OpsBackground.execute()
+    }
+}
+
 struct musetermApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var preferences: TerminalPreferences
 
     init() {
+        ProductUsage.shared.inspectBeforeLaunch()
         let preferences = TerminalPreferences()
         #if DEBUG
         TerminalToolAccessTestFixture.configure(preferences)

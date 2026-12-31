@@ -363,6 +363,26 @@ final class TerminalSession: ObservableObject, Identifiable {
     }
     @Published private(set) var activeRecordingStartedAt: Date?
     @Published private(set) var isPlayingShortcut = false
+    let playbookChannel = PlaybookChannel()
+    var usesOperationsSSHConfig = false
+
+    var playbookAvailable: Bool {
+        guard case .running = state else { return false }
+        return !sessionWasClosed && didFinishStartupCommands && hasRunningProcess &&
+            aiLease == nil && !isRecording && !runtimeHasActiveAgent &&
+            fileTransferStatus?.isActive != true && sessionTunnelStatus?.occupiesTerminal != true &&
+            controller.runtimeHandle?.connected != false && runtimeInfo?.controlOwner == nil
+    }
+
+    func reservePlaybook() throws {
+        guard playbookAvailable, !isPlayingShortcut else { throw OpsFailure.busy }
+        isPlayingShortcut = true
+    }
+
+    func releasePlaybook() {
+        playbookChannel.clearPending()
+        isPlayingShortcut = false
+    }
     @Published private(set) var fileTransferStatus: TerminalFileTransferStatus?
     @Published private(set) var sessionTunnelStatus: SessionTunnelStatus? {
         didSet {
@@ -479,13 +499,21 @@ final class TerminalSession: ObservableObject, Identifiable {
         didSet { if resolvedWillDeepSessionTitle != oldValue { updateSidebarPresentation() } }
     }
     @Published private(set) var aiLease: TerminalAILease? {
-        didSet { sidebarRow.update(\.isAIControlled, to: aiLease != nil) }
+        didSet {
+            sidebarRow.update(\.isAIControlled, to: aiLease != nil)
+            if let owner = aiLease?.owner, oldValue == nil, owner != assistantLeaseOwner,
+               !owner.hasPrefix("assistant-") { ProductUsage.shared.record(.mcp) }
+        }
     }
     @Published private(set) var lastAILeaseReleaseReason: String?
     @Published private(set) var lastAILeaseHumanIntervened = false
     @Published private(set) var agentStatus: TerminalAgentSnapshot? {
         didSet {
             if agentStatus != oldValue {
+                if agentStatus?.activity == .working {
+                    if agentStatus?.kind == .claude { ProductUsage.shared.record(.claude) }
+                    if agentStatus?.kind == .codex { ProductUsage.shared.record(.codex) }
+                }
                 if agentStatus == nil || agentStatus?.activity == .exited {
                     observedAgentScreenTitle = nil
                     resolvedWillDeepSessionTitle = nil
@@ -849,6 +877,7 @@ final class TerminalSession: ObservableObject, Identifiable {
     }
 
     func authorizeAIInput(owner: String?, archiveDirectory: URL = TerminalAIArchive.directory) throws {
+        if playbookChannel.reserved { throw TerminalAIControlError.busy }
         expireAIControlIfNeeded()
         if let aiLease {
             guard aiLease.owner == owner else { throw TerminalAIControlError.owned }
@@ -1105,7 +1134,10 @@ final class TerminalSession: ObservableObject, Identifiable {
         hasUnreadAttention = unread
     }
 
-    func beginProcessRun() { processRunID = UUID() }
+    func beginProcessRun() {
+        playbookChannel.invalidate()
+        processRunID = UUID()
+    }
 
     func clearUnreadAttention() {
         attentionStore?.markViewed(tabID: id)
@@ -1533,6 +1565,7 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     func updateFileTransferStatus(_ status: TerminalFileTransferStatus?) {
         fileTransferStatus = status
+        if status?.phase == .completed { ProductUsage.shared.record(.transfer) }
     }
 
     func finishActiveCommand(
@@ -1852,6 +1885,7 @@ final class TerminalSession: ObservableObject, Identifiable {
     ) {
         let cleanCommand = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanCommand.isEmpty else { return }
+        ProductUsage.shared.record(executionContext.targetKind == .ssh ? .ssh : .local)
 
         if activeCommandBlockID != nil {
             if startSource == .shellIntegration,

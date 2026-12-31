@@ -128,8 +128,8 @@ struct AIExplainClient {
     }
 
     enum Output {
-        case text, playbook
-        var anthropicMaxTokens: Int { self == .playbook ? 4096 : 1000 }
+        case text, playbook, operations
+        var anthropicMaxTokens: Int { self == .text ? 1000 : 4096 }
     }
 
     func stream(
@@ -352,10 +352,10 @@ struct AIExplainClient {
             }
             guard let data = payload.data(using: .utf8) else { continue }
 
-            if output == .playbook { try Self.checkPlaybookEvent(data) }
+            if output != .text { try Self.checkPlaybookEvent(data) }
             let chunk = try decodeDataLine(data) ?? ""
             guard !chunk.isEmpty else { continue }
-            if output == .playbook, result.utf8.count + chunk.utf8.count > PlaybookDraft.maxBytes {
+            if output != .text, result.utf8.count + chunk.utf8.count > PlaybookDraft.maxBytes {
                 throw PlaybookDraftError.incomplete
             }
             result += chunk

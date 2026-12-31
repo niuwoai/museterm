@@ -1,0 +1,42 @@
+{
+  "version": "1.284.0-rc1",
+  "build": 465,
+  "date": "2026-12-27",
+  "platform": "macOS arm64 Debug",
+  "scope": "selected XCTest suites and cases",
+  "suites": {
+    "OperationsRunTests": 16,
+    "OpsHealthTemplateTests": 7,
+    "OpsHistoryTests": 12,
+    "PlaybookDraftTests": 15,
+    "PlaybookEditorTests": 4,
+    "SSHConfigImportTests": 21,
+    "SSHConnectionProfileTests": 68,
+    "TerminalRuntimeCommandTests": 7,
+    "TerminalRuntimeViewTests": 3,
+    "TerminalSafetyInputAnalyzerTests": 15,
+    "TerminalShellIntegrationParserTests": 7,
+    "TerminalWorkspaceTests": 52
+  },
+  "passed": 227,
+  "failed": 0,
+  "skipped": 0,
+  "historyCases": [
+    "testAIUsesOnlySelectedEvidenceAndRejectsFabricatedOrDuplicateIDs()",
+    "testCancelledAnalysisCannotReplaceLaterAdvice()",
+    "testCorruptHistoryNeverOverwritten()",
+    "testDiffMatchesReorderedTargetsAndDoesNotTreatMissingAsRecovery()",
+    "testHistorySheetMountsWithoutOpeningSSH()",
+    "testNoRunningContainersAndUnverifiedDoNotBecomeZeroOrRecovery()",
+    "testPrintableDeliveryEscapesMarkupAndRequiresApprovalForAdvice()",
+    "testRenamesAreComparableButChangedEndpointsAndCertificatesAreNot()",
+    "testRunArchivesPartialCheckButNeverPlaybookOrSensitiveData()",
+    "testSampleDeliveryUsesRealRendererAndReorderedFixtures()",
+    "testSerializedRetentionKeepsLatestChecks()",
+    "testUnselectedTemplateIsOmittedAndNoLongerMeasuredHostIsCounted()"
+  ],
+  "model": "local URLProtocol streaming fixture",
+  "report": "HTML fixture and in-memory WebKit PDF rendering",
+  "externalHosts": 0,
+  "externalModelRequests": 0
+}

@@ -575,6 +575,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     /// Expanded bytes go to the PTY; redacted placeholder bytes go to local archives and paste history.
     func sendApprovedSecretPaste(expandedBytes: [UInt8], redactedBytes: [UInt8],
                                  bracketed: Bool, originalPlaceholderText: String) {
+        session?.playbookChannel.invalidate()
         if let handle = runtimeHandle {
             guard didStart, terminalView.backendIsRunning, handle.connected else {
                 session?.runtimeConnectionIssue = .disconnected
@@ -813,6 +814,34 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
 
     func observePendingRuntimeToolInput(_ observer: @escaping (Result<Void, Error>) -> Void) {
         pendingRuntimeToolInputObserver = observer
+    }
+
+    func sendPlaybookStep(_ command: OpsCommand, validate: @escaping () -> Bool) throws {
+        let bytes = try command.wire()
+        let original = Array((command.text + "\r").utf8)
+        guard let channel = session?.playbookChannel,
+              !TerminalSecretBoundary.rejectsInput(original), validate(),
+              approveProcessInputIfNeeded(data: original, echoEnabled: true), validate() else {
+            throw OpsFailure.rejected
+        }
+        if let queue = runtimeInputQueue {
+            let error = queue.enqueueWithError(bytes, source: .human, owner: nil, validateWrite: validate) { result in
+                channel.acknowledge(command.id, success: (try? result.get()) != nil)
+            }
+            if error != nil { throw OpsFailure.rejected }
+            return
+        }
+        guard runtimeHandle == nil, isProcessRunning,
+              case .success = evaluateProcessInputApproval(data: bytes, echoEnabled: terminalEchoEnabled,
+                  fromTool: false, fromBuiltInSSHTrackingHook: false, owner: nil), validate() else {
+            throw OpsFailure.rejected
+        }
+        terminalView.sendBackend(bytes[...]) { result in
+            DispatchQueue.main.async {
+                if case .accepted = result { channel.acknowledge(command.id, success: true) }
+                else { channel.acknowledge(command.id, success: false) }
+            }
+        }
     }
 
     func sendProcessInput(bytes: [UInt8]) {
@@ -1365,6 +1394,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             self?.applyStablePTYSize(newCols: cols, newRows: rows)
         }
         terminalView.onProcessInputSent = { [weak self] in
+            self?.session?.playbookChannel.invalidate()
             self?.didReceiveProcessInput = true
             self?.agentImageUploads.inputAccepted()
         }
@@ -1738,7 +1768,9 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         pendingShellIntegrationEvents.removeAll(keepingCapacity: true)
 
         for event in events {
+            session?.playbookChannel.receive(event.event)
             switch event.event {
+            case .playbookStep: break
             case .commandStarted(let command):
                 session?.startShellIntegratedCommand(
                     command: command,
@@ -2181,7 +2213,9 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             do {
                 resetSSHDiagnosticsForNewAttempt()
                 sshLastStartUptime = ProcessInfo.processInfo.systemUptime
-                let descriptor = try SSHConfigMaterializer.descriptor(for: profile)
+                let descriptor = try SSHConfigMaterializer.descriptor(
+                    for: profile, forOperations: session?.usesOperationsSSHConfig == true
+                )
                 session?.beginProcessRun()
                 if TerminalRuntimeService.isEnabled || runtimeHandle != nil {
                     startRuntime(.init(executable: descriptor.executable, arguments: descriptor.args,
@@ -2310,7 +2344,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         let tracking = RemoteShellIntegration.startupCommands(
             for: profile,
             globalEnabled: preferences?.sshRemoteCommandTrackingEnabled ?? true
-        )
+        ).flatMap { RemoteShellIntegration.bootstrapChunks($0) }
         drainStartupCommands(
             [RemoteShellIntegration.shellProbeCommand] + tracking + commands,
             builtInTrackingCommandIndices: Set(tracking.indices.map { $0 + 1 })
@@ -2322,19 +2356,18 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             session?.markStartupCommandsFinished()
             return
         }
-        Task { [weak self] in
+        let generation = session?.processRunID
+        Task { @MainActor [weak self] in
             for (index, command) in commands.enumerated() {
-                try? await Task.sleep(nanoseconds: 450_000_000)
-                await MainActor.run {
-                    guard let self, self.terminalView.backendIsRunning else { return }
-                    self.isSendingBuiltInSSHTrackingHook = builtInTrackingCommandIndices.contains(index)
-                    defer { self.isSendingBuiltInSSHTrackingHook = false }
-                    self.terminalView.send(source: self.terminalView, data: Array((command + "\n").utf8)[...])
-                }
+                do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+                guard let self, !self.isTerminating, self.session?.processRunID == generation,
+                      self.terminalView.backendIsRunning else { return }
+                self.isSendingBuiltInSSHTrackingHook = builtInTrackingCommandIndices.contains(index)
+                defer { self.isSendingBuiltInSSHTrackingHook = false }
+                self.terminalView.send(source: self.terminalView, data: Array((command + "\n").utf8)[...])
             }
-            await MainActor.run {
-                self?.session?.markStartupCommandsFinished()
-            }
+            guard self?.session?.processRunID == generation else { return }
+            self?.session?.markStartupCommandsFinished()
         }
     }
 
@@ -2611,6 +2644,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                 self.runtimeParsingOffset = end - UInt64(data.count) + UInt64(min(data.count, max(0, historicalBytes)))
             }
             if response.hasGap == true {
+                session.playbookChannel.invalidate()
                 initialReplayHadGap = initialReplayThrough != nil
                 self.terminalView.beginTruncatedRuntimeReplay()
                 // Combine the clear-screen prefix with the replay payload so
@@ -2660,6 +2694,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         }
         handle.onFailure = { [weak self, weak handle, weak session] error in
             guard let self, let handle, self.runtimeHandle === handle else { return }
+            session?.playbookChannel.invalidate()
             if case TerminalRuntimeConnectionError.sessionMissing = error {
                 session?.runtimeConnectionIssue = .sessionEnded
                 session?.state = .exited(nil)
@@ -2679,6 +2714,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         }
         handle.onRecovering = { [weak self, weak handle] in
             guard let self, let handle, self.runtimeHandle === handle else { return }
+            self.session?.playbookChannel.invalidate()
             // A slow parse and manual reconnect do not prove the backend is gone.
             // Keep an active automatic-reconnect notice until the original session
             // actually delivers output; it also offers an immediate retry.
@@ -2946,20 +2982,3 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
 // TerminalFileTransfer* 状态模型与 ZMODEM 桥接类型
 // （PendingZModemProbe / ZModemDownloadPlan / ZModemProgressParser /
 // ZModemBridgeProcess / ZModemLocalTool）已迁至 TerminalZModemSupport.swift。
-
-enum TerminalIMECommitPolicy {
-    private static let returnKeyCodes: Set<UInt16> = [36, 76]
-    private static let disallowedModifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
-
-    static func shouldForwardReturnAfterCommit(
-        keyCode: UInt16,
-        modifiers: NSEvent.ModifierFlags,
-        hadMarkedText: Bool,
-        hasMarkedText: Bool
-    ) -> Bool {
-        hadMarkedText
-            && !hasMarkedText
-            && returnKeyCodes.contains(keyCode)
-            && modifiers.intersection(disallowedModifiers).isEmpty
-    }
-}

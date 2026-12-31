@@ -1,0 +1,53 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>服务器巡检报告</title><style>*{box-sizing:border-box}body{margin:0 auto;padding:30px;max-width:980px;font:14px/1.55 -apple-system,system-ui,sans-serif;
+color:#182e45;background:#fff;overflow-wrap:anywhere}header{display:flex;justify-content:space-between;border-top:4px solid #087f77;
+padding-top:14px;color:#086e68}h1{font-size:29px;letter-spacing:-.6px;margin:30px 0 8px}h2{font-size:18px}
+h3{font-size:15px}p{color:#41566a;margin:9px 0}.cards{display:flex;gap:12px;margin:22px 0 12px}
+.cards div{flex:1;border:1px solid #cad9e4;padding:10px 14px;border-radius:9px}
+strong{display:block;font-size:26px;font-variant-numeric:tabular-nums}.note{white-space:pre-wrap;border-left:3px solid #087f77;padding-left:12px}
+section,footer{margin-top:28px;padding-top:8px;border-top:1px solid #cad9e4}footer{font-size:12px;color:#4b6074}
+table{width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed}td,th{text-align:left;padding:9px 6px;vertical-align:top;
+border-bottom:1px solid #e0e8ef;font-variant-numeric:tabular-nums}th{background:#eff4f8;color:#30485d}tr.warn{color:#914300}
+@media screen and (width < 600px){body{padding:14px}.cards{gap:5px}.cards div{padding:6px}td,th{padding:6px 3px;font-size:12px}}
+@page{margin:16mm}@media print{body{padding:0;font-size:11pt}thead{display:table-header-group}
+tr,p,.cards{break-inside:avoid}h2,h3,thead{break-after:avoid}}</style></head><body>
+<header><b>MuseTerm</b><span>运维服务组 · 演示数据</span></header>
+<h1>服务器巡检报告</h1><h2>海岬工作室 · 巡检样例</h2>
+<p>2026-12-23T05:46:40Z — 2026-12-23T05:46:41Z<br>
+对比基准 · 2026-12-16T05:46:40Z</p>
+<div class="cards"><div><strong>2</strong>检查主机</div><div><strong>1</strong>需复核主机</div><div><strong>1</strong>检查未完成</div></div>
+<p>已完成 1/2 台 · 1 台指标需复核<br>新增告警 1 项 · 恢复 1 项 · 未核实 1 项 · 本次未测 0 项</p>
+<h2>交付说明与后续安排</h2><p class='note'>以下均为模拟数据。应用节点的磁盘使用率首次超线，建议本周核对日志留存。后台节点的内存已回到阈值以下，Docker 状态仍需补查。</p>
+<section><h2>主机 1 · 应用节点 · 需复核</h2>
+<table><thead><tr><th>检查项</th><th>对比基准</th><th>本次结果</th><th>变化</th></tr></thead><tbody><tr class="warn"><td>根分区空间使用率</td>
+<td>84% · 通过</td><td>93% · 需复核</td>
+<td>新增告警 · +9 个百分点</td></tr><tr class=""><td>根分区 inode 使用率</td>
+<td>12% · 通过</td><td>12% · 通过</td>
+<td>无变化</td></tr><tr class=""><td>内存使用率</td>
+<td>46% · 通过</td><td>44% · 通过</td>
+<td>读数变化 · -2 个百分点</td></tr><tr class=""><td>Docker 异常容器数</td>
+<td>0 · 通过</td><td>0 · 通过</td>
+<td>无变化</td></tr><tr class=""><td>Nginx 活动工作进程数</td>
+<td>2 · 通过</td><td>2 · 通过</td>
+<td>无变化</td></tr><tr class=""><td>SSL 证书剩余有效期</td>
+<td>剩余 52 天 · 通过</td><td>剩余 45 天 · 通过</td>
+<td>读数变化 · -7 天</td></tr></tbody></table>
+<h3>建议核对</h3><p><b>根分区空间使用率</b> · 先核对根分区增长最快的目录和日志保留周期。</p></section><section><h2>主机 2 · 后台节点 · 检查未完成</h2>
+<table><thead><tr><th>检查项</th><th>对比基准</th><th>本次结果</th><th>变化</th></tr></thead><tbody><tr class=""><td>根分区空间使用率</td>
+<td>23% · 通过</td><td>24% · 通过</td>
+<td>读数变化 · +1 个百分点</td></tr><tr class=""><td>根分区 inode 使用率</td>
+<td>16% · 通过</td><td>16% · 通过</td>
+<td>无变化</td></tr><tr class=""><td>内存使用率</td>
+<td>94% · 需复核</td><td>70% · 通过</td>
+<td>已恢复 · -24 个百分点</td></tr><tr class="warn"><td>Docker 异常容器数</td>
+<td>0 · 通过</td><td>失败 · 退出码 1</td>
+<td>未核实</td></tr><tr class=""><td>Nginx 活动工作进程数</td>
+<td>2 · 通过</td><td>2 · 通过</td>
+<td>无变化</td></tr><tr class=""><td>SSL 证书剩余有效期</td>
+<td>剩余 73 天 · 通过</td><td>剩余 66 天 · 通过</td>
+<td>读数变化 · -7 天</td></tr></tbody></table>
+<h3>建议核对</h3><p><b>Docker 异常容器数</b> · 检查登录状态、依赖和读取权限后重新采集，暂不判断健康状态。</p></section>
+<footer><b>复核条件</b><ul><li>根分区空间、inode 或内存使用率达到 90% 请复核。</li><li>本机 Docker 有异常容器或无运行容器时请复核。</li><li>未发现活动的 Nginx 工作进程时请复核。</li><li>SSL 证书有效期剩余 30 天或更少时请复核。</li></ul>本报告仅反映所选主机在采样时的状态。未测或未核实不代表正常。时间为 UTC，百分比变化按百分点计算。</footer>
+</body></html>

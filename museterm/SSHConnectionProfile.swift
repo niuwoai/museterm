@@ -2397,11 +2397,11 @@ struct SSHConfigPreviewCommand: Equatable, Identifiable {
 }
 
 enum SSHConfigMaterializer {
-    static func descriptor(for profile: SSHConnectionProfile) throws -> SSHLaunchDescriptor {
+    static func descriptor(for profile: SSHConnectionProfile, forOperations: Bool = false) throws -> SSHLaunchDescriptor {
         let clean = profile.normalized
         _ = try ensureConfigDirectory()
         let controlPathDirectory = try ensureControlPathDirectory()
-        let configURL = configFileURL(for: clean)
+        let configURL = configFileURL(for: clean, forOperations: forOperations)
         let aliases = aliases(for: clean)
         let controlPathTemplate = controlPathDirectory.appendingPathComponent("cm-%C").path
         let config = renderConfig(profile: clean, aliases: aliases, controlPathTemplate: controlPathTemplate)
@@ -2466,8 +2466,9 @@ enum SSHConfigMaterializer {
         return preview
     }
 
-    static func configFileURL(for profile: SSHConnectionProfile) -> URL {
-        configDirectoryURL().appendingPathComponent("\(profile.normalized.id.uuidString).conf")
+    static func configFileURL(for profile: SSHConnectionProfile, forOperations: Bool = false) -> URL {
+        let prefix = forOperations ? "ops-" : ""
+        return configDirectoryURL().appendingPathComponent("\(prefix)\(profile.normalized.id.uuidString).conf")
     }
 
     static func targetAlias(for profile: SSHConnectionProfile) -> String {
