@@ -35,6 +35,20 @@ final class TerminalAgentImageUploadControllerTests: XCTestCase {
         XCTAssertFalse(session.gallery.isVisible)
     }
 
+    func testCollapsedAGYSummaryClosesBothUploadingPreviews() async throws {
+        let session = makeSession()
+        let host = session.controller
+        XCTAssertTrue(host.agentImageUploads.stage(image: image))
+        XCTAssertTrue(host.agentImageUploads.stage(image: image))
+        XCTAssertTrue(session.gallery.isVisible)
+
+        host.terminalView.feed(text: "  ▸ 📎 2 media attached  (ctrl+o to expand)\r\n────────\r\n> ")
+        host.terminalView.onProcessOutputCommitted?()
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertTrue(session.gallery.items.isEmpty)
+        XCTAssertFalse(session.gallery.isVisible)
+    }
+
     func testSnapshotScheduledBeforePasteDoesNotClearLaterPreview() async throws {
         let session = makeSession()
         let host = session.controller

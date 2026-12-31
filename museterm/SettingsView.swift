@@ -439,6 +439,8 @@ struct SettingsView: View {
             Divider().padding(.vertical, 4)
             PerformanceReportSettings(preferences: preferences)
             Divider().padding(.vertical, 4)
+            ProductUsageSettings()
+            Divider().padding(.vertical, 4)
             RecommendationBlacklistManagerView(skin: preferences.skin)
         }
     }

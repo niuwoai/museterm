@@ -1,6 +1,6 @@
 # Agent 审批自动应答（官方插件 + 宿主受控发送）
 
-> 更新于 2026-12-27，适用于 MuseTerm `1.280.0`（Build 461）、SDK `0.2.0-rc3` 与 AGY 优化器 `0.5.0-rc1`。
+> 更新于 2026-12-28，适用于 MuseTerm `1.281.0-rc2`（Build 465）、SDK `0.3.0-rc2` 与 AGY 优化器 `0.5.0-rc1`。
 > 相关文档有[插件体系](PLUGIN_SYSTEM.md)、[Agent 屏幕探测](AGENT_SCREEN_PLUGINS.md)和[架构](../ARCHITECTURE.md)。
 
 ## 自动同意的范围
@@ -74,6 +74,7 @@ flowchart TD
 - 开启 `enable-image-paste` 后，本地 AGY 会话的 `agy-image-paste` 和 `agy-command-image-paste` 规则在剪贴板有图片时将 Option+V 或 Command+V 映射为 Ctrl+V。直接按 Ctrl+V 也会预览，按键原样传给 AGY。纯文本仍按原方式粘贴。按键重复、输入法组字、SSH 和 attach-only 会话不新增预览。
 - [上传预览控制器](../museterm/TerminalAgentImageUploadController.swift)在右侧 120 pt 图片栏显示可点开放大的缩略图和「上传中」。支持 PNG、TIFF、JPEG、GIF、HEIC 和 WebP，源数据上限为 20 MiB。保存到粘贴历史另受 PNG 8 MiB 及尺寸等限制。
 - [上传跟踪器](../museterm/TerminalAgentImageUploadTracker.swift)按粘贴顺序处理新增附件、计数和上传提示，跨帧去重。普通输出不会清空队列。识别到完成或失败时移除对应项，单项等待满 20 秒也会清理，因此预览消失不代表上传一定成功。离开前台、进程退出或会话更替时清理临时条目，最后一张移除后图片栏收起。
+- 宿主识别 `▸ 📎 2 media attached  (ctrl+o to expand)` 等带折叠箭头的附件行。若粘贴前已有一张，计数增至两张时只移除一项预览。展开或折叠同一组附件不会重复计数。
 - 预览和读屏均由宿主完成，无需 `agent.screen.read`。已加入 willdeep 的 OSC 7771 图库时，宿主不创建临时预览。
 
 ## 明确不做

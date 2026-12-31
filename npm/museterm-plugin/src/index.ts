@@ -30,5 +30,10 @@ export type {
   SidecarChatAction,
   SidecarController,
   SidecarHostAPI,
+  SidecarLifecycleEvent,
+  SidecarLifecycleEventType,
+  SidecarOpenOptions,
+  SidecarPanelState,
   SidecarTerminalContext,
+  SidecarWidthOptions,
 } from "./manifest.js"

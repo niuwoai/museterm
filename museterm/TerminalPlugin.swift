@@ -78,6 +78,7 @@ nonisolated struct TerminalPluginSidecarPanel: Identifiable, Equatable, Sendable
     let priority: Int
     var minWidth: Double? = nil
     var defaultWidth: Double? = nil
+    var maxWidth: Double? = nil
     /// Whether this sidecar panel appears as a dedicated icon in the right sidebar rail.
     var sidebarEntry: Bool = true
 
@@ -211,6 +212,8 @@ nonisolated struct TerminalPlugin: Identifiable, Equatable, Sendable {
 nonisolated enum TerminalPluginResult: Equatable, Sendable {
     case message(title: String, body: String?)
     case fill(command: String)
+    case openSidecar(panelID: String, width: Double?)
+    case closeSidecar(panelID: String)
     case suggestions([(command: String, explanation: String)])
     case screen(TerminalAgentScreenDetection)
     case autoRespond(TerminalPluginAutoRespondDecision)
@@ -222,6 +225,10 @@ nonisolated enum TerminalPluginResult: Equatable, Sendable {
             return leftTitle == rightTitle && leftBody == rightBody
         case let (.fill(left), .fill(right)):
             return left == right
+        case let (.openSidecar(leftPanelID, leftWidth), .openSidecar(rightPanelID, rightWidth)):
+            return leftPanelID == rightPanelID && leftWidth == rightWidth
+        case let (.closeSidecar(leftPanelID), .closeSidecar(rightPanelID)):
+            return leftPanelID == rightPanelID
         case let (.suggestions(left), .suggestions(right)):
             return left.map { "\($0.command)\n\($0.explanation)" } == right.map { "\($0.command)\n\($0.explanation)" }
         case let (.screen(left), .screen(right)):

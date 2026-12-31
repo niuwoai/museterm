@@ -22,6 +22,7 @@ final class TerminalRuntimeInputQueue {
         let inputTimeout: TimeInterval?
         let completion: ((Result<Void, Error>) -> Void)?
         var bracketedPaste = false
+        var validateWrite: (() -> Bool)?
 
         // A single large clipboard item has its own budget. It must not
         // exhaust the ordinary queue and cause the next Return to be lost.
@@ -142,6 +143,7 @@ final class TerminalRuntimeInputQueue {
                           isMouseEvent: Bool = false, placeAheadOfPending: Bool = false, isBuiltInSSHTrackingHook: Bool = false,
                           isApprovedSecretInjection: Bool = false,
                           inputTimeout: TimeInterval? = nil,
+                          validateWrite: (() -> Bool)? = nil,
                           completion: ((Result<Void, Error>) -> Void)? = nil) -> Error? {
         guard !stopped else { return TerminalRuntimeConnectionError.cancelled }
         guard handle.connected else { return TerminalAIControlError.runtimeDisconnected }
@@ -167,12 +169,14 @@ final class TerminalRuntimeInputQueue {
         // time. The assistant takes its lease in the same turn it enqueues, and
         // that acknowledgement has not landed yet, so the epoch pinned here
         // would already be stale by the time the bytes are written.
-        let item = Pending(bytes: bytes, validationBytes: validation, source: source, owner: owner, generation: info.generation,
+        if validateWrite != nil && !pending.isEmpty { return TerminalAIControlError.busy }
+        var item = Pending(bytes: bytes, validationBytes: validation, source: source, owner: owner, generation: info.generation,
             controlEpoch: info.controlEpoch, deferControlEpoch: source == .ai, isMouseEvent: isMouseEvent,
             isBuiltInSSHTrackingHook: isBuiltInSSHTrackingHook,
             isApprovedSecretInjection: isApprovedSecretInjection,
             inputTimeout: inputTimeout,
             completion: completion)
+        item.validateWrite = validateWrite
         if placeAheadOfPending { pending.insert(item, at: active ? 1 : 0) }
         else { pending.append(item) }
         pendingBytes += bytes.count
@@ -213,6 +217,9 @@ final class TerminalRuntimeInputQueue {
         }
         // A modal approval can run a nested event loop and cancel/replace us.
         guard !stopped, pending.first?.id == item.id else { return }
+        guard item.validateWrite?() != false else {
+            finish(item, result: .failure(TerminalAIControlError.inputRejected)); return
+        }
         if item.bracketedPaste || item.isLargePaste {
             sendPasteChunk(item, preparation: preparation, offset: 0, echoEnabled: preparation.echoEnabled)
             return

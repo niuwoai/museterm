@@ -1,6 +1,6 @@
 # @niuwoai/museterm-plugin
 
-MuseTerm 插件 SDK 当前版本为 `0.2.0-rc3`，包含插件清单的 TypeScript 类型、JSON Schema 和校验。它不连接 MuseTerm，不下载命令行，也不执行插件代码。
+MuseTerm 插件 SDK 当前版本为 `0.3.0-rc2`，包含插件清单的 TypeScript 类型、JSON Schema 和校验。它不连接 MuseTerm，不下载命令行，也不执行插件代码。
 
 应用侧的插件宿主从 `1.263.0-rc1` 起提供命令、填入、AI 候选和录制观察；Agent 屏幕分类器已接入按需异步调用：内置规则优先，只在内置无法判断时把存活屏幕尾部交给声明过的插件，结果作为低置信度观察。插件的进程、权限和安装规则见仓库里的 `docs/PLUGIN_SYSTEM.md`。
 
@@ -38,6 +38,8 @@ const issues = checkPluginPackage(packageJson, { appVersion: "1.262.0-rc2" })
 `keyRemaps` 用来声明前景 Agent 活跃时的原生按键重映射：`id`、`kinds`、`from`、`to`、可选 `when`（`"always"` 或 `"clipboard_image"`）、可选 `preference`（引用清单中的 `boolean` 偏好名）和可选 `priority`。声明它必须同时有 `agent.key_remap` 权限；`to` 只允许包含 `control` 或 `option` 的小写字母组合键（禁止 `command` 和回车），`from` 同样只允许 `control`/`option` 小写字母组合键，仅在 `when: "clipboard_image"` 时额外允许 `command+char:v`。执行完全在宿主原生完成，不在按键时启动 Node 进程。
 
 `galleryUploadPreview` 是 `keyRemaps[]` 的可选布尔值，默认关闭。仅当 `when` 为 `"clipboard_image"` 且 `to` 为 `"control+char:v"` 时才能设为 `true`。此时宿主会在映射粘贴或直接按 Ctrl+V 时展示上传预览，沿用 `agent.key_remap` 权限。
+
+`sidecarPanels` 用来声明右侧边栏面板（`kind` 为 `"chat"` 或 `"webview"`），声明它必须同时有 `sidecar.panel` 权限。只加载插件目录内本地 HTML（`webEntry` 为相对 `.html` / `.htm` 路径）的静态 `webview` 面板不需要启动 Worker，可以省略 `museterm.entry` 和面板的 `export`；`chat` 面板仍必须声明 `export`，任意面板声明 `export` 或清单同时声明 `commands`、`ai`、`recording`、`screenProviders`、`autoRespondProviders`、带 `export` 的 `attentionHooks` 等 Worker 能力时，仍必须提供插件目录内的相对路径 `entry`。
 
 ## 许可
 

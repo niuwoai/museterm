@@ -310,6 +310,12 @@ final class TerminalPluginSurfacesAndPetTests: XCTestCase {
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 330))
         container.addSubview(webView)
         webView.hitTestRegionsEnabled = true
+
+        // Before the plugin reports any regions, the entire transparent surface must pass through
+        // (regression check: must not have a hardcoded fallback rect blocking the middle of the panel).
+        XCTAssertTrue(webView.hitRegions.isEmpty)
+        XCTAssertNil(webView.hitTest(NSPoint(x: 220, y: 120)), "Initial unloaded hit view must pass through")
+
         // CSS coordinates (top-left origin): bottom-right bunny box at x: 200..290, y: 230..320
         webView.hitRegions = [CGRect(x: 200, y: 230, width: 90, height: 90)]
 
@@ -318,6 +324,189 @@ final class TerminalPluginSurfacesAndPetTests: XCTestCase {
         XCTAssertNil(webView.hitTest(NSPoint(x: 30, y: 300)), "Clicks outside hit regions must pass through")
         // y = 50 in container == CSS y = 280 (bottom-right bunny region -> must be hit)
         XCTAssertNotNil(webView.hitTest(NSPoint(x: 240, y: 50)), "Clicks inside bunny hit region must be handled")
+    }
+
+    @MainActor
+    func testBundledPetReportsItsSilhouetteInsteadOfTheStage() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let dir = root.appendingPathComponent("examples/museterm-pet-gummy-bunny")
+        let plugin = TerminalPlugin(
+            id: "@test/pet-mask", directory: dir, displayName: "Pet", version: "1.0.0",
+            permissions: ["ui.stage"], commands: [], preferences: [], screenProviders: [],
+            autoRespondProviders: [], suggestExport: nil, recordingExport: nil,
+            enabled: true, source: "local", entry: ""
+        )
+        let coordinator = PluginSurfaceWebCoordinator(
+            plugin: plugin, surfaceID: "pet", surfaceKind: "stage", hostBridge: TerminalPluginHostBridge()
+        )
+        defer { coordinator.teardown() }
+        let view = coordinator.makeWebView(
+            htmlURL: dir.appendingPathComponent("web/index.html"), skin: .seaSalt, hitTestRegionsEnabled: true
+        )
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 392, height: 550),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        view.frame = NSRect(x: 0, y: 0, width: 392, height: 550)
+        panel.contentView = view
+        for _ in 0..<100 where view.hitRegions.count < 8 {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let regions = view.hitRegions
+        XCTAssertGreaterThan(regions.count, 7, "Reported regions: \(regions.prefix(3))")
+        XCTAssertTrue(regions.contains { $0.contains(CGPoint(x: 315, y: 488)) })
+        XCTAssertFalse(regions.contains { $0.contains(CGPoint(x: 270, y: 443)) })
+        XCTAssertFalse(regions.contains { $0.contains(CGPoint(x: 30, y: 480)) })
+    }
+
+    @MainActor
+    func testStageDragKeepsMouseOwnershipUntilRelease() {
+        for ignoring in [false, true] {
+            for hit in [false, true] {
+                let ignore = PluginStageMousePassthroughPolicy.shouldIgnoreMouseEvents
+                XCTAssertEqual(ignore(hit, false, 0, ignoring), !hit)
+                XCTAssertEqual(ignore(hit, false, 1, ignoring), ignoring)
+                XCTAssertFalse(ignore(hit, true, 1, ignoring))
+            }
+        }
+    }
+
+    @MainActor
+    func testCoordinatorHitRegionsMessageUpdatesPanelPassthroughIncludingEmptyReset() async throws {
+        let dir = try makeTempDir("stage-passthrough")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let htmlURL = dir.appendingPathComponent("index.html")
+        try "<!doctype html><html><body></body></html>".write(to: htmlURL, atomically: true, encoding: .utf8)
+
+        let plugin = TerminalPlugin(
+            id: "@test/stage-passthrough",
+            directory: dir,
+            displayName: "Stage Passthrough",
+            version: "1.0.0",
+            permissions: ["ui.stage"],
+            commands: [],
+            preferences: [],
+            screenProviders: [],
+            autoRespondProviders: [],
+            suggestExport: nil,
+            recordingExport: nil,
+            enabled: true,
+            source: "local",
+            entry: ""
+        )
+
+        let panelFrame = NSRect(x: 200, y: 120, width: 392, height: 550)
+        let panel = NSPanel(
+            contentRect: panelFrame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.ignoresMouseEvents = true
+
+        var callbackHistory: [[CGRect]] = []
+        let coordinator = PluginSurfaceWebCoordinator(
+            plugin: plugin,
+            surfaceID: "pet",
+            surfaceKind: "stage",
+            hostBridge: TerminalPluginHostBridge(),
+            onHitRegionsChange: { rects in
+                callbackHistory.append(rects)
+            }
+        )
+        defer { coordinator.teardown() }
+
+        let webView = coordinator.makeWebView(htmlURL: htmlURL, skin: .seaSalt, hitTestRegionsEnabled: true)
+        webView.frame = NSRect(origin: .zero, size: panelFrame.size)
+        panel.contentView = webView
+
+        let petPoint = NSPoint(x: panelFrame.minX + 315, y: panelFrame.maxY - 488)
+        let popoverPoint = NSPoint(x: panelFrame.minX + 180, y: panelFrame.maxY - 250)
+        let transparentPoint = NSPoint(x: panelFrame.minX + 40, y: panelFrame.maxY - 40)
+
+        // Initially empty -> panel ignores mouse events everywhere
+        PluginStageMousePassthroughPolicy.applyPassthrough(
+            to: panel,
+            webView: webView,
+            mouseScreenLocation: petPoint,
+            isDraggingPanel: false,
+            pressedMouseButtons: 0
+        )
+        XCTAssertTrue(panel.ignoresMouseEvents)
+
+        // Plugin reports pet + invalid rect (filtered out)
+        await coordinator.handleRawMessage(#"""
+        {"kind":"hitRegions","rects":[
+          {"x":260,"y":432.5,"width":110,"height":112},
+          {"x":10,"y":10,"width":0,"height":50},
+          {"x":true,"y":10,"width":50,"height":50}
+        ]}
+        """#)
+        XCTAssertEqual(webView.hitRegions, [CGRect(x: 260, y: 432.5, width: 110, height: 112)])
+        XCTAssertEqual(callbackHistory.count, 1)
+
+        // Cursor over pet -> panel accepts mouse events
+        PluginStageMousePassthroughPolicy.applyPassthrough(
+            to: panel,
+            webView: webView,
+            mouseScreenLocation: petPoint,
+            isDraggingPanel: false,
+            pressedMouseButtons: 0
+        )
+        XCTAssertFalse(panel.ignoresMouseEvents)
+
+        // Cursor moves into transparent area -> panel immediately ignores mouse events
+        PluginStageMousePassthroughPolicy.applyPassthrough(
+            to: panel,
+            webView: webView,
+            mouseScreenLocation: transparentPoint,
+            isDraggingPanel: false,
+            pressedMouseButtons: 0
+        )
+        XCTAssertTrue(panel.ignoresMouseEvents)
+
+        // Popover opens -> popover area becomes interactive
+        await coordinator.handleRawMessage(#"""
+        {"kind":"hitRegions","rects":[
+          {"x":260,"y":432,"width":110,"height":112},
+          {"x":34,"y":118,"width":334,"height":318}
+        ]}
+        """#)
+        XCTAssertEqual(webView.hitRegions.count, 2)
+        PluginStageMousePassthroughPolicy.applyPassthrough(
+            to: panel,
+            webView: webView,
+            mouseScreenLocation: popoverPoint,
+            isDraggingPanel: false,
+            pressedMouseButtons: 0
+        )
+        XCTAssertFalse(panel.ignoresMouseEvents)
+
+        // Popover closes -> old popover area immediately returns to pass-through
+        await coordinator.handleRawMessage(#"""
+        {"kind":"hitRegions","rects":[
+          {"x":260,"y":432,"width":110,"height":112}
+        ]}
+        """#)
+        PluginStageMousePassthroughPolicy.applyPassthrough(
+            to: panel,
+            webView: webView,
+            mouseScreenLocation: popoverPoint,
+            isDraggingPanel: false,
+            pressedMouseButtons: 0
+        )
+        XCTAssertTrue(panel.ignoresMouseEvents)
+
+        // Explicit empty hitRegions clears regions and restores full pass-through
+        await coordinator.handleRawMessage(#"{"kind":"hitRegions","rects":[]}"#)
+        XCTAssertTrue(webView.hitRegions.isEmpty)
+        XCTAssertEqual(callbackHistory.last, [])
+        PluginStageMousePassthroughPolicy.applyPassthrough(
+            to: panel,
+            webView: webView,
+            mouseScreenLocation: petPoint,
+            isDraggingPanel: false,
+            pressedMouseButtons: 0
+        )
+        XCTAssertTrue(panel.ignoresMouseEvents)
     }
 
     func testWillDeepProviderListAndRunOutputParsing() {

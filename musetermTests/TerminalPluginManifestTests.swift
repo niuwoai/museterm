@@ -479,6 +479,140 @@ final class TerminalPluginManifestTests: XCTestCase {
         XCTAssertEqual(values["mode"] as? String, "fast")
     }
 
+    func testSidecarPanelWidthBoundsValidationAndBackwardCompatibility() throws {
+        func sidecarIssues(
+            _ panelOverrides: [String: Any],
+            permissions: [String] = ["sidecar.panel"]
+        ) -> [TerminalPluginIssue] {
+            var panel: [String: Any] = [
+                "id": "custom-panel",
+                "title": ["en": "Custom", "zh-Hans": "自定义"],
+                "kind": "webview",
+                "export": "createCustom",
+                "webEntry": "web/index.html",
+            ]
+            for (k, v) in panelOverrides { panel[k] = v }
+            let pkg: [String: Any] = [
+                "name": "@example/sidecar-bounds",
+                "version": "1.0.0",
+                "museterm": [
+                    "schemaVersion": 1,
+                    "engines": ["museterm": ">=1.281.0"],
+                    "entry": "dist/index.js",
+                    "displayName": ["en": "Sidecar Bounds", "zh-Hans": "侧边栏宽度"],
+                    "permissions": permissions,
+                    "sidecarPanels": [panel],
+                ] as [String: Any],
+            ]
+            switch TerminalPluginManifest.read(package: pkg, appVersion: "1.281.0") {
+            case .success: return []
+            case .failure(let failure): return failure.issues
+            }
+        }
+
+        // Omitting maxWidth stays backward compatible
+        XCTAssertTrue(sidecarIssues(["minWidth": 320, "defaultWidth": 420]).isEmpty)
+        // Valid full min/default/max bounds
+        XCTAssertTrue(sidecarIssues(["minWidth": 320, "defaultWidth": 480, "maxWidth": 840]).isEmpty)
+        // Exact host boundary values
+        XCTAssertTrue(sidecarIssues(["minWidth": 280, "defaultWidth": 280, "maxWidth": 1200]).isEmpty)
+
+        // Missing sidecar.panel permission
+        XCTAssertTrue(sidecarIssues([:], permissions: ["palette"]).contains { $0.path == "/museterm/permissions" })
+
+        // Out-of-range maxWidth and boolean values
+        XCTAssertTrue(sidecarIssues(["maxWidth": 240]).contains { $0.path == "/museterm/sidecarPanels/0/maxWidth" })
+        XCTAssertTrue(sidecarIssues(["maxWidth": 1400]).contains { $0.path == "/museterm/sidecarPanels/0/maxWidth" })
+        XCTAssertTrue(sidecarIssues(["maxWidth": true]).contains { $0.path == "/museterm/sidecarPanels/0/maxWidth" })
+        XCTAssertTrue(sidecarIssues(["minWidth": true]).contains { $0.path == "/museterm/sidecarPanels/0/minWidth" })
+
+        // Ordering violations: minWidth > maxWidth, defaultWidth < minWidth, defaultWidth > maxWidth
+        XCTAssertTrue(sidecarIssues(["minWidth": 600, "maxWidth": 500]).contains { $0.path == "/museterm/sidecarPanels/0/maxWidth" })
+        XCTAssertTrue(sidecarIssues(["minWidth": 500, "defaultWidth": 400, "maxWidth": 700]).contains { $0.path == "/museterm/sidecarPanels/0/defaultWidth" })
+        XCTAssertTrue(sidecarIssues(["minWidth": 320, "defaultWidth": 750, "maxWidth": 600]).contains { $0.path == "/museterm/sidecarPanels/0/defaultWidth" })
+    }
+
+    func testCommandResultSidecarOpenAndCloseEnforcePermissionAndOwnership() throws {
+        let panel = TerminalPluginSidecarPanel(
+            id: "inspector",
+            title: "Inspector",
+            symbol: "sidebar.right",
+            kind: .webview,
+            exportName: "createInspector",
+            webEntry: "web/index.html",
+            priority: 100
+        )
+        let allowedPlugin = TerminalPlugin(
+            id: "@example/sidecar-cmd",
+            directory: URL(fileURLWithPath: "/tmp"),
+            displayName: "Sidecar Cmd",
+            version: "1.0.0",
+            permissions: ["palette", "sidecar.panel"],
+            commands: [],
+            preferences: [],
+            screenProviders: [],
+            autoRespondProviders: [],
+            sidecarPanels: [panel],
+            suggestExport: nil,
+            recordingExport: nil,
+            enabled: true,
+            source: "local",
+            entry: "dist/index.js"
+        )
+        let noPermPlugin = TerminalPlugin(
+            id: "@example/no-sidecar-perm",
+            directory: URL(fileURLWithPath: "/tmp"),
+            displayName: "No Perm",
+            version: "1.0.0",
+            permissions: ["palette"],
+            commands: [],
+            preferences: [],
+            screenProviders: [],
+            autoRespondProviders: [],
+            sidecarPanels: [panel],
+            suggestExport: nil,
+            recordingExport: nil,
+            enabled: true,
+            source: "local",
+            entry: "dist/index.js"
+        )
+        let tab = TerminalPluginTabContext(
+            id: "tab", targetKind: "local", environment: "local", targetName: "",
+            user: nil, host: nil, workingDirectory: nil, shell: nil
+        )
+        let callAllowed = TerminalPluginRunner.Call.command(
+            plugin: allowedPlugin, exportName: "run", commandID: "open", tab: tab
+        )
+        let callDenied = TerminalPluginRunner.Call.command(
+            plugin: noPermPlugin, exportName: "run", commandID: "open", tab: tab
+        )
+
+        let openJSON = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0", "id": 1, "result": ["type": "openSidecar", "panelId": "inspector", "width": 520],
+        ])
+        XCTAssertEqual(try TerminalPluginRunner.decode(openJSON, expected: callAllowed), .openSidecar(panelID: "inspector", width: 520))
+
+        let closeJSON = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0", "id": 1, "result": ["type": "closeSidecar", "panelId": "inspector"],
+        ])
+        XCTAssertEqual(try TerminalPluginRunner.decode(closeJSON, expected: callAllowed), .closeSidecar(panelID: "inspector"))
+
+        // Missing sidecar.panel permission must fail
+        XCTAssertThrowsError(try TerminalPluginRunner.decode(openJSON, expected: callDenied))
+
+        // Foreign panelId must fail
+        let unknownPanelJSON = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0", "id": 1, "result": ["type": "openSidecar", "panelId": "other-panel"],
+        ])
+        XCTAssertThrowsError(try TerminalPluginRunner.decode(unknownPanelJSON, expected: callAllowed))
+
+        // Foreign pluginId must fail
+        let foreignPluginJSON = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0", "id": 1, "result": ["type": "openSidecar", "pluginId": "@other/plugin", "panelId": "inspector"],
+        ])
+        XCTAssertThrowsError(try TerminalPluginRunner.decode(foreignPluginJSON, expected: callAllowed))
+    }
+
     private func issues(_ value: [String: Any]) -> [TerminalPluginIssue] {
         switch TerminalPluginManifest.read(package: value, appVersion: "1.263.0-rc1") {
         case .success: return []

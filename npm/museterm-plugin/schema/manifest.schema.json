@@ -8,7 +8,6 @@
   "required": [
     "schemaVersion",
     "engines",
-    "entry",
     "displayName",
     "permissions"
   ],
@@ -138,7 +137,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "title", "kind", "export"],
+        "required": ["id", "title", "kind"],
         "properties": {
           "id": { "type": "string", "minLength": 1, "maxLength": 64 },
           "title": { "$ref": "#/$defs/localizedText" },
@@ -149,11 +148,114 @@
           "priority": { "type": "integer", "minimum": 0, "maximum": 380 },
           "minWidth": { "type": "number", "minimum": 280, "maximum": 900 },
           "defaultWidth": { "type": "number", "minimum": 280, "maximum": 960 },
+          "maxWidth": { "type": "number", "minimum": 280, "maximum": 1200 },
           "sidebarEntry": { "type": "boolean" }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": ["kind"],
+              "properties": { "kind": { "const": "chat" } }
+            },
+            "then": {
+              "required": ["export"],
+              "properties": { "export": true }
+            }
+          },
+          {
+            "if": {
+              "required": ["kind"],
+              "properties": { "kind": { "const": "webview" } }
+            },
+            "then": {
+              "required": ["webEntry"],
+              "properties": { "webEntry": true }
+            }
+          }
+        ]
       }
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "anyOf": [
+          {
+            "required": ["commands"],
+            "properties": {
+              "commands": {
+                "type": "array",
+                "minItems": 1
+              }
+            }
+          },
+          { "required": ["ai"], "properties": { "ai": true } },
+          { "required": ["recording"], "properties": { "recording": true } },
+          { "required": ["screenProviders"], "properties": { "screenProviders": true } },
+          { "required": ["autoRespondProviders"], "properties": { "autoRespondProviders": true } },
+          {
+            "required": ["sidecarPanels"],
+            "properties": {
+              "sidecarPanels": {
+                "type": "array",
+                "contains": {
+                  "type": "object",
+                  "anyOf": [
+                    {
+                      "required": ["kind"],
+                      "properties": { "kind": { "const": "chat" } }
+                    },
+                    { "required": ["export"], "properties": { "export": true } }
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "required": ["attentionHooks"],
+            "properties": {
+              "attentionHooks": {
+                "type": "array",
+                "contains": {
+                  "type": "object",
+                  "required": ["export"],
+                  "properties": { "export": true }
+                }
+              }
+            }
+          },
+          {
+            "not": {
+              "anyOf": [
+                {
+                  "required": ["sidecarPanels"],
+                  "properties": {
+                    "sidecarPanels": {
+                      "type": "array",
+                      "minItems": 1
+                    }
+                  }
+                },
+                {
+                  "required": ["attentionHooks"],
+                  "properties": {
+                    "attentionHooks": {
+                      "type": "array",
+                      "minItems": 1
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "then": {
+        "required": ["entry"],
+        "properties": { "entry": true }
+      }
+    }
+  ],
   "$defs": {
     "localizedText": {
       "type": "object",

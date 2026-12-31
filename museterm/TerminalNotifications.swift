@@ -609,6 +609,19 @@ final class TerminalNotificationCoordinator: NSObject, ObservableObject, Termina
         }
     }
 
+    func postOpsNotice(_ notice: OpsNotice) {
+        guard isAuthorizedForSystemNotifications else { return }
+        postSystemNotification(identifier: "ops-\(notice.id.uuidString)", title: L10n.string("ops.alert.title"),
+                               body: notice.message, userInfo: ["opsAlert": true])
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        let isOps = notification.request.content.userInfo["opsAlert"] as? Bool == true
+        completionHandler(isOps ? [.banner, .sound] : [])
+    }
+
     func requestAuthorization() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] _, _ in
             DispatchQueue.main.async {

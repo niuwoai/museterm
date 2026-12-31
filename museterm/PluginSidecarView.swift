@@ -3,11 +3,6 @@ import Combine
 import SwiftUI
 import WebKit
 
-extension Notification.Name {
-    static let openPluginSidecar = Notification.Name("museTermOpenPluginSidecar")
-    static let togglePluginSidecar = Notification.Name("museTermTogglePluginSidecar")
-}
-
 /// Vertical icon rail docked on the leading edge of the right sidebar.
 /// Displays one icon per enabled plugin sidecar panel that declares `sidebarEntry == true`.
 /// Automatically hides when no such plugin is enabled; clicking an icon expands or collapses
@@ -176,102 +171,45 @@ private struct PluginSidecarRailManageButton: View {
     }
 }
 
-/// Manages long-lived Sidecar plugin sessions and remembers the active sidecar panel across toggles.
-@MainActor
-final class PluginSidecarHostManager: ObservableObject {
-    static let shared = PluginSidecarHostManager()
-
-    private enum Keys {
-        static let lastPluginID = "plugin.sidecar.lastPluginID"
-        static let lastPanelID = "plugin.sidecar.lastPanelID"
-    }
-
-    private struct Key: Hashable {
-        let pluginID: String
-        let panelID: String
-    }
-
-    @Published var isSidecarVisible = false
-    private var sessions: [Key: TerminalPluginSidecarSession] = [:]
-    private let hostBridge = TerminalPluginHostBridge()
-
-    func rememberActivePanel(pluginID: String, panelID: String) {
-        UserDefaults.standard.set(pluginID, forKey: Keys.lastPluginID)
-        UserDefaults.standard.set(panelID, forKey: Keys.lastPanelID)
-    }
-
-    func resolvePanelToOpen() -> (pluginID: String, panelID: String)? {
-        let preferred = TerminalPluginStore.shared.enabledSidebarEntryPanels()
-        let panels = preferred.isEmpty ? TerminalPluginStore.shared.enabledSidecarPanels() : preferred
-        guard !panels.isEmpty else { return nil }
-        if let savedPlugin = UserDefaults.standard.string(forKey: Keys.lastPluginID),
-           let savedPanel = UserDefaults.standard.string(forKey: Keys.lastPanelID),
-           panels.contains(where: { $0.plugin.id == savedPlugin && $0.panel.id == savedPanel }) {
-            return (savedPlugin, savedPanel)
-        }
-        return (panels[0].plugin.id, panels[0].panel.id)
-    }
-
-    func session(
-        for plugin: TerminalPlugin,
-        panel: TerminalPluginSidecarPanel,
-        workspace: TerminalWorkspace,
-        preferences: TerminalPreferences
-    ) -> TerminalPluginSidecarSession {
-        hostBridge.workspace = workspace
-        hostBridge.preferences = preferences
-        let key = Key(pluginID: plugin.id, panelID: panel.id)
-        if let existing = sessions[key], existing.plugin.version == plugin.version, existing.plugin.enabled == plugin.enabled {
-            return existing
-        }
-        sessions[key]?.stop()
-        let created = TerminalPluginSidecarSession(
-            plugin: plugin,
-            panel: panel,
-            hostBridge: hostBridge
-        )
-        sessions[key] = created
-        return created
-    }
-
-    func stop(pluginID: String) {
-        let matching = sessions.keys.filter { $0.pluginID == pluginID }
-        for key in matching {
-            sessions.removeValue(forKey: key)?.stop()
-        }
-    }
-
-    func stopAll() {
-        for (_, session) in sessions { session.stop() }
-        sessions.removeAll()
-    }
-}
-
 /// Resizable right-side container hosting either a native SwiftUI Sidecar Chat panel
 /// (`kind == .chat`) or a sandboxed local WebView (`kind == .webview`), respecting per-panel
-/// `minWidth` / `defaultWidth` requirements declared in the plugin manifest.
+/// `minWidth` / `defaultWidth` / `maxWidth` bounds declared in the manifest or updated via host API.
 struct PluginSidecarPanelView: View {
     let plugin: TerminalPlugin
     let panel: TerminalPluginSidecarPanel
     @ObservedObject var workspace: TerminalWorkspace
     @ObservedObject var preferences: TerminalPreferences
+    var availableMaxWidth: CGFloat? = nil
+    var isOccludedByOverlay: Bool = false
     let onDismiss: () -> Void
 
+    @ObservedObject private var sidecarManager = PluginSidecarHostManager.shared
     @State private var width: CGFloat = 390
     @State private var dragStartWidth: CGFloat?
+    @State private var isHoveringResizeHandle = false
     @State private var showLogs = false
 
     private var panelKey: String { "\(plugin.id)::\(panel.id)" }
-    private var widthStorageKey: String { "plugin.sidecar.width.\(panelKey)" }
-    private var minPanelWidth: CGFloat { CGFloat(panel.minWidth ?? 320) }
-    private var maxPanelWidth: CGFloat { max(minPanelWidth + 320, 880) }
-    private var defaultPanelWidth: CGFloat {
-        let preferred = CGFloat(panel.defaultWidth ?? max(390, panel.minWidth ?? 390))
-        return min(max(preferred, minPanelWidth), maxPanelWidth)
+    private var widthBounds: PluginSidecarWidthBounds {
+        sidecarManager.widthBounds(for: plugin.id, panel: panel)
+    }
+    private var minPanelWidth: CGFloat { CGFloat(widthBounds.minWidth) }
+    private var maxPanelWidth: CGFloat { CGFloat(widthBounds.maxWidth) }
+    private var effectiveDisplayWidth: CGFloat {
+        CGFloat(widthBounds.effectiveDisplayWidth(
+            preferred: Double(width),
+            availableMaxWidth: availableMaxWidth.map(Double.init)
+        ))
+    }
+    private var effectiveDragCeiling: CGFloat {
+        if let availableMaxWidth {
+            return min(maxPanelWidth, max(CGFloat(PluginSidecarWidthBounds.hostMinWidth), availableMaxWidth))
+        }
+        return maxPanelWidth
     }
 
     private var session: TerminalPluginSidecarSession {
-        PluginSidecarHostManager.shared.session(
+        sidecarManager.session(
             for: plugin,
             panel: panel,
             workspace: workspace,
@@ -287,24 +225,29 @@ struct PluginSidecarPanelView: View {
                 plugin: plugin,
                 panel: panel,
                 preferences: preferences,
+                hostBridge: sidecarManager.hostBridge,
                 showLogs: $showLogs,
                 onDismiss: onDismiss
             )
-            .frame(width: max(width, minPanelWidth))
+            .frame(width: effectiveDisplayWidth)
             .frame(maxHeight: .infinity)
             .background(preferences.skin.sidebarBackground)
+            .background(
+                PluginSidecarFocusObserverView(
+                    pluginID: plugin.id,
+                    panelID: panel.id,
+                    isOccludedByOverlay: isOccludedByOverlay,
+                    sidecarManager: sidecarManager
+                )
+            )
         }
         .onAppear { syncWidthForCurrentPanel() }
         .onChange(of: panelKey) { _ in syncWidthForCurrentPanel() }
+        .onChange(of: sidecarManager.layoutVersion) { _ in syncWidthForCurrentPanel() }
     }
 
     private func syncWidthForCurrentPanel() {
-        let saved = UserDefaults.standard.double(forKey: widthStorageKey)
-        if saved > 0 {
-            width = min(max(CGFloat(saved), minPanelWidth), maxPanelWidth)
-        } else {
-            width = defaultPanelWidth
-        }
+        width = CGFloat(sidecarManager.preferredWidth(for: plugin.id, panel: panel))
     }
 
     private var resizeHandle: some View {
@@ -313,22 +256,268 @@ struct PluginSidecarPanelView: View {
             .frame(width: 8)
             .overlay(alignment: .leading) {
                 Rectangle()
-                    .fill(preferences.skin.hairline.opacity(dragStartWidth != nil ? 0.9 : 0.45))
+                    .fill(preferences.skin.hairline.opacity(isHoveringResizeHandle || dragStartWidth != nil ? 0.9 : 0.45))
                     .frame(width: 1)
             }
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
-                        if dragStartWidth == nil { dragStartWidth = width }
-                        let base = dragStartWidth ?? width
-                        width = min(max(base - value.translation.width, minPanelWidth), maxPanelWidth)
+                        if dragStartWidth == nil { dragStartWidth = effectiveDisplayWidth }
+                        let base = dragStartWidth ?? effectiveDisplayWidth
+                        let lower = min(minPanelWidth, effectiveDragCeiling)
+                        width = min(max(base - value.translation.width, lower), effectiveDragCeiling)
                     }
                     .onEnded { _ in
                         dragStartWidth = nil
-                        UserDefaults.standard.set(Double(width), forKey: widthStorageKey)
+                        let persisted = sidecarManager.setUserDraggedWidth(
+                            Double(width),
+                            pluginID: plugin.id,
+                            panel: panel
+                        )
+                        width = CGFloat(persisted)
                     }
             )
+            .onHover { hovering in
+                isHoveringResizeHandle = hovering
+                if hovering {
+                    NSCursor.resizeLeftRight.push()
+                } else {
+                    NSCursor.pop()
+                }
+            }
+            .onDisappear {
+                if isHoveringResizeHandle {
+                    NSCursor.pop()
+                    isHoveringResizeHandle = false
+                }
+            }
+    }
+}
+
+/// Observes AppKit window visibility, key window state, and `firstResponder` changes
+/// to emit accurate `focus` / `blur` and `visibilityChange` events for the mounted sidecar panel.
+private struct PluginSidecarFocusObserverView: NSViewRepresentable {
+    let pluginID: String
+    let panelID: String
+    let isOccludedByOverlay: Bool
+    let sidecarManager: PluginSidecarHostManager
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(
+            pluginID: pluginID,
+            panelID: panelID,
+            isOccludedByOverlay: isOccludedByOverlay,
+            sidecarManager: sidecarManager
+        )
+    }
+
+    func makeNSView(context: Context) -> ObserverNSView {
+        let view = ObserverNSView()
+        view.onWindowChange = { [weak coordinator = context.coordinator] window in
+            coordinator?.attach(to: window, hostView: view)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: ObserverNSView, context: Context) {
+        context.coordinator.update(
+            pluginID: pluginID,
+            panelID: panelID,
+            isOccludedByOverlay: isOccludedByOverlay
+        )
+        if let window = nsView.window {
+            context.coordinator.attach(to: window, hostView: nsView)
+        }
+    }
+
+    static func dismantleNSView(_ nsView: ObserverNSView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    final class ObserverNSView: NSView {
+        var onWindowChange: ((NSWindow?) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onWindowChange?(window)
+        }
+    }
+
+    @MainActor
+    final class Coordinator {
+        private var pluginID: String
+        private var panelID: String
+        private var isOccludedByOverlay: Bool
+        private let sidecarManager: PluginSidecarHostManager
+        private weak var observedWindow: NSWindow?
+        private weak var hostView: NSView?
+        private var firstResponderObservation: NSKeyValueObservation?
+        private var observers: [NSObjectProtocol] = []
+
+        init(
+            pluginID: String,
+            panelID: String,
+            isOccludedByOverlay: Bool,
+            sidecarManager: PluginSidecarHostManager
+        ) {
+            self.pluginID = pluginID
+            self.panelID = panelID
+            self.isOccludedByOverlay = isOccludedByOverlay
+            self.sidecarManager = sidecarManager
+        }
+
+        func update(pluginID: String, panelID: String, isOccludedByOverlay: Bool) {
+            let changed = self.pluginID != pluginID
+                || self.panelID != panelID
+                || self.isOccludedByOverlay != isOccludedByOverlay
+            self.pluginID = pluginID
+            self.panelID = panelID
+            self.isOccludedByOverlay = isOccludedByOverlay
+            if changed {
+                evaluateFocus(reason: isOccludedByOverlay ? "overlay_presented" : "panel_updated")
+            }
+        }
+
+        func attach(to window: NSWindow?, hostView: NSView) {
+            self.hostView = hostView
+            if observedWindow === window {
+                evaluateFocus(reason: "panel_attached")
+                return
+            }
+            detachObserversOnly()
+            observedWindow = window
+            guard let window else { return }
+
+            let center = NotificationCenter.default
+            observers.append(center.addObserver(
+                forName: NSWindow.didBecomeKeyNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.evaluateFocus(reason: "window_active")
+                }
+            })
+            observers.append(center.addObserver(
+                forName: NSWindow.didResignKeyNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.setFocused(false, reason: "window_inactive")
+                }
+            })
+            observers.append(center.addObserver(
+                forName: NSWindow.didMiniaturizeNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.sidecarManager.updateWindowVisibility(false, reason: "window_miniaturized")
+                }
+            })
+            observers.append(center.addObserver(
+                forName: NSWindow.didDeminiaturizeNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.sidecarManager.updateWindowVisibility(true, reason: "window_deminiaturized")
+                    self?.evaluateFocus(reason: "window_deminiaturized")
+                }
+            })
+            observers.append(center.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, let win = self.observedWindow else { return }
+                    let visible = win.occlusionState.contains(.visible) && !win.isMiniaturized
+                    self.sidecarManager.updateWindowVisibility(visible, reason: visible ? "window_visible" : "window_occluded")
+                    if visible {
+                        self.evaluateFocus(reason: "window_visible")
+                    }
+                }
+            })
+            observers.append(center.addObserver(
+                forName: NSApplication.didHideNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.sidecarManager.updateWindowVisibility(false, reason: "app_hidden")
+                }
+            })
+            observers.append(center.addObserver(
+                forName: NSApplication.didUnhideNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.sidecarManager.updateWindowVisibility(true, reason: "app_unhidden")
+                    self?.evaluateFocus(reason: "app_unhidden")
+                }
+            })
+
+            firstResponderObservation = window.observe(\.firstResponder, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in
+                    self?.evaluateFocus(reason: "responder_changed")
+                }
+            }
+
+            let visible = !window.isMiniaturized && window.occlusionState.contains(.visible)
+            sidecarManager.updateWindowVisibility(visible, reason: "window_attached")
+            evaluateFocus(reason: "window_attached")
+        }
+
+        func detach() {
+            setFocused(false, reason: "panel_unmounted")
+            detachObserversOnly()
+            observedWindow = nil
+            hostView = nil
+        }
+
+        private func detachObserversOnly() {
+            firstResponderObservation?.invalidate()
+            firstResponderObservation = nil
+            let center = NotificationCenter.default
+            for token in observers {
+                center.removeObserver(token)
+            }
+            observers.removeAll()
+        }
+
+        private func evaluateFocus(reason: String) {
+            guard !isOccludedByOverlay,
+                  let window = observedWindow,
+                  let hostView,
+                  window.isKeyWindow,
+                  let responderView = window.firstResponder as? NSView,
+                  responderView !== window.contentView else {
+                setFocused(false, reason: reason)
+                return
+            }
+            let panelRect = hostView.convert(hostView.bounds, to: nil)
+            let responderRect = responderView.convert(responderView.bounds, to: nil)
+            let isInsidePanel = responderView.isDescendant(of: hostView)
+                || (
+                    panelRect.width > 0
+                        && panelRect.height > 0
+                        && panelRect.contains(CGPoint(x: responderRect.midX, y: responderRect.midY))
+                )
+            setFocused(isInsidePanel, reason: isInsidePanel ? "panel_focus" : reason)
+        }
+
+        private func setFocused(_ focused: Bool, reason: String) {
+            sidecarManager.updateFocus(
+                pluginID: pluginID,
+                panelID: panelID,
+                isFocused: focused,
+                reason: reason
+            )
+        }
     }
 }
 
@@ -337,6 +526,7 @@ private struct PluginSidecarSessionBody: View {
     let plugin: TerminalPlugin
     let panel: TerminalPluginSidecarPanel
     @ObservedObject var preferences: TerminalPreferences
+    let hostBridge: TerminalPluginHostBridge
     @Binding var showLogs: Bool
     let onDismiss: () -> Void
 
@@ -351,6 +541,7 @@ private struct PluginSidecarSessionBody: View {
         plugin: TerminalPlugin,
         panel: TerminalPluginSidecarPanel,
         preferences: TerminalPreferences,
+        hostBridge: TerminalPluginHostBridge,
         showLogs: Binding<Bool>,
         onDismiss: @escaping () -> Void
     ) {
@@ -358,6 +549,7 @@ private struct PluginSidecarSessionBody: View {
         self.plugin = plugin
         self.panel = panel
         self.preferences = preferences
+        self.hostBridge = hostBridge
         self._showLogs = showLogs
         self.onDismiss = onDismiss
         _selectedProvider = State(initialValue: preferences.aiProvider)
@@ -711,11 +903,13 @@ private struct PluginSidecarSessionBody: View {
             if FileManager.default.fileExists(atPath: htmlURL.path) {
                 PluginSidecarWebView(
                     webEntry: webEntry,
+                    plugin: plugin,
                     pluginDirectory: plugin.directory,
                     pluginID: plugin.id,
                     panelID: panel.id,
                     skin: preferences.skin,
-                    session: session
+                    session: session,
+                    hostBridge: hostBridge
                 )
                 .id("\(plugin.id)::\(panel.id)::\(webReloadToken)")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -823,29 +1017,83 @@ final class PluginLocalSchemeHandler: NSObject, WKURLSchemeHandler {
 /// Sandboxed local WKWebView for `kind: "webview"` Sidecar panels.
 /// - Non-persistent data store (isolated storage/cookies)
 /// - Serves assets via `museterm-plugin://plugin/...` strictly inside `pluginDirectory`
-/// - Exposes `window.museterm = { postMessage(payload), onMessage(cb), pluginId, panelId, locale, theme }`
+/// - Exposes `window.museterm = { postMessage, onMessage, onLifecycle, onOpen, onClose, onVisibilityChange, onFocus, onBlur, sidecar, pluginId, panelId, locale, theme }`
 /// - Injects MuseTerm `--mt-*` skin tokens + `--willdeep-*` / `window.willdeep` compatibility shims
+/// A web panel is a narrower client than its plugin's Worker.
+nonisolated enum SidecarWebRequest {
+    static func permits(_ method: String, isMainFrame: Bool) -> Bool {
+        guard isMainFrame else { return false }
+        switch method {
+        case "host.sidecar.open", "host.sidecar.close",
+             "host.sidecar.setWidth", "host.sidecar.getState":
+            return true
+        default:
+            return false
+        }
+    }
+}
+
 private struct PluginSidecarWebView: NSViewRepresentable {
     let webEntry: String
+    let plugin: TerminalPlugin
     let pluginDirectory: URL
     let pluginID: String
     let panelID: String
     let skin: TerminalVisualSkin
     let session: TerminalPluginSidecarSession
+    let hostBridge: TerminalPluginHostBridge
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(pluginDirectory: pluginDirectory, session: session)
+        Coordinator(
+            plugin: plugin,
+            pluginDirectory: pluginDirectory,
+            session: session,
+            hostBridge: hostBridge
+        )
     }
 
     func makeNSView(context: Context) -> WKWebView {
         let contentController = WKUserContentController()
         contentController.add(context.coordinator, name: "musetermSidecar")
+        contentController.add(context.coordinator, name: "musetermSidecarRPC")
         let locale = Locale.preferredLanguages.first ?? "zh-Hans"
         let isDark = skin.preferredColorScheme == .dark
         let cssBlock = Self.jsonString(Self.sidecarSkinCSS(for: skin))
         let bridgeScript = """
         (function() {
           window.__musetermListeners = [];
+          window.__musetermLifecycleListeners = [];
+          const typedLifecycle = {
+            open: [],
+            close: [],
+            visibilityChange: [],
+            focus: [],
+            blur: []
+          };
+          const pendingRPC = new Map();
+          let nextRPCId = 1;
+
+          function callSidecarRPC(method, params) {
+            return new Promise((resolve, reject) => {
+              const id = String(nextRPCId++);
+              pendingRPC.set(id, { resolve, reject });
+              window.webkit.messageHandlers.musetermSidecarRPC.postMessage(JSON.stringify({
+                id,
+                method,
+                params: params || {}
+              }));
+            });
+          }
+
+          function addTypedListener(kind, cb) {
+            if (typeof cb !== "function" || !typedLifecycle[kind]) return () => {};
+            typedLifecycle[kind].push(cb);
+            return () => {
+              const idx = typedLifecycle[kind].indexOf(cb);
+              if (idx >= 0) typedLifecycle[kind].splice(idx, 1);
+            };
+          }
+
           window.museterm = {
             pluginId: \(Self.jsonString(pluginID)),
             panelId: \(Self.jsonString(panelID)),
@@ -856,6 +1104,25 @@ private struct PluginSidecarWebView: NSViewRepresentable {
             },
             onMessage(cb) {
               if (typeof cb === "function") window.__musetermListeners.push(cb);
+            },
+            onLifecycle(cb) {
+              if (typeof cb !== "function") return () => {};
+              window.__musetermLifecycleListeners.push(cb);
+              return () => {
+                const idx = window.__musetermLifecycleListeners.indexOf(cb);
+                if (idx >= 0) window.__musetermLifecycleListeners.splice(idx, 1);
+              };
+            },
+            onOpen(cb) { return addTypedListener("open", cb); },
+            onClose(cb) { return addTypedListener("close", cb); },
+            onVisibilityChange(cb) { return addTypedListener("visibilityChange", cb); },
+            onFocus(cb) { return addTypedListener("focus", cb); },
+            onBlur(cb) { return addTypedListener("blur", cb); },
+            sidecar: {
+              open(options) { return callSidecarRPC("host.sidecar.open", options || {}); },
+              close(options) { return callSidecarRPC("host.sidecar.close", options || {}); },
+              setWidth(options) { return callSidecarRPC("host.sidecar.setWidth", options || {}); },
+              getState(options) { return callSidecarRPC("host.sidecar.getState", options || {}); }
             }
           };
           window.willdeep = window.willdeep || {
@@ -878,6 +1145,31 @@ private struct PluginSidecarWebView: NSViewRepresentable {
             try { payload = JSON.parse(jsonText); } catch { payload = jsonText; }
             for (const cb of window.__musetermListeners) {
               try { cb(payload); } catch {}
+            }
+          };
+          window.__musetermDeliverLifecycle = function(jsonText) {
+            let event;
+            try { event = JSON.parse(jsonText); } catch { return; }
+            const bucket = event && event.type ? typedLifecycle[event.type] : null;
+            if (Array.isArray(bucket)) {
+              for (const cb of bucket.slice()) {
+                try { cb(event); } catch {}
+              }
+            }
+            for (const cb of window.__musetermLifecycleListeners.slice()) {
+              try { cb(event); } catch {}
+            }
+          };
+          window.__musetermSidecarReply = function(id, ok, payloadJSON, errorMessage) {
+            const entry = pendingRPC.get(id);
+            if (!entry) return;
+            pendingRPC.delete(id);
+            if (ok) {
+              let data = {};
+              try { data = JSON.parse(payloadJSON); } catch {}
+              entry.resolve(data);
+            } else {
+              entry.reject(new Error(errorMessage || "Host RPC failed"));
             }
           };
           const initialCSS = \(cssBlock);
@@ -910,6 +1202,9 @@ private struct PluginSidecarWebView: NSViewRepresentable {
             let escaped = Self.jsonString(json)
             webView?.evaluateJavaScript("window.__musetermDeliver && window.__musetermDeliver(\(escaped));")
         }
+        session.onLifecycleEventForWebView = { [weak coordinator = context.coordinator] event in
+            coordinator?.deliverLifecycleEvent(event)
+        }
 
         let normalizedEntry = webEntry.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if let entryURL = URL(string: "\(PluginLocalSchemeHandler.scheme)://\(PluginLocalSchemeHandler.host)/\(normalizedEntry)") {
@@ -932,7 +1227,9 @@ private struct PluginSidecarWebView: NSViewRepresentable {
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
         nsView.configuration.userContentController.removeScriptMessageHandler(forName: "musetermSidecar")
+        nsView.configuration.userContentController.removeScriptMessageHandler(forName: "musetermSidecarRPC")
         coordinator.session.onWebMessageFromPlugin = nil
+        coordinator.session.onLifecycleEventForWebView = nil
     }
 
     private static func sidecarSkinCSS(for skin: TerminalVisualSkin) -> String {
@@ -946,22 +1243,151 @@ private struct PluginSidecarWebView: NSViewRepresentable {
         return text
     }
 
+    private static func jsonObjectString(_ dict: [String: Any]) -> String {
+        guard JSONSerialization.isValidJSONObject(dict),
+              let data = try? JSONSerialization.data(withJSONObject: dict),
+              let text = String(data: data, encoding: .utf8) else { return "{}" }
+        return text
+    }
+
+    @MainActor
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+        let plugin: TerminalPlugin
         let pluginDirectory: URL
         let session: TerminalPluginSidecarSession
+        let hostBridge: TerminalPluginHostBridge
         var schemeHandler: PluginLocalSchemeHandler?
         var lastSkin: TerminalVisualSkin?
         weak var webView: WKWebView?
+        private var isDocumentLoaded = false
+        private var pendingLifecycleEvents: [PluginSidecarLifecycleEvent] = []
 
-        init(pluginDirectory: URL, session: TerminalPluginSidecarSession) {
+        init(
+            plugin: TerminalPlugin,
+            pluginDirectory: URL,
+            session: TerminalPluginSidecarSession,
+            hostBridge: TerminalPluginHostBridge
+        ) {
+            self.plugin = plugin
             self.pluginDirectory = pluginDirectory.standardizedFileURL
             self.session = session
+            self.hostBridge = hostBridge
+        }
+
+        func deliverLifecycleEvent(_ event: PluginSidecarLifecycleEvent) {
+            if isDocumentLoaded {
+                evaluateLifecycle(event)
+            } else {
+                pendingLifecycleEvents.append(event)
+                if pendingLifecycleEvents.count > 32 {
+                    pendingLifecycleEvents.removeFirst(pendingLifecycleEvents.count - 32)
+                }
+            }
+        }
+
+        private func evaluateLifecycle(_ event: PluginSidecarLifecycleEvent) {
+            let json = PluginSidecarWebView.jsonObjectString(event.payloadDictionary)
+            let escaped = PluginSidecarWebView.jsonString(json)
+            webView?.evaluateJavaScript("window.__musetermDeliverLifecycle && window.__musetermDeliverLifecycle(\(escaped));")
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.name == "musetermSidecar", let text = message.body as? String else { return }
-            Task { @MainActor in
-                await session.sendWebMessageFromView(text)
+            guard let webView, message.webView === webView, let text = message.body as? String else { return }
+            let name = message.name
+            let isMainFrame = message.frameInfo.isMainFrame
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if name == "musetermSidecar" {
+                    await self.session.sendWebMessageFromView(text)
+                } else if name == "musetermSidecarRPC" {
+                    await self.handleSidecarRPC(text, isMainFrame: isMainFrame)
+                }
+            }
+        }
+
+        private func handleSidecarRPC(_ jsonText: String, isMainFrame: Bool) async {
+            guard isMainFrame else { return }
+            guard let data = jsonText.data(using: .utf8),
+                  let envelope = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let id = envelope["id"] as? String,
+                  let method = envelope["method"] as? String else { return }
+            guard SidecarWebRequest.permits(method, isMainFrame: isMainFrame),
+                  let params = envelope["params"] as? [String: Any] else {
+                deliverRPCReply(id: id, ok: false, payloadJSON: "{}", errorMessage: "invalid_sidecar_request")
+                return
+            }
+            do {
+                let result = try await hostBridge.handleRPC(
+                    method: method,
+                    params: params,
+                    plugin: plugin,
+                    session: session
+                )
+                deliverRPCReply(
+                    id: id,
+                    ok: true,
+                    payloadJSON: PluginSidecarWebView.jsonObjectString(result),
+                    errorMessage: nil
+                )
+            } catch {
+                deliverRPCReply(
+                    id: id,
+                    ok: false,
+                    payloadJSON: "{}",
+                    errorMessage: error.localizedDescription
+                )
+            }
+        }
+
+        private func deliverRPCReply(id: String, ok: Bool, payloadJSON: String, errorMessage: String?) {
+            let idJS = PluginSidecarWebView.jsonString(id)
+            let payloadJS = PluginSidecarWebView.jsonString(payloadJSON)
+            let errJS = errorMessage.map(PluginSidecarWebView.jsonString) ?? "null"
+            let js = "window.__musetermSidecarReply && window.__musetermSidecarReply(\(idJS), \(ok ? "true" : "false"), \(payloadJS), \(errJS));"
+            webView?.evaluateJavaScript(js, completionHandler: nil)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            isDocumentLoaded = true
+            let queued = pendingLifecycleEvents
+            pendingLifecycleEvents.removeAll()
+            if !queued.isEmpty {
+                for event in queued {
+                    evaluateLifecycle(event)
+                }
+            } else if session.lifecycleState.isOpen {
+                let state = session.lifecycleState
+                evaluateLifecycle(PluginSidecarLifecycleEvent(
+                    kind: .open,
+                    pluginID: plugin.id,
+                    panelID: session.panel.id,
+                    isOpen: true,
+                    isVisible: state.isVisible,
+                    isFocused: false,
+                    reason: "webview_loaded"
+                ))
+                if state.isVisible {
+                    evaluateLifecycle(PluginSidecarLifecycleEvent(
+                        kind: .visibilityChange,
+                        pluginID: plugin.id,
+                        panelID: session.panel.id,
+                        isOpen: true,
+                        isVisible: true,
+                        isFocused: false,
+                        reason: "webview_loaded"
+                    ))
+                }
+                if state.isFocused {
+                    evaluateLifecycle(PluginSidecarLifecycleEvent(
+                        kind: .focus,
+                        pluginID: plugin.id,
+                        panelID: session.panel.id,
+                        isOpen: true,
+                        isVisible: true,
+                        isFocused: true,
+                        reason: "webview_loaded"
+                    ))
+                }
             }
         }
 

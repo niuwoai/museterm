@@ -12,6 +12,38 @@ private final class PluginDesktopPetPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+/// Pure window-level mouse passthrough decision logic for transparent stage widget panels.
+/// On macOS, WindowServer routes clicks, drags, hovers, and scroll events at the window level before
+/// `NSView.hitTest(_:)` runs, so transparent regions outside `hitRegions` must set `ignoresMouseEvents = true`.
+enum PluginStageMousePassthroughPolicy {
+    static func shouldIgnoreMouseEvents(
+        hit: Bool, isDraggingPanel: Bool, pressedMouseButtons: Int, currentlyIgnoringMouseEvents: Bool
+    ) -> Bool {
+        if isDraggingPanel { return false }
+        if pressedMouseButtons != 0 { return currentlyIgnoringMouseEvents }
+        return !hit
+    }
+
+    @MainActor
+    static func applyPassthrough(
+        to panel: NSPanel,
+        webView: PluginHitTestWebView,
+        mouseScreenLocation: NSPoint,
+        isDraggingPanel: Bool,
+        pressedMouseButtons: Int
+    ) {
+        let shouldIgnore = shouldIgnoreMouseEvents(
+            hit: webView.containsHitPoint(screenPoint: mouseScreenLocation),
+            isDraggingPanel: isDraggingPanel,
+            pressedMouseButtons: pressedMouseButtons,
+            currentlyIgnoringMouseEvents: panel.ignoresMouseEvents
+        )
+        if panel.ignoresMouseEvents != shouldIgnore {
+            panel.ignoresMouseEvents = shouldIgnore
+        }
+    }
+}
+
 /// Core-owned container for desktop-wide floating plugin stage widgets (e.g. MuseTerm's gummy pet).
 /// Contains zero pet artwork, zero dialogue, and zero onboarding copy — it only manages:
 /// - Transparent, click-through NSPanel lifecycle across macOS Spaces
@@ -34,6 +66,16 @@ final class PluginDesktopPetManager: ObservableObject {
     // Drag tracking in screen coordinates
     private var dragStartMouseLocation: NSPoint?
     private var dragStartPanelOrigin: NSPoint?
+
+    // Window-level transparent mouse passthrough tracking
+    private var mouseEventMonitor: Any?
+    private var mouseTrackingTimer: Timer?
+    private var panelWindowObservers: [NSObjectProtocol] = []
+    private var lastMouseTrackingSnapshot: (location: NSPoint, buttons: Int, frame: NSRect)?
+
+    private var isDraggingPanel: Bool {
+        dragStartMouseLocation != nil
+    }
 
     private init() {}
 
@@ -80,11 +122,15 @@ final class PluginDesktopPetManager: ObservableObject {
     func snapToCorner(_ corner: TerminalPluginStageWidget.Corner) {
         guard let panel, let screen = panel.screen ?? NSScreen.main else { return }
         let target = cornerOrigin(for: panel.frame.size, in: screen.visibleFrame, corner: corner)
-        NSAnimationContext.runAnimationGroup { ctx in
+        NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.24
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
             panel.animator().setFrameOrigin(target)
-        }
+        }, completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.syncMousePassthrough(force: true)
+            }
+        })
         PluginGuidePreferences.shared.savedStageOrigin = target
     }
 
@@ -107,6 +153,7 @@ final class PluginDesktopPetManager: ObservableObject {
         } else if panel.isKeyWindow {
             panel.resignKey()
         }
+        syncMousePassthrough(force: true)
     }
 
     func syncActiveStage() {
@@ -130,6 +177,7 @@ final class PluginDesktopPetManager: ObservableObject {
            panel != nil {
             panel?.orderFrontRegardless()
             isVisible = true
+            syncMousePassthrough(force: true)
             return
         }
 
@@ -165,7 +213,8 @@ final class PluginDesktopPetManager: ObservableObject {
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.hidesOnDeactivate = false
-        panel.ignoresMouseEvents = false
+        panel.ignoresMouseEvents = true
+        panel.acceptsMouseMovedEvents = true
         panel.isMovableByWindowBackground = false
         panel.isReleasedWhenClosed = false
 
@@ -183,6 +232,9 @@ final class PluginDesktopPetManager: ObservableObject {
             },
             onContextMenuRequest: { [weak self] in
                 self?.buildCoreContextMenu()
+            },
+            onHitRegionsChange: { [weak self] _ in
+                self?.syncMousePassthrough(force: true)
             }
         )
         let webView = coord.makeWebView(
@@ -201,9 +253,12 @@ final class PluginDesktopPetManager: ObservableObject {
         self.activePluginID = plugin.id
         self.activeWidgetID = widget.id
         self.isVisible = true
+        startMousePassthroughTracking(for: panel)
+        syncMousePassthrough(force: true)
     }
 
     private func teardownPanel() {
+        stopMousePassthroughTracking()
         coordinator?.teardown()
         coordinator = nil
         panel?.orderOut(nil)
@@ -216,6 +271,104 @@ final class PluginDesktopPetManager: ObservableObject {
         dragStartPanelOrigin = nil
     }
 
+    // MARK: - Window-Level Mouse Passthrough Synchronization
+
+    private func startMousePassthroughTracking(for panel: NSPanel) {
+        stopMousePassthroughTracking()
+
+        let trackedEvents: NSEvent.EventTypeMask = [
+            .mouseMoved,
+            .leftMouseDown, .rightMouseDown, .otherMouseDown,
+            .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+            .leftMouseUp, .rightMouseUp, .otherMouseUp,
+            .scrollWheel
+        ]
+        mouseEventMonitor = NSEvent.addLocalMonitorForEvents(matching: trackedEvents) { [weak self] event in
+            self?.syncMousePassthrough(force: false)
+            switch event.type {
+            case .leftMouseUp, .rightMouseUp, .otherMouseUp:
+                DispatchQueue.main.async { [weak self] in
+                    self?.syncMousePassthrough(force: true)
+                }
+            default:
+                break
+            }
+            return event
+        }
+
+        // Lightweight cursor poll so transparent click-through also stays accurate when another app is active.
+        let timer = Timer(timeInterval: 0.025, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.syncMousePassthrough(force: false)
+            }
+        }
+        timer.tolerance = 0.008
+        RunLoop.main.add(timer, forMode: .default)
+        mouseTrackingTimer = timer
+
+        let center = NotificationCenter.default
+        let windowNotificationNames: [Notification.Name] = [
+            NSWindow.didMoveNotification,
+            NSWindow.didResizeNotification,
+            NSWindow.didChangeScreenNotification
+        ]
+        panelWindowObservers = windowNotificationNames.map { name in
+            center.addObserver(forName: name, object: panel, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.syncMousePassthrough(force: true)
+                }
+            }
+        }
+        panelWindowObservers.append(
+            center.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.syncMousePassthrough(force: true)
+                }
+            }
+        )
+    }
+
+    private func stopMousePassthroughTracking() {
+        mouseTrackingTimer?.invalidate()
+        mouseTrackingTimer = nil
+        if let monitor = mouseEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            mouseEventMonitor = nil
+        }
+        let center = NotificationCenter.default
+        for observer in panelWindowObservers {
+            center.removeObserver(observer)
+        }
+        panelWindowObservers.removeAll()
+        lastMouseTrackingSnapshot = nil
+    }
+
+    private func syncMousePassthrough(force: Bool) {
+        guard let panel, let webView = coordinator?.webView else { return }
+        let location = NSEvent.mouseLocation
+        let buttons = NSEvent.pressedMouseButtons
+        let frame = panel.frame
+        if !force,
+           let last = lastMouseTrackingSnapshot,
+           last.location == location,
+           last.buttons == buttons,
+           last.frame == frame {
+            return
+        }
+        lastMouseTrackingSnapshot = (location, buttons, frame)
+        PluginStageMousePassthroughPolicy.applyPassthrough(
+            to: panel,
+            webView: webView,
+            mouseScreenLocation: location,
+            isDraggingPanel: isDraggingPanel,
+            pressedMouseButtons: buttons
+        )
+    }
+
     // MARK: - Smooth Desktop Dragging & Screen Edge Clamping
 
     private func handleDrag(phase: String) {
@@ -224,6 +377,7 @@ final class PluginDesktopPetManager: ObservableObject {
         case "begin":
             dragStartMouseLocation = NSEvent.mouseLocation
             dragStartPanelOrigin = panel.frame.origin
+            syncMousePassthrough(force: true)
 
         case "move":
             guard let startMouse = dragStartMouseLocation,
@@ -240,16 +394,21 @@ final class PluginDesktopPetManager: ObservableObject {
             defer {
                 dragStartMouseLocation = nil
                 dragStartPanelOrigin = nil
+                syncMousePassthrough(force: true)
             }
             guard let screen = screenContaining(point: NSEvent.mouseLocation)
                 ?? screenContaining(frame: panel.frame)
                 ?? NSScreen.main else { return }
             let snapped = magneticallySnappedOrigin(panel.frame.origin, size: panel.frame.size, in: screen.visibleFrame)
-            NSAnimationContext.runAnimationGroup { ctx in
+            NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.22
                 ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
                 panel.animator().setFrameOrigin(snapped)
-            }
+            }, completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.syncMousePassthrough(force: true)
+                }
+            })
             PluginGuidePreferences.shared.savedStageOrigin = snapped
 
         default:

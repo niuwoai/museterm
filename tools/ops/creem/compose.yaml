@@ -1,0 +1,51 @@
+services:
+  billing:
+    build:
+      context: ../../..
+      dockerfile: tools/ops/creem/Dockerfile
+    image: "museterm-billing:${OPS_BUILD:-1.297.0}"
+    ports:
+      - "127.0.0.1:${OPS_PORT:-18787}:8787"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 192m
+    cpus: 0.5
+    pids_limit: 64
+    environment:
+      OPS_MODE: "${OPS_MODE:-test}"
+      OPS_CATALOG: /config/catalog.json
+      CREEM_WEBHOOK_SECRET_FILE: /config/webhook.secret
+      OPS_STATE_FILE: /state/billing.json
+    volumes:
+      - config:/config:ro
+      - state:/state:rw
+  configure:
+    profiles: [setup]
+    image: "museterm-billing:${OPS_BUILD:-1.297.0}"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - config:/config:rw
+    entrypoint: ["node", "-e"]
+    command:
+      - |
+        const fs = require("node:fs");
+        const {catalog, secret} = JSON.parse(fs.readFileSync(0, "utf8"));
+        const target = "/config/catalog.json";
+        if (fs.existsSync(target)) {
+          const previous = JSON.parse(fs.readFileSync(target, "utf8"));
+          if (previous.mode !== catalog.mode || previous.store !== catalog.store) {
+            throw Error("Use a separate project for each store and mode");
+          }
+        }
+        for (const [file, value] of [[target, JSON.stringify(catalog)], ["/config/webhook.secret",secret]]) {
+          fs.writeFileSync(file + ".tmp", value, {mode:0o600});
+          fs.renameSync(file + ".tmp", file);
+        }
+volumes:
+  config:
+  state:

@@ -399,4 +399,410 @@ final class TerminalPluginCenterAndSidecarTests: XCTestCase {
         store.setEnabled(false, id: "@example/mixed-sidecar")
         XCTAssertTrue(store.enabledSidebarEntryPanels().isEmpty)
     }
+
+    @MainActor
+    func testSidecarWidthBoundsClampingPersistenceAndSafeTerminalWidth() throws {
+        let suiteName = "museterm.test.sidecar.width.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let manager = PluginSidecarHostManager(userDefaults: defaults, notificationCenter: NotificationCenter())
+        let panel = TerminalPluginSidecarPanel(
+            id: "notes",
+            title: "Notes",
+            symbol: "note.text",
+            kind: .webview,
+            exportName: "createNotes",
+            webEntry: "web/index.html",
+            priority: 100,
+            minWidth: 340,
+            defaultWidth: 440,
+            maxWidth: 680
+        )
+        let plugin = TerminalPlugin(
+            id: "@test/sidecar-width",
+            directory: URL(fileURLWithPath: "/tmp"),
+            displayName: "Sidecar Width",
+            version: "1.0.0",
+            permissions: ["sidecar.panel"],
+            commands: [],
+            preferences: [],
+            screenProviders: [],
+            autoRespondProviders: [],
+            sidecarPanels: [panel],
+            suggestExport: nil,
+            recordingExport: nil,
+            enabled: true,
+            source: "local",
+            entry: "src/index.ts"
+        )
+
+        // Default width matches manifest declaration
+        XCTAssertEqual(manager.preferredWidth(for: plugin.id, panel: panel), 440)
+
+        // User drag is clamped to [340, 680] and persisted
+        XCTAssertEqual(manager.setUserDraggedWidth(950, pluginID: plugin.id, panel: panel), 680)
+        XCTAssertEqual(manager.preferredWidth(for: plugin.id, panel: panel), 680)
+        XCTAssertEqual(manager.setUserDraggedWidth(200, pluginID: plugin.id, panel: panel), 340)
+        XCTAssertEqual(manager.preferredWidth(for: plugin.id, panel: panel), 340)
+
+        // Host API runtime bounds & width update clamps and rejects invalid ranges
+        let updated = try manager.configureWidth(
+            plugin: plugin,
+            panel: panel,
+            width: 900,
+            minWidth: 360,
+            defaultWidth: 480,
+            maxWidth: 720
+        )
+        XCTAssertEqual(updated.bounds, PluginSidecarWidthBounds(minWidth: 360, defaultWidth: 480, maxWidth: 720))
+        XCTAssertEqual(updated.width, 720)
+
+        XCTAssertThrowsError(try manager.configureWidth(
+            plugin: plugin, panel: panel, width: nil, minWidth: 700, defaultWidth: nil, maxWidth: 600
+        ))
+        XCTAssertThrowsError(try manager.configureWidth(
+            plugin: plugin, panel: panel, width: nil, minWidth: 360, defaultWidth: 800, maxWidth: 720
+        ))
+        XCTAssertThrowsError(try manager.configureWidth(
+            plugin: plugin, panel: panel, width: nil, minWidth: 100, defaultWidth: nil, maxWidth: nil
+        ))
+        XCTAssertThrowsError(try manager.configureWidth(
+            plugin: plugin, panel: panel, width: nil, minWidth: nil, defaultWidth: nil, maxWidth: 1500
+        ))
+
+        // Main terminal preserves at least 320pt safe width when window narrows
+        let narrowAvailable = PluginSidecarWidthBounds.availableSidecarMaxWidth(
+            windowWidth: 920,
+            leftSidebarWidth: 220,
+            railWidth: 38
+        )
+        XCTAssertEqual(narrowAvailable, 334)
+        XCTAssertEqual(updated.bounds.effectiveDisplayWidth(preferred: 720, availableMaxWidth: narrowAvailable), 334)
+        // When window widens again, preferred 720pt takes effect without losing persisted width
+        let wideAvailable = PluginSidecarWidthBounds.availableSidecarMaxWidth(
+            windowWidth: 1600,
+            leftSidebarWidth: 220,
+            railWidth: 38
+        )
+        XCTAssertEqual(updated.bounds.effectiveDisplayWidth(preferred: 720, availableMaxWidth: wideAvailable), 720)
+    }
+
+    func testWebPanelBridgeAcceptsOnlySidecarMethodsFromMainFrame() {
+        for method in ["open", "close", "setWidth", "getState"] {
+            let name = "host.sidecar.\(method)"
+            XCTAssertTrue(SidecarWebRequest.permits(name, isMainFrame: true))
+            XCTAssertFalse(SidecarWebRequest.permits(name, isMainFrame: false))
+        }
+        for name in ["host.terminal.fill", "host.ui.openSettings", "host.sidecar.unknown", ""] {
+            XCTAssertFalse(SidecarWebRequest.permits(name, isMainFrame: true))
+        }
+    }
+
+    @MainActor
+    func testSidecarHostBridgeEnforcesEnabledPermissionAndOwnership() async throws {
+        let suiteName = "museterm.test.sidecar.bridge.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let center = NotificationCenter()
+        let manager = PluginSidecarHostManager(userDefaults: defaults, notificationCenter: center)
+        let bridge = TerminalPluginHostBridge(sidecarManager: manager, notificationCenter: center)
+
+        let ownPanel = TerminalPluginSidecarPanel(
+            id: "alpha",
+            title: "Alpha",
+            symbol: "sparkles",
+            kind: .webview,
+            exportName: "createAlpha",
+            webEntry: "web/index.html",
+            priority: 100,
+            minWidth: 320,
+            defaultWidth: 420,
+            maxWidth: 700
+        )
+        let enabledPlugin = TerminalPlugin(
+            id: "@test/plugin-a",
+            directory: URL(fileURLWithPath: "/tmp"),
+            displayName: "Plugin A",
+            version: "1.0.0",
+            permissions: ["sidecar.panel"],
+            commands: [],
+            preferences: [],
+            screenProviders: [],
+            autoRespondProviders: [],
+            sidecarPanels: [ownPanel],
+            suggestExport: nil,
+            recordingExport: nil,
+            enabled: true,
+            source: "local",
+            entry: "src/index.ts"
+        )
+        let disabledPlugin = TerminalPlugin(
+            id: "@test/plugin-disabled",
+            directory: URL(fileURLWithPath: "/tmp"),
+            displayName: "Disabled",
+            version: "1.0.0",
+            permissions: ["sidecar.panel"],
+            commands: [],
+            preferences: [],
+            screenProviders: [],
+            autoRespondProviders: [],
+            sidecarPanels: [ownPanel],
+            suggestExport: nil,
+            recordingExport: nil,
+            enabled: false,
+            source: "local",
+            entry: "src/index.ts"
+        )
+        let missingPermPlugin = TerminalPlugin(
+            id: "@test/plugin-no-perm",
+            directory: URL(fileURLWithPath: "/tmp"),
+            displayName: "No Perm",
+            version: "1.0.0",
+            permissions: ["palette"],
+            commands: [],
+            preferences: [],
+            screenProviders: [],
+            autoRespondProviders: [],
+            sidecarPanels: [ownPanel],
+            suggestExport: nil,
+            recordingExport: nil,
+            enabled: true,
+            source: "local",
+            entry: "src/index.ts"
+        )
+
+        // Disabled plugin rejected
+        do {
+            _ = try await bridge.handleRPC(method: "host.sidecar.open", params: ["panelId": "alpha"], plugin: disabledPlugin)
+            XCTFail("Expected disabled plugin to be rejected")
+        } catch let error as TerminalPluginError {
+            XCTAssertEqual(error, .disabled("Disabled"))
+        }
+
+        // Missing sidecar.panel permission rejected
+        do {
+            _ = try await bridge.handleRPC(method: "host.sidecar.open", params: ["panelId": "alpha"], plugin: missingPermPlugin)
+            XCTFail("Expected missing permission to be rejected")
+        } catch let error as TerminalPluginError {
+            XCTAssertEqual(error, .missingPermission("sidecar.panel"))
+        }
+
+        // Foreign pluginId rejected
+        do {
+            _ = try await bridge.handleRPC(
+                method: "host.sidecar.open",
+                params: ["pluginId": "@test/plugin-b", "panelId": "alpha"],
+                plugin: enabledPlugin
+            )
+            XCTFail("Expected foreign pluginId to be rejected")
+        } catch let error as TerminalPluginError {
+            XCTAssertEqual(error, .missingPermission("sidecar.panel"))
+        }
+
+        // Undeclared panelId rejected
+        do {
+            _ = try await bridge.handleRPC(
+                method: "host.sidecar.open",
+                params: ["panelId": "not-mine"],
+                plugin: enabledPlugin
+            )
+            XCTFail("Expected undeclared panelId to be rejected")
+        } catch is TerminalPluginError {
+            // Expected
+        }
+
+        // Legitimate open + setWidth + close posts scoped notifications and clamps width
+        var openedEvents: [(String, String, Bool)] = []
+        var closedEvents: [(String, String)] = []
+        let openObs = center.addObserver(forName: .openPluginSidecar, object: nil, queue: nil) { note in
+            if let pid = note.userInfo?["pluginID"] as? String,
+               let panelID = note.userInfo?["panelID"] as? String {
+                openedEvents.append((pid, panelID, (note.userInfo?["forceOpen"] as? Bool) ?? false))
+            }
+        }
+        let closeObs = center.addObserver(forName: .closePluginSidecar, object: nil, queue: nil) { note in
+            if let pid = note.userInfo?["pluginID"] as? String,
+               let panelID = note.userInfo?["panelID"] as? String {
+                closedEvents.append((pid, panelID))
+            }
+        }
+        defer {
+            center.removeObserver(openObs)
+            center.removeObserver(closeObs)
+        }
+
+        let openReply = try await bridge.handleRPC(
+            method: "host.sidecar.open",
+            params: ["panelId": "alpha", "width": 999],
+            plugin: enabledPlugin
+        )
+        XCTAssertEqual(openReply["ok"] as? Bool, true)
+        XCTAssertEqual(openReply["width"] as? Double, 700)
+        XCTAssertEqual(openedEvents.count, 1)
+        XCTAssertEqual(openedEvents.first?.0, "@test/plugin-a")
+        XCTAssertEqual(openedEvents.first?.1, "alpha")
+        XCTAssertEqual(openedEvents.first?.2, true)
+
+        manager.updateActivePanel(pluginID: "@test/plugin-a", panelID: "alpha", reason: "test_open")
+        let closeReply = try await bridge.handleRPC(
+            method: "host.sidecar.close",
+            params: ["panelId": "alpha"],
+            plugin: enabledPlugin
+        )
+        XCTAssertEqual(closeReply["ok"] as? Bool, true)
+        XCTAssertEqual(closeReply["closed"] as? Bool, true)
+        XCTAssertEqual(closedEvents.count, 1)
+        XCTAssertEqual(closedEvents.first?.0, "@test/plugin-a")
+        XCTAssertEqual(closedEvents.first?.1, "alpha")
+    }
+
+    func testSidecarLifecycleCoordinatorTransitionsAreOrderedAndDeduplicated() {
+        var coordinator = PluginSidecarLifecycleCoordinator()
+
+        // 1. Open panel A -> open, visibilityChange(true)
+        let openA = coordinator.setActivePanel(pluginID: "pA", panelID: "main", reason: "user_open")
+        XCTAssertEqual(openA.map(\.kind), [.open, .visibilityChange])
+        XCTAssertEqual(openA.last?.isVisible, true)
+        // Re-opening A while already open is a no-op
+        XCTAssertTrue(coordinator.setActivePanel(pluginID: "pA", panelID: "main", reason: "repeat").isEmpty)
+
+        // 2. Focus -> focus (idempotent)
+        let focusA = coordinator.setFocus(pluginID: "pA", panelID: "main", isFocused: true, reason: "click")
+        XCTAssertEqual(focusA.map(\.kind), [.focus])
+        XCTAssertTrue(coordinator.setFocus(pluginID: "pA", panelID: "main", isFocused: true, reason: "repeat").isEmpty)
+
+        // 3. Overlay presented -> blur; focus blocked while occluded
+        let overlayBlur = coordinator.setOverlayOccluded(true, reason: "command_palette")
+        XCTAssertEqual(overlayBlur.map(\.kind), [.blur])
+        XCTAssertTrue(coordinator.setFocus(pluginID: "pA", panelID: "main", isFocused: true, reason: "blocked").isEmpty)
+        XCTAssertTrue(coordinator.setOverlayOccluded(false, reason: "dismissed").isEmpty)
+        XCTAssertEqual(coordinator.setFocus(pluginID: "pA", panelID: "main", isFocused: true, reason: "refocus").map(\.kind), [.focus])
+
+        // 4. Window hidden -> blur + visibilityChange(false), panel stays open; restored -> visibilityChange(true)
+        let winHide = coordinator.setWindowVisible(false, reason: "miniaturized")
+        XCTAssertEqual(winHide.map(\.kind), [.blur, .visibilityChange])
+        XCTAssertTrue(coordinator.state(pluginID: "pA", panelID: "main").isOpen)
+        XCTAssertFalse(coordinator.state(pluginID: "pA", panelID: "main").isVisible)
+        let winShow = coordinator.setWindowVisible(true, reason: "deminiaturized")
+        XCTAssertEqual(winShow.map(\.kind), [.visibilityChange])
+        XCTAssertEqual(winShow.first?.isVisible, true)
+
+        // 5. Switch from panel A (focused) to panel B -> A gets blur, visibilityChange(false), close; B gets open, visibilityChange(true)
+        _ = coordinator.setFocus(pluginID: "pA", panelID: "main", isFocused: true, reason: "focus_a")
+        let switchAB = coordinator.setActivePanel(pluginID: "pB", panelID: "side", reason: "switch")
+        XCTAssertEqual(switchAB.map { "\($0.pluginID):\($0.kind.rawValue):\($0.isVisible)" }, [
+            "pA:blur:true",
+            "pA:visibilityChange:false",
+            "pA:close:false",
+            "pB:open:true",
+            "pB:visibilityChange:true",
+        ])
+
+        // 6. Switch to built-in inspector / sessionTunnel clears active sidecar cleanly
+        let clearB = coordinator.clearActivePanel(reason: "session_tunnel")
+        XCTAssertEqual(clearB.map(\.kind), [.visibilityChange, .close])
+        XCTAssertFalse(coordinator.state(pluginID: "pB", panelID: "side").isOpen)
+
+        // 7. Re-open long-lived panel A later emits open + visibilityChange(true) again
+        let reopenA = coordinator.setActivePanel(pluginID: "pA", panelID: "main", reason: "reopen")
+        XCTAssertEqual(reopenA.map(\.kind), [.open, .visibilityChange])
+    }
+
+    @MainActor
+    func testBunWorkerReceivesLifecycleCallbacksAndCallsHostSidecarAPI() async throws {
+        guard let bun = TerminalPluginRuntime.detectBunExecutable() else {
+            throw XCTSkip("Bun executable not installed on this test host")
+        }
+        let root = try makeTempDir("bun-sidecar-lifecycle")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let pluginDir = root.appendingPathComponent("lifecycle-plugin", isDirectory: true)
+        let srcDir = pluginDir.appendingPathComponent("src", isDirectory: true)
+        try FileManager.default.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        let entryTS = """
+        export async function createSidecar(host: any) {
+          const events: string[] = [];
+          const record = (name: string, ev: any) => {
+            events.push(`${name}:${ev?.isOpen}:${ev?.isVisible}:${ev?.isFocused}`);
+          };
+          return {
+            onOpen(ev: any) { record("open", ev); },
+            onClose(ev: any) { record("close", ev); },
+            onVisibilityChange(ev: any) { record("vis", ev); },
+            onFocus(ev: any) { record("focus", ev); },
+            onBlur(ev: any) { record("blur", ev); },
+            async onMessage(input: { text: string }) {
+              if (input.text === "resize") {
+                const state = await host.sidecar.setWidth({ minWidth: 360, defaultWidth: 460, maxWidth: 640, width: 900 });
+                host.ui.postMessage({ id: "resize-reply", role: "assistant", text: `w=${state.width}|min=${state.minWidth}|max=${state.maxWidth}` });
+                return;
+              }
+              host.ui.postMessage({ id: "events-reply", role: "assistant", text: events.join(",") });
+            }
+          };
+        }
+        """
+        try entryTS.write(to: srcDir.appendingPathComponent("index.ts"), atomically: true, encoding: .utf8)
+
+        let suiteName = "museterm.test.sidecar.bun.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let center = NotificationCenter()
+        let manager = PluginSidecarHostManager(userDefaults: defaults, notificationCenter: center)
+
+        let panel = TerminalPluginSidecarPanel(
+            id: "main",
+            title: "Main",
+            symbol: "sparkles",
+            kind: .chat,
+            exportName: "createSidecar",
+            webEntry: nil,
+            priority: 100,
+            minWidth: 320,
+            defaultWidth: 400,
+            maxWidth: 700
+        )
+        let plugin = TerminalPlugin(
+            id: "@test/bun-lifecycle",
+            directory: pluginDir,
+            displayName: "Bun Lifecycle",
+            version: "1.0.0",
+            runtime: .bun,
+            permissions: ["sidecar.panel"],
+            commands: [],
+            preferences: [],
+            screenProviders: [],
+            autoRespondProviders: [],
+            sidecarPanels: [panel],
+            suggestExport: nil,
+            recordingExport: nil,
+            enabled: true,
+            source: "local",
+            entry: "src/index.ts"
+        )
+
+        manager.updateActivePanel(pluginID: plugin.id, panelID: panel.id, reason: "user_open")
+        let session = manager.session(for: plugin, panel: panel, sandboxEnabled: true, runtimeOverride: bun)
+        defer { manager.stopAll() }
+
+        try await session.start()
+        manager.updateFocus(pluginID: plugin.id, panelID: panel.id, isFocused: true, reason: "click")
+        manager.updateFocus(pluginID: plugin.id, panelID: panel.id, isFocused: false, reason: "terminal_click")
+        manager.updateActivePanel(pluginID: nil, panelID: nil, reason: "user_close")
+        manager.updateActivePanel(pluginID: plugin.id, panelID: panel.id, reason: "user_reopen")
+        try await Task.sleep(for: .milliseconds(80))
+
+        await session.sendUserMessage("dump", includeTerminalContext: false, provider: nil, model: nil)
+        let dumpMsg = try XCTUnwrap(session.messages.last(where: { $0.id == "events-reply" }))
+        XCTAssertEqual(
+            dumpMsg.text,
+            "open:true:true:false,vis:true:true:false,focus:true:true:true,blur:true:true:false,vis:false:false:false,close:false:false:false,open:true:true:false,vis:true:true:false"
+        )
+
+        await session.sendUserMessage("resize", includeTerminalContext: false, provider: nil, model: nil)
+        let resizeMsg = try XCTUnwrap(session.messages.last(where: { $0.id == "resize-reply" }))
+        XCTAssertEqual(resizeMsg.text, "w=640|min=360|max=640")
+    }
 }

@@ -552,6 +552,39 @@ struct CommandPaletteView: View {
                 selectedID: selectedID,
                 environment: tab?.environment
             )
+        case let .openSidecar(panelID, width):
+            guard plugin.permissions.contains("sidecar.panel"),
+                  let panel = plugin.sidecarPanels.first(where: { $0.id == panelID }) else {
+                throw TerminalPluginError.missingPermission("sidecar.panel")
+            }
+            if let width {
+                _ = try PluginSidecarHostManager.shared.configureWidth(
+                    plugin: plugin,
+                    panel: panel,
+                    width: width,
+                    minWidth: nil,
+                    defaultWidth: nil,
+                    maxWidth: nil
+                )
+            }
+            guard workspace.selectedTab?.sessionTunnelStatus?.occupiesTerminal != true else {
+                return
+            }
+            NotificationCenter.default.post(
+                name: .openPluginSidecar,
+                object: nil,
+                userInfo: ["pluginID": plugin.id, "panelID": panel.id, "forceOpen": true]
+            )
+        case let .closeSidecar(panelID):
+            guard plugin.permissions.contains("sidecar.panel"),
+                  plugin.sidecarPanels.contains(where: { $0.id == panelID }) else {
+                throw TerminalPluginError.missingPermission("sidecar.panel")
+            }
+            NotificationCenter.default.post(
+                name: .closePluginSidecar,
+                object: nil,
+                userInfo: ["pluginID": plugin.id, "panelID": panelID]
+            )
         case .suggestions:
             throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
         case .screen, .autoRespond, .attentionHook:

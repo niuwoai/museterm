@@ -565,6 +565,44 @@ final class TerminalWorkspaceTests: XCTestCase {
         XCTAssertEqual(allTabsClosedCount, 0)
     }
 
+    func testCycleFollowsProjectRowsAfterCreatingTabBeforeRecoveredGroup() throws {
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false)
+        let first = try XCTUnwrap(workspace.selectedTab)
+        let normal = try XCTUnwrap(workspace.projectLayout.selectedProjectID)
+        _ = try workspace.createProject(name: "Recovered")
+        let recovered = try XCTUnwrap(workspace.selectedTab)
+        workspace.selectProject(normal)
+        workspace.newTab()
+        let added = try XCTUnwrap(workspace.selectedTab)
+        workspace.select(first)
+        workspace.selectNextTab()
+        XCTAssertEqual(workspace.selectedID, added.id)
+        workspace.selectNextTab()
+        XCTAssertEqual(workspace.selectedID, recovered.id)
+        workspace.selectNextTab()
+        XCTAssertEqual(workspace.selectedID, first.id)
+        workspace.selectPreviousTab()
+        XCTAssertEqual(workspace.selectedID, recovered.id)
+        workspace.collapsedProjectIDs.insert(normal)
+        workspace.selectNextTab()
+        XCTAssertEqual(workspace.selectedID, recovered.id)
+    }
+
+    func testCycleTreatsSplitAsOneRowAndSkipsHiddenTerminals() throws {
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false)
+        let first = try XCTUnwrap(workspace.selectedTab)
+        workspace.newTab()
+        let hidden = try XCTUnwrap(workspace.selectedTab)
+        hidden.runtimeRestoreHidden = true
+        workspace.newTab()
+        let last = try XCTUnwrap(workspace.selectedTab)
+        let pane = try workspace.splitTerminal(first.id, axis: .horizontal)
+        workspace.selectNextTab()
+        XCTAssertEqual(workspace.selectedID, last.id)
+        workspace.selectPreviousTab()
+        XCTAssertEqual(workspace.selectedID, pane.id)
+    }
+
     func testWorkspaceCyclesTabsWithKeyboardActions() throws {
         let workspace = TerminalWorkspace(automaticallyStartProcesses: false)
         let firstTab = try XCTUnwrap(workspace.selectedTab)

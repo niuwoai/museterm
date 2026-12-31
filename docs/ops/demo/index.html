@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>MuseTerm for Mac | SSH Terminal for Claude Code and Codex</title>
+  <meta name="description" content="Download MuseTerm, a free native terminal for macOS 13+. Manage SSH hosts, transfer files and see when Claude Code or Codex needs your input.">
+  <meta property="og:title" content="MuseTerm for Mac | SSH Terminal for Claude Code and Codex">
+  <meta property="og:description" content="Download MuseTerm, a free native terminal for macOS 13+. Manage SSH hosts, transfer files and see when Claude Code or Codex needs your input.">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="icon.png">
+  <link rel="stylesheet" href="screen.css">
+  <script defer src="site.js"></script>
+</head>
+<body class="index">
+<a class="skip" href="#main">Skip to content</a>
+<header class="mast"><div class="wrap">
+  <a class="brand" href="index.html"><img alt="" width="38" height="38" src="icon.png">MuseTerm</a>
+  <nav id="navigation" aria-label="Main"><a href="index.html" aria-current="page">Overview</a><a href="#features">Features</a><a href="ops.html">MuseTerm Ops</a><a href="pricing.html">Pricing</a><a href="help.html">Help</a></nav>
+  <a class="btn small" href="help-start.html">Get started <i data-icon="arrow"></i></a>
+  <button class="menu" aria-expanded="false" aria-controls="navigation" aria-label="Toggle navigation"><i data-icon="menu"></i></button>
+</div></header>
+<main id="main">
+<section class="hero">
+  <div class="landscape" aria-hidden="true"></div>
+  <div class="wrap">
+    <p class="eyebrow"><span class="signal"></span> MuseTerm for macOS</p>
+    <h1>A Mac terminal for<br><em>AI agents and SSH.</em></h1>
+    <p class="lead">See which Claude Code or Codex tab needs your input. Connect to a server, transfer files and take back the keyboard from an agent in the same Mac app.</p>
+    <div class="actions">
+      <a class="btn primary" href="https://img.niuwoai.com/mac-apps/MuseTerm-1.297.0.dmg"><i data-icon="download"></i>Download for Mac</a>
+      <a class="btn outline" href="#tour" id="watch"><i data-icon="play"></i>Watch the demo · 24s</a>
+    </div>
+    <p class="note">Free download · v1.297.0 · macOS 13 or later · Includes the Ops preview</p>
+    <figure class="terminalShot">
+      <img src="../../media/museterm-overview-en.png" width="2240" height="1360" alt="MuseTerm on Mac with the Atlas project open and three routing tests passing">
+    </figure>
+  </div>
+</section>
+<section class="wrap features" id="features">
+  <p class="kicker">Inside MuseTerm</p>
+  <h2>From a local shell to a remote server</h2>
+  <div class="resources">
+    <a href="help-compare.html">Compare Mac terminals</a>
+    <a href="help-codex.html">Set up Codex</a>
+    <a href="help-tools.html">Free server calculators</a>
+  </div>
+  <div class="three">
+    <article><i data-icon="window"></i><h3>Find the tab that needs you</h3><p>See which Claude Code, Codex or WillDeep session is running, waiting for approval or finished. Switch straight to the prompt.</p><a href="help-claude-code.html">Connect Claude Code over MCP</a></article>
+    <article><i data-icon="server"></i><h3>Stay in your SSH session</h3><p>Transfer files from the sidebar or forward a local port through an existing connection, even after several jump hosts.</p><a href="help-ssh-config.html">Import your SSH config</a></article>
+    <article><i data-icon="play"></i><h3>Replay a familiar task</h3><p>Record a sequence of keystrokes, name it and replay it in a tab. Require Touch ID for shortcuts that need an extra check.</p><a href="help-start.html">Set up your first session</a></article>
+  </div>
+</section>
+<section class="wrap walkthrough" id="tour">
+  <div>
+    <p class="kicker">Agent control · 24 seconds</p>
+    <h2>Hand over one tab.<br><em>Take it back.</em></h2>
+    <p>Watch a connected tool take control of a tab, run three routing tests and release the keyboard. You can also click “Unlock and take control” to step in while a command runs.</p>
+    <p class="caption" id="chapter">Sample project · English UI · No audio</p>
+    <a class="textLink" href="terminal-handoff.html">Watch with step-by-step notes</a>
+  </div>
+  <video controls playsinline muted preload="none" width="1792" height="1088" poster="../../media/museterm-overview-en.png" aria-label="MuseTerm terminal handoff, routing tests and input release" src="../../media/mcp-ai-takeover-en.mp4">
+    <a href="../../media/mcp-ai-takeover-en.mp4">Open the 24-second screen recording</a>
+  </video>
+</section>
+<section class="wrap walkthrough" id="products">
+  <div>
+    <p class="kicker">Products · Operations</p>
+    <h2>MuseTerm <em>Ops</em></h2>
+    <p>Manage servers for clients? Open MuseTerm Ops inside the Mac app to schedule Linux checks, follow alerts through recovery and deliver branded reports.</p>
+    <a class="textLink" href="ops.html">Explore MuseTerm Ops <i data-icon="arrow"></i></a>
+  </div>
+  <div class="timeline">
+    <div><time>09:00</time><b class="review">94%</b><span>Disk alert on api-02</span></div>
+    <div><time>10:00</time><b>95%</b><span>Repeat alert suppressed</span></div>
+    <div><time>11:00</time><b class="pass">68%</b><span>Recovery confirmed</span></div>
+  </div>
+</section>
+<section class="wrap faq" id="faq">
+  <div><p class="kicker">Getting started</p><h2>Common questions</h2></div>
+  <div>
+    <details><summary>Can I forward a remote service to my Mac?</summary><p>Yes. Add a local forward to an SSH profile and connect. See the <a href="help-port-forwarding.html">worked example for a remote web app</a>.</p></details>
+    <details open><summary>Can I use MuseTerm without an AI agent?</summary><p>Yes. Open local shells, connect to SSH hosts, transfer files and use recorded shortcuts independently of any agent.</p></details>
+    <details><summary>Can an agent type into my terminal?</summary><p>Agent write access through MCP is off by default. Pair a client and grant access to let it take over a tab. Unlocking returns keyboard control to you while running commands continue.</p></details>
+    <details><summary>Can I follow a session from my phone?</summary><p>Pair a compatible WillDeep Android app with your Mac to view a session. Remote input and the ability to open new tabs have separate permissions.</p></details>
+    <details><summary>Do I need a separate app for MuseTerm Ops?</summary><p>No. The <a href="ops.html">Ops preview</a> lives inside MuseTerm. Its <a href="pricing.html">plans</a> cover scheduled hosts, trend history and client branding. You can explore the terminal independently of Ops.</p></details>
+  </div>
+</section>
+</main>
+<footer><div class="wrap">
+  <a class="brand" href="index.html"><img alt="" width="38" height="38" src="icon.png">MuseTerm</a>
+  <nav aria-label="Footer"><a href="ops.html">MuseTerm Ops</a><a href="pricing.html">Pricing</a><a href="help.html">Help</a><a href="privacy.html">Privacy</a><a href="terms.html">Terms</a><a href="refunds.html">Refunds</a></nav>
+  <a class="support" href="mailto:support@museterm.app">support@museterm.app</a>
+  <div class="resources"><a href="help-start-ja.html" lang="ja">日本語ガイド</a><a href="help-start-de.html" lang="de">Anleitung auf Deutsch</a></div>
+  <div class="legalLine"><small>MuseTerm · 1.297.0</small><a href="https://creem.io/portal/login">Manage billing or cancel</a></div>
+</div></footer>
+</body>
+</html>
