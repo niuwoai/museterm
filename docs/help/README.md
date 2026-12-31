@@ -39,6 +39,6 @@ New to MuseTerm? [Install the Mac app](01-start.md) and open a local shell. If y
 
 ## Which version do I have?
 
-The public Mac download is MuseTerm 1.298.0-rc2 for macOS 13 or later. The Mac app includes the Ops preview and a 14-day Agency trial. Paid checkout is closed. You can try the browser demo without installing anything.
+The public Mac download is MuseTerm 1.298.0 for macOS 13 or later. The Mac app includes the Ops preview and a 14-day Agency trial. Paid checkout is closed. You can try the browser demo without installing anything.
 
 The English screenshot was captured on December 28, 2026 in a 1.290.0-rc1 test build with a sample project. Menus in this guide use English labels. Only connect to hosts you own or have permission to administer.

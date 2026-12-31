@@ -2,6 +2,11 @@ import AppKit
 import Combine
 import Foundation
 
+nonisolated enum UsagePolicy {
+    // Release gate. Local preferences, remote configuration and old queues cannot override it.
+    static let detailedReporting = false
+}
+
 nonisolated enum UsageSource: String, Codable, CaseIterable {
     case unknown, website, homebrew, github
 }
@@ -40,7 +45,13 @@ nonisolated struct UsageRequest: Encodable {
         return events == nil ? ack.data.deleted && !ack.data.stored : ack.data.stored && !ack.data.deleted
     }
 
+    var allowedInCurrentRelease: Bool {
+        guard !UsagePolicy.detailedReporting, let events else { return true }
+        return events.count == 1 && events[0].name.isInstallation && events[0].channel == .unknown
+    }
+
     func send() async throws -> Bool {
+        guard allowedInCurrentRelease else { return false }
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
@@ -139,6 +150,21 @@ nonisolated struct UsageLedger: Codable {
         return true
     }
 
+    mutating func resumeForCurrentRelease(now: Date, release: String) {
+        if !UsagePolicy.detailedReporting {
+            // Do not turn a previous combined opt-in into new installation consent.
+            enabled = false
+            source = .unknown
+            day = ""
+            seen.removeAll()
+            pending.removeAll { !$0.name.isInstallation || $0.channel != .unknown }
+            if !sharesInstallation || id == nil || pending.count > 1 {
+                pending.removeAll()
+            }
+        }
+        resume(now: now, release: release)
+    }
+
     mutating func resume(now: Date, release: String) {
         guard sharesInstallation else {
             pending.removeAll()
@@ -197,7 +223,7 @@ final class ProductUsage: ObservableObject {
         }
         started = true
         guard !ledger.needsNotice else { return }
-        ledger.resume(now: Date(), release: AppVersion.value)
+        ledger.resumeForCurrentRelease(now: Date(), release: AppVersion.value)
         persistAndSend()
     }
 
@@ -210,7 +236,7 @@ final class ProductUsage: ObservableObject {
     }
 
     func prompt() {
-        guard started, ledger.sharesInstallation, !ledger.enabled else { return }
+        guard UsagePolicy.detailedReporting, started, ledger.sharesInstallation, !ledger.enabled else { return }
         let alert = NSAlert()
         alert.messageText = L10n.string("usage.title")
         alert.informativeText = L10n.string("usage.help")
@@ -249,7 +275,7 @@ final class ProductUsage: ObservableObject {
     }
 
     func record(_ name: UsageFeature) {
-        guard started, ledger.enabled else { return }
+        guard UsagePolicy.detailedReporting, started, ledger.enabled else { return }
         // Avoid publishing changes on every keystroke/command, especially from agent state updates.
         var next = ledger
         guard next.record(name, now: Date(), release: AppVersion.value) else { return }
@@ -261,7 +287,7 @@ final class ProductUsage: ObservableObject {
         ledger.prune(Date())
         guard let data = try? JSONEncoder().encode(ledger) else { return }
         UserDefaults.standard.set(data, forKey: key)
-        guard worker == nil, let request = ledger.next else { return }
+        guard worker == nil, let request = ledger.next, request.allowedInCurrentRelease else { return }
         let wait = retrying ? delay : (ledger.deleting ? 0 : 2)
         worker = Task {
             let success: Bool

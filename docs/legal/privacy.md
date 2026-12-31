@@ -8,7 +8,7 @@ description: What stays on your Mac, which services receive data, and how to man
 
 **杭州若然科技有限公司** operates this website, the MuseTerm Mac app and its optional Ops features. We are the data controller for MuseTerm’s own analytics and diagnostics. For privacy questions or to exercise your rights, email [support@museterm.app](mailto:support@museterm.app). Please do not include passwords, private keys or terminal logs.
 
-MuseTerm 和 some.im 均由**杭州若然科技有限公司**运营。客户端安装和使用统计由本公司通过 some.im 接收，处理和访问均在中国大陆。安装统计、详细使用统计和性能报告均可在「设置 → 行为」中关闭。拒绝共享不影响终端使用。如需查询、更正或删除个人信息，或撤回同意，请联系 [support@museterm.app](mailto:support@museterm.app)。
+MuseTerm 和 some.im 均由**杭州若然科技有限公司**运营。客户端安装和使用统计由本公司通过 some.im 接收，处理和访问均在中国大陆。1.298.0 仅在主动同意后发送一次安装统计，详细行为统计已暂停。安装统计和独立的性能报告可在「设置 → 行为」中关闭或删除。拒绝共享不影响终端使用。如需查询、更正或删除个人信息，或撤回同意，请联系 [support@museterm.app](mailto:support@museterm.app)。
 
 ## Services that receive information
 
@@ -49,19 +49,19 @@ Never submit secrets or client data to a tool or service without authorization. 
 
 ## Optional Mac usage statistics
 
-**One-time installation count.** Starting with 1.298.0-rc2, you can allow a single count separately from detailed statistics. We ask for permission in every region. MuseTerm honors previous choices, including opt-outs and deletion requests. In 1.297.0, sharing usage statistics required a single opt-in.
+**One-time installation count.** Starting with 1.298.0, you can allow a single installation count. We ask for permission in every region. MuseTerm honors previous choices, including opt-outs and deletion requests. In 1.297.0, sharing usage statistics required a single opt-in.
 
 **Allow and send** in the bottom bar or enabling **Share a one-time installation count** in Settings allows MuseTerm to send one event to some.im at og.niuwoai.com. Choose **Don’t send** or leave the prompt unanswered to send nothing. The event contains a random installation ID, UTC day, app version, a first-open or existing-installation flag estimated after consent from whether the first-run guide was scheduled during this launch and an unknown source. We use it to estimate installations. If the guide did not run or you consent on a later launch, we count an existing installation. Opening **Details** shows your Mac’s region setting locally. We do not send that setting, look up your location or treat it as permission to share.
 
-**Detailed usage statistics** are off unless you opt in. When enabled, MuseTerm uses the same installation ID to send an optional download source and daily activity flags, including upgrades, return visits, local and SSH terminal use, completed file transfers, Claude Code, Codex, remote control, playbooks, server checks, report exports, trial starts, checkout opens and production license activation. Neither mode sends commands, output, server addresses, file paths, credentials, license keys, chat content or hardware identifiers. Network infrastructure processes IP addresses to handle and rate-limit requests.
+**Detailed usage statistics are paused in 1.298.0.** This version discards queued activity on upgrade and does not collect or send daily activity, feature use, referrals or trial events. The installation count excludes commands, output, server addresses, file paths, credentials, license keys, chat content and hardware identifiers. Network infrastructure processes IP addresses to handle and rate-limit requests.
 
-The statistics table stores a hash of the random ID. If you enable detailed statistics, we use it to link events from the same installation to measure feature use, returns after 1, 7 and 30 days, and the proportion of trials that lead to activation. Daily records are scheduled for deletion after 120 UTC days. The dashboard shows aggregates. Offline events can be retried for up to seven days.
+The statistics table stores a hash of the random ID. If you opted in on 1.297.0, previously received events may include download source, daily activity, feature use, trial and activation flags linked by that hash for aggregate reports. You can delete those records in this version. Daily records are scheduled for deletion after 120 UTC days. The dashboard shows aggregates. Offline events can be retried for up to seven days.
 
-In **Settings → Behavior**, switch off **Share detailed usage statistics** to stop daily reporting or **Share a one-time installation count** to stop both and discard unsent events. Neither setting affects terminal features. The local ID remains available for deletion. Choose **Delete usage statistics…** to turn sharing off and request deletion for this installation. If offline, reopen the app when online so it can retry. After confirmation the app drops the ID. The service keeps a hashed deletion marker for eight days to block late uploads. Delete before clearing app preferences, as losing the ID prevents matching this installation to its records.
+In **Settings → Behavior**, switch off **Share a one-time installation count** to discard an unsent event. Declining does not affect terminal features. The local ID remains available for deletion. Choose **Delete usage statistics…** to turn sharing off and request deletion for this installation. If offline, reopen the app when online so it can retry. After confirmation the app drops the ID. The service keeps a hashed deletion marker for eight days to block late uploads. Delete before clearing app preferences, as losing the ID prevents matching this installation to its records.
 
 ## Updates and performance reports
 
-Update checks contact some.im with the application name, platform and release channel. **Share performance reports** defaults to off in 1.298.0-rc2. Explicit preferences are retained. In 1.297.0 this setting defaulted to on.
+Update checks contact some.im with the application name, platform and release channel. **Share performance reports** defaults to off in 1.298.0. Explicit preferences are retained. In 1.297.0 this setting defaulted to on.
 
 When sharing is on, sustained high CPU use can trigger a diagnostic report to some.im at og.niuwoai.com. Each report includes a report ID, a separate random installation ID, app and system versions, architecture, language, timing, CPU measurements, memory footprint when available, foreground or background state and redacted call stacks. We use these reports to diagnose performance issues. The service schedules reports for deletion based on the configured diagnostic retention period, which defaults to 30 days. The report is designed to exclude terminal commands and output.
 
@@ -75,7 +75,7 @@ The Mac saves the license key in Keychain. Creem receives the key and a random d
 
 ## Use, storage and your choices
 
-We rely on your consent for optional website analytics and, in 1.298.0-rc2, for installation counts, detailed usage statistics and performance reports. Each has its own control. You can withdraw consent at any time using the controls above. Withdrawal stops future collection and does not affect the lawfulness of processing before withdrawal.
+We rely on your consent for optional website analytics and, in 1.298.0, for installation counts and performance reports. Each has its own control. You can withdraw consent at any time using the controls above. Withdrawal stops future collection and does not affect the lawfulness of processing before withdrawal.
 
 We use information to provide requested features, maintain reliability, answer support requests, secure the service and meet legal obligations. We do not sell personal information. Our providers may process it outside your country. We may disclose information when legally required or to protect users and the service.
 

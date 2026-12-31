@@ -8,7 +8,7 @@
 "usage.install.unknown" = "Unknown";
 "usage.install.policy" = "Read the privacy policy";
 "usage.install.toggle" = "Share a one-time installation count";
-"usage.install.help" = "With permission, MuseTerm sends some.im a random installation ID, UTC date, version and first or existing install flag once. Records expire after 120 days. Turning this off also stops detailed statistics. You can delete previous records separately.";
+"usage.install.help" = "With permission, MuseTerm sends some.im a random installation ID, UTC date, version and first or existing install flag once. Records expire after 120 days. Detailed statistics are paused in this version. You can delete previous records separately.";
 "usage.title" = "Share detailed usage statistics?";
 "usage.help" = "To measure feature use, return visits and trial conversions, MuseTerm sends some.im the same installation ID, UTC day, app version, optional source and daily activity flags (including terminal, agents, Ops, trial and activation). No commands, output, host details, paths, keys or chat. Records expire after 120 days. Turn this off or delete data in Settings.";
 "usage.skip" = "Keep off";

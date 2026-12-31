@@ -69,12 +69,14 @@ struct ProductUsageSettings: View {
             Text(L10n.string("usage.install.help")).font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             InstallationPrivacyInfo()
-            Toggle(L10n.string("usage.toggle"), isOn: Binding(
-                get: { usage.ledger.enabled },
-                set: { if $0 { usage.prompt() } else { usage.stopDetails() } }
-            )).disabled(!usage.started || !usage.ledger.sharesInstallation)
-            Text(L10n.string("usage.help")).font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if UsagePolicy.detailedReporting {
+                Toggle(L10n.string("usage.toggle"), isOn: Binding(
+                    get: { usage.ledger.enabled },
+                    set: { if $0 { usage.prompt() } else { usage.stopDetails() } }
+                )).disabled(!usage.started || !usage.ledger.sharesInstallation)
+                Text(L10n.string("usage.help")).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if usage.ledger.id != nil {
                 Button(L10n.string("usage.delete")) { confirming = true }
                     .disabled(usage.ledger.deleting && !usage.retrying)

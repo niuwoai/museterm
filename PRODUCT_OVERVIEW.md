@@ -1,6 +1,6 @@
 # Product Overview
 
-> 最后更新：2026-12-31 | 当前版本：v1.298.0-rc2（Build 484）
+> 最后更新：2026-12-31 | 当前版本：v1.298.0（Build 485）
 
 [隐私政策](docs/legal/privacy.md)列明运营主体杭州若然科技有限公司、隐私请求邮箱和各项统计的关闭与删除方式。
 
@@ -10,7 +10,7 @@
 
 桌面宠物周围的空白区域允许点击和拖选下方内容。切换上一个或下一个标签时遵循项目侧栏顺序，跳过折叠项目和隐藏标签。
 
-安装统计和详细使用统计分开授权。当前没有核实可默认计数的地区。底部提示不阻塞操作，不选择就不发送。「设置 → 行为」可关闭和删除数据。同意后根据本次是否触发首次引导估算首启，未触发或后来才同意的按存量接入处理。详见[隐私说明](docs/legal/privacy.md)。
+安装统计仅限主动同意后发送一次。详细使用统计已暂停，升级清理待发详细事件，保留删除入口。底部提示不阻塞操作，不选择就不发送。「设置 → 行为」可关闭和删除数据。同意后根据本次是否触发首次引导估算首启，未触发或后来才同意的按存量接入处理。详见[隐私说明](docs/legal/privacy.md)。
 
 官网新增三语安装指南、Mac 终端对比、Codex MCP 教程和按服务拆分的诊断步骤。[本地计算器](docs/help/14-tools.md)提供证书提醒日期和 CPU 归一化负载计算，不上传输入。
 
@@ -20,7 +20,7 @@
 
 [Creem 授权与订阅](docs/ops/CREEM.md)使用托管结账、桌面授权和单独部署的订阅状态服务。服务接收签名回调，按许可证 ID 返回权益和截止时间。[部署及测试指南](docs/ops/CREEM_DEPLOY.md)覆盖 Docker 持久化、健康检查与真实沙盒订单。正式商店尚未配置。
 
-[MuseTerm 英文主站](docs/ops/demo/index.html)介绍 Mac 终端、SSH 与 AI 协作，包含真实操作录屏。[MuseTerm Ops](docs/ops/demo/ops.html)是集成在终端内的运维产品，单独展示[运维套餐](docs/ops/demo/pricing.html)、多客户交互演示和英文示例报告。见[官网打包和部署说明](docs/ops/WEBSITE.md)。[英文帮助](docs/help/README.md)、隐私政策、服务条款和退款政策已随官网部署至 [museterm.app](https://museterm.app/)。1.298.0-rc2 公开下载含 Ops 预览。可在本地试用，真实收款关闭。
+[MuseTerm 英文主站](docs/ops/demo/index.html)介绍 Mac 终端、SSH 与 AI 协作，包含真实操作录屏。[MuseTerm Ops](docs/ops/demo/ops.html)是集成在终端内的运维产品，单独展示[运维套餐](docs/ops/demo/pricing.html)、多客户交互演示和英文示例报告。见[官网打包和部署说明](docs/ops/WEBSITE.md)。[英文帮助](docs/help/README.md)、隐私政策、服务条款和退款政策已随官网部署至 [museterm.app](https://museterm.app/)。1.298.0 公开下载含 Ops 预览。可在本地试用，真实收款关闭。
 
 [运维总览与订阅](docs/ops/DASHBOARD.md)现已集成在「SSH 主机 → 客户与定时巡检」。支持客户筛选、主机状态、批次趋势、持续异常合并与恢复提醒。Free、Ops Pro 和 Agency 按定时主机、趋势天数与品牌数量区分。可主动试用 Agency 14 天。正式商店尚未配置，当前不收款。
 

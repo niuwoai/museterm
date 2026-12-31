@@ -1,6 +1,6 @@
 # MuseTerm 原生剧本与多主机健康检查
 
-1.298.0-rc2 · Build 484 · 2026-12-31 · [剧本编辑](../PLAYBOOK_DRAFTS.md) · [真实 Linux 验收](LINUX_PILOT.md) · [历史与报告](HISTORY.md) · [客户与定时巡检](AUTOMATION.md) · [运维总览与订阅](DASHBOARD.md)
+1.298.0 · Build 485 · 2026-12-31 · [剧本编辑](../PLAYBOOK_DRAFTS.md) · [真实 Linux 验收](LINUX_PILOT.md) · [历史与报告](HISTORY.md) · [客户与定时巡检](AUTOMATION.md) · [运维总览与订阅](DASHBOARD.md)
 
 ## 第一次使用
 

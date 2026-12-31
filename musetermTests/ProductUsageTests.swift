@@ -96,6 +96,52 @@ final class ProductUsageTests: XCTestCase {
         XCTAssertNil(state.next)
     }
 
+    func testReleaseDiscardsOldBehaviorQueueAndRetainsDeletion() throws {
+        let id = UUID()
+        let payload = """
+        {"decided":true,"enabled":true,"deleting":false,"source":"github","id":"\(id)",
+         "version":"1.297.0","day":"","seen":["ssh"],"pending":[
+         {"day":"\(UsageDay.utc(t))","name":"active","version":"1.297.0","channel":"github"},
+         {"day":"\(UsageDay.utc(t))","name":"first_open","version":"1.297.0","channel":"github"}]}
+        """
+        var state = try JSONDecoder().decode(UsageLedger.self, from: Data(payload.utf8))
+        for days in [0, 1, 7, 30] {
+            let now = t.addingTimeInterval(Double(days) * 86400)
+            state.resumeForCurrentRelease(now: now, release: AppVersion.value)
+            XCTAssertFalse(state.enabled)
+            XCTAssertFalse(state.sharesInstallation)
+            XCTAssertFalse(state.record(.ssh, now: now, release: AppVersion.value))
+            XCTAssertTrue(state.pending.isEmpty)
+            XCTAssertNil(state.next)
+            state = try JSONDecoder().decode(UsageLedger.self, from: JSONEncoder().encode(state))
+        }
+        state.stop(erase: true)
+        state.resumeForCurrentRelease(now: t, release: AppVersion.value)
+        let deletion = try XCTUnwrap(state.next)
+        XCTAssertEqual(deletion.install_id, id)
+        XCTAssertNil(deletion.events)
+        XCTAssertTrue(deletion.allowedInCurrentRelease)
+    }
+
+    func testReleaseOnlyAllowsOneUnattributedInstallationOrDeletion() throws {
+        XCTAssertFalse(UsagePolicy.detailedReporting)
+        var state = UsageLedger()
+        state.consentToInstallation(fresh: true, now: t, release: v)
+        let first = try XCTUnwrap(state.next)
+        XCTAssertTrue(first.allowedInCurrentRelease)
+        state.enroll(fresh: false, channel: .website, now: t, release: v)
+        XCTAssertFalse(try XCTUnwrap(state.next).allowedInCurrentRelease)
+        for (name, source) in [(UsageFeature.active, UsageSource.unknown), (.existing, .github), (.ssh, .unknown)] {
+            let event = UsageDay(day: UsageDay.utc(t), version: v, name: name, channel: source)
+            XCTAssertFalse(UsageRequest(install_id: first.install_id, events: [event]).allowedInCurrentRelease)
+        }
+        state.resumeForCurrentRelease(now: t, release: AppVersion.value)
+        XCTAssertEqual(state.next?.events, first.events)
+        state.confirm(first)
+        state.resumeForCurrentRelease(now: t.addingTimeInterval(86400), release: AppVersion.value)
+        XCTAssertNil(state.next)
+    }
+
     func testLegacyChoicesArePreserved() throws {
         for allowed in [true, false] {
             let payload = """
