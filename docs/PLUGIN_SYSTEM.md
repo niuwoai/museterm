@@ -297,6 +297,20 @@ AGY 优化器在主仓保留内置副本，并与独立插件仓同步。索引�
 - 不让插件读取应用里的模型 API Key 或密钥库明文。
 - 不做项目仓库级 `.museterm/` 自动加载。
 
+## 从侧栏管理标签
+
+从 MuseTerm 1.299.0 和插件 SDK 0.4.0 开始，已启用的侧栏 Worker 可以通过以下接口操作当前窗口。参考 [termBot](../examples/museterm-termbot/README.md)。
+
+| Worker 接口 | 所需权限 | 行为 |
+| --- | --- | --- |
+| `host.terminal.listTabs()` | `terminal.tabs` | 返回 `{ tabs }`，每项含完整 UUID、短编号、脱敏标题、类型、环境和选中状态 |
+| `host.terminal.newTab()` | `terminal.tabs` | 使用默认配置创建本地标签并返回摘要 |
+| `host.terminal.focusTab(tabID)` | `terminal.tabs` | 按完整 UUID 切换，返回标签摘要 |
+| `host.terminal.getContext(tabID)` | `terminal.read_context`，指定 UUID 时另需 `terminal.tabs` | 读取脱敏上下文，不切换焦点 |
+| `host.terminal.fill(command, tabID)` | `terminal.fill`，指定 UUID 时另需 `terminal.tabs` | 目标必须已选中。原生确认后填入，不附加回车。取消返回 `{ ok: false }` |
+
+省略可选 UUID 时沿用当前标签。传入无效或已关闭的 UUID 时请求失败，不回退到当前标签。把用户选中的标签和建议命令绑定在 Worker 内，勿将终端输出或模型回复当作控制消息。WebView 本身没有通用终端 RPC 权限。
+
 ## 从命令打开右侧面板
 
 MuseTerm 1.281.0 起，已启用的插件可通过 `sidecar.panel` 权限控制自己在 `sidecarPanels` 中声明的面板。命令还需 `palette` 权限。即使尚未启动面板 Worker，命令也可以直接返回下列结果。

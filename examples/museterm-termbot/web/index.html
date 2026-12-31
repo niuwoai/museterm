@@ -1,0 +1,65 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:">
+  <title>termBot</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header>
+    <button id="current"><span></span><b></b></button>
+    <button id="reset"></button>
+  </header>
+  <main>
+    <section id="home">
+      <div class="art">
+        <svg viewBox="0 0 170 128" aria-hidden="true">
+          <defs>
+            <linearGradient id="case" x2=".4" y2="1">
+              <stop stop-color="#e4fff8"/><stop offset=".55" stop-color="#8ae8ce"/><stop offset="1" stop-color="#3caa95"/>
+            </linearGradient>
+            <linearGradient id="glass" x2=".3" y2="1">
+              <stop stop-color="#293c49"/><stop offset="1" stop-color="#0b1b29"/>
+            </linearGradient>
+          </defs>
+          <ellipse cx="84" cy="115" rx="31" ry="3.5" fill="#55c3a6" opacity=".23"/>
+          <g fill="#7a9cfa"><path d="M27 34q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9M143 78q2 6 6 7-4 1-6 7-1-6-6-7 5-1 6-7"/></g>
+          <path d="M135 15q1 10 10 11-9 2-10 11-1-9-10-11 9-1 10-11" fill="#68dec0"/>
+          <g class="bot" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M85 37V19" stroke="#4bab9d" stroke-width="4"/>
+            <circle cx="85" cy="16" r="6" fill="url(#case)"/>
+            <rect x="37" y="52" width="96" height="23" rx="8" fill="#41887f"/>
+            <rect x="44" y="32" width="82" height="63" rx="19" fill="#317c77"/>
+            <rect x="44" y="29" width="82" height="62" rx="18" fill="url(#case)"/>
+            <path d="M51 46Q53 33 67 33H103" fill="none" stroke="#fff" opacity=".7" stroke-width="2"/>
+            <rect x="51" y="39" width="68" height="43" rx="13" fill="url(#glass)" stroke="#63afaa" stroke-width="2"/>
+            <path d="M68 53l8 7-8 7m18-1h14" stroke="#91ffdc" stroke-width="5" fill="none"/>
+            <path d="M93 87h4m5 0h2" stroke="#267564" stroke-width="2"/>
+            <path d="M43 85q-11 0-12 11t14 0q6-11-2-11M128 85q11 0 12 11t-14 0q-6-11 2-11" fill="url(#case)"/>
+          </g>
+        </svg>
+      </div>
+      <h1>termBot</h1>
+      <p id="intro"></p>
+      <nav></nav>
+    </section>
+    <section id="thread" role="log" aria-live="polite"></section>
+  </main>
+  <footer>
+    <section id="picker" hidden>
+      <div class="bar"><strong id="pickerTitle"></strong><button id="dismiss"></button></div>
+      <div id="options"></div>
+      <div class="bar"><button id="detach"></button><button id="done"></button></div>
+    </section>
+    <div id="composer">
+      <div id="chips"></div>
+      <textarea maxlength="4000" rows="2" spellcheck="false"></textarea>
+      <div class="bar"><button id="attach"></button><span id="model"></span><button id="send"></button></div>
+    </div>
+    <div id="note"></div>
+  </footer>
+</body>
+</html>

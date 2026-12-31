@@ -58,6 +58,7 @@
           "sidecar.panel",
           "ai.chat",
           "terminal.read_context",
+          "terminal.tabs",
           "playbook.draft",
           "storage"
         ]

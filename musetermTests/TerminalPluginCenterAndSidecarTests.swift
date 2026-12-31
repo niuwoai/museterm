@@ -1,9 +1,126 @@
 import CryptoKit
 import Foundation
+import WebKit
 import XCTest
 @testable import museterm
 
 final class TerminalPluginCenterAndSidecarTests: XCTestCase {
+    @MainActor
+    func testTermBotLoadsLocalAssetsInWebKit() async throws {
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("examples/museterm-termbot")
+        let config = WKWebViewConfiguration()
+        config.setURLSchemeHandler(PluginLocalSchemeHandler(pluginDirectory: source),
+                                   forURLScheme: PluginLocalSchemeHandler.scheme)
+        let stub = """
+        window.museterm = {locale:'zh-Hans',theme:'dark',onMessage(){},onOpen(){},onFocus(){},
+          postMessage(m){window.request = m.type}}
+        """
+        config.userContentController.addUserScript(WKUserScript(source: stub,
+            injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 640), configuration: config)
+        let url = try XCTUnwrap(URL(string: "museterm-plugin://plugin/web/index.html"))
+        web.load(URLRequest(url: url))
+        for _ in 0..<100 {
+            try await Task.sleep(for: .milliseconds(50))
+            let ready = try await web.evaluateJavaScript("window.request === 'refresh' && document.querySelectorAll('nav button').length === 3 && getComputedStyle(document.body).display === 'flex'")
+            if ready as? Bool == true { return }
+        }
+        XCTFail("The local termBot sidecar did not initialize in WebKit")
+    }
+
+    @MainActor
+    func testTermBotSidecarWithSandboxedWorker() async throws {
+        let root = try makeTempDir("termbot")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = TerminalPluginStore(directory: root.appendingPathComponent("Plugins"))
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("examples/museterm-termbot")
+        try store.installLocal(from: source)
+        XCTAssertTrue(store.enabledSidebarEntryPanels().isEmpty)
+        store.setEnabled(true, id: "@niuwoai/museterm-termbot")
+        let entry = try XCTUnwrap(store.enabledSidebarEntryPanels().first)
+        XCTAssertEqual(entry.panel.id, "termbot")
+        guard let bun = TerminalPluginRuntime.detectBunExecutable() else {
+            throw XCTSkip("Bun executable not installed")
+        }
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        let first = try XCTUnwrap(workspace.selectedTab)
+        let bridge = TerminalPluginHostBridge(workspace: workspace)
+        let session = TerminalPluginSidecarSession(plugin: entry.plugin, panel: entry.panel,
+            hostBridge: bridge, sandboxEnabled: true, runtimeOverride: bun)
+        defer { session.stop() }
+        var events: [String] = []
+        session.onWebMessageFromPlugin = { json in events.append(json) }
+        try await session.start()
+        await session.sendWebMessageFromView(#"{"type":"send","text":"新建标签"}"#)
+        XCTAssertEqual(workspace.tabs.count, 2, session.lastError ?? "newTab")
+        await session.sendWebMessageFromView(#"{"type":"send","text":"切换到第一个标签"}"#)
+        XCTAssertEqual(workspace.selectedID, first.id)
+        XCTAssertTrue(events.contains { $0.contains("moved") })
+    }
+
+    @MainActor
+    func testTermBotTabPermissionsAndStableTargets() async throws {
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        let first = try XCTUnwrap(workspace.selectedTab)
+        let bridge = TerminalPluginHostBridge(workspace: workspace)
+        func plugin(_ permissions: [String]) -> TerminalPlugin {
+            TerminalPlugin(id: "@test/termbot", directory: FileManager.default.temporaryDirectory,
+                           displayName: "termBot", version: "0.1.0", permissions: permissions,
+                           commands: [], preferences: [], screenProviders: [], autoRespondProviders: [],
+                           suggestExport: nil, recordingExport: nil, enabled: true, source: "local", entry: "worker.js")
+        }
+        let full = plugin(["terminal.tabs", "terminal.read_context", "terminal.fill"])
+        let target = ["tabID": first.id.uuidString]
+        for (method, permissions) in [("listTabs", ["terminal.read_context"]), ("getContext", ["terminal.tabs"]),
+                                      ("getContext", ["terminal.read_context"]), ("newTab", ["terminal.fill"]),
+                                      ("focusTab", ["ai.chat"]), ("fill", ["terminal.tabs"])] {
+            do {
+                _ = try await bridge.handleRPC(method: "host.terminal." + method, params: target, plugin: plugin(permissions))
+                XCTFail("Missing permission for " + method)
+            } catch TerminalPluginError.missingPermission(let name) { XCTAssertFalse(name.isEmpty) }
+        }
+        let created = try await bridge.handleRPC(method: "host.terminal.newTab", params: [:], plugin: full)
+        let second = try XCTUnwrap(workspace.selectedTab)
+        XCTAssertEqual(created["id"] as? String, second.id.uuidString)
+        XCTAssertNotEqual(first.id, second.id)
+        let list = try await bridge.handleRPC(method: "host.terminal.listTabs", params: [:], plugin: full)
+        let tabs = try XCTUnwrap(list["tabs"] as? [[String: Any]])
+        XCTAssertEqual(tabs.count, 2)
+        XCTAssertEqual(Set(tabs[0].keys), ["id", "title", "shortID", "targetKind", "environment", "isSelected"])
+        let ctx = try await bridge.handleRPC(method: "host.terminal.getContext", params: target, plugin: full)
+        XCTAssertEqual(ctx["tabID"] as? String, first.id.uuidString)
+        XCTAssertEqual(workspace.selectedID, second.id)
+        for (method, id) in [("getContext", "bad"), ("focusTab", UUID().uuidString), ("fill", first.id.uuidString)] {
+            do {
+                _ = try await bridge.handleRPC(method: "host.terminal." + method, params: ["tabID": id, "command": "pwd"], plugin: full)
+                XCTFail("Unexpected fallback for " + method)
+            } catch TerminalPluginError.failed(let reason) {
+                XCTAssertEqual(reason, L10n.string("plugin.tabs.unavailable"))
+            }
+        }
+        _ = try await bridge.handleRPC(method: "host.terminal.focusTab", params: target, plugin: full)
+        XCTAssertEqual(workspace.selectedID, first.id)
+        for line in ["pwd\n", "ls\rpwd", "a\tb", "\u{1B}[A", "a\u{2028}b"] {
+            XCTAssertThrowsError(try bridge.fillTerminal(command: line, plugin: full))
+        }
+        XCTAssertFalse(try TerminalPluginFill.apply("pwd", plugin: full, in: workspace,
+            selectedID: first.id, environment: first.environment) { label, command in
+                XCTAssertTrue(label.contains(first.shortID))
+                XCTAssertEqual(command, "pwd")
+                return false
+            })
+        XCTAssertThrowsError(try TerminalPluginFill.apply("pwd", plugin: full, in: workspace,
+            selectedID: first.id, environment: first.environment) { _, _ in
+                workspace.select(second)
+                return true
+            }) { error in
+                guard case TerminalPluginError.failed(let message) = error else { return XCTFail("Expected blocked fill") }
+                XCTAssertEqual(message, L10n.string("plugin.fill.blocked"))
+            }
+    }
+
     private func makeTempDir(_ label: String) throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("museterm-plugin-center-\(label)-\(UUID().uuidString)", isDirectory: true)

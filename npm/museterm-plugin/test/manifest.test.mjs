@@ -17,6 +17,14 @@ import {
 
 const localized = (en, hans) => ({ en, "zh-Hans": hans })
 
+test("termBot declares a complete sidecar package with tab permissions", () => {
+  const file = new URL("../../../examples/museterm-termbot/package.json", import.meta.url)
+  const pkg = JSON.parse(readFileSync(file, "utf8"))
+  assert.deepEqual(checkPluginPackage(pkg), [])
+  const validate = new Ajv2020({ strict: true }).compile(pluginManifestSchema())
+  assert.ok(validate(pkg.museterm), JSON.stringify(validate.errors))
+})
+
 function command(overrides = {}) {
   return {
     id: "staging",

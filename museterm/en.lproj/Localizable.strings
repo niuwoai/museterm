@@ -2514,7 +2514,9 @@
 "plugin.registry.error.missing_download" = "This registry entry does not specify a downloadUrl or GitHub repository.";
 "plugin.permission.sidecar_panel" = "Sidecar panel: adds a docked panel alongside the terminal (chat or sandboxed WebView).";
 "plugin.permission.ai_chat" = "AI chat proxy: calls MuseTerm's configured AI provider & model without seeing API keys.";
-"plugin.permission.terminal_read_context" = "Terminal context: reads redacted screen tail, directory, and recent commands of the active tab.";
+"plugin.permission.terminal_read_context" = "Reads redacted screen text, directory and recent commands of the current tab, or other tabs with tab access.";
+"plugin.permission.terminal_tabs" = "List tab titles and environments in this window, switch tabs and open local tabs. Reading and writing require separate permissions.";
+"plugin.tabs.unavailable" = "This tab is no longer available. Refresh the tab list.";
 "plugin.permission.playbook_draft" = "Playbook drafts: submits draft automation playbooks to MuseTerm's Playbook editor.";
 "plugin.permission.storage" = "Plugin storage: saves private plugin data (e.g. chat history) isolated to this plugin.";
 "plugin.permission.paste_history" = "Paste history: reads redacted text and image paste history recorded by MuseTerm.";

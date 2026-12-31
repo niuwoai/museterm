@@ -1,6 +1,6 @@
 # @niuwoai/museterm-plugin
 
-MuseTerm 插件 SDK 当前版本为 `0.3.0-rc2`，包含插件清单的 TypeScript 类型、JSON Schema 和校验。它不连接 MuseTerm，不下载命令行，也不执行插件代码。
+MuseTerm 插件 SDK 本地开发版本为 `0.4.0`，包含插件清单的 TypeScript 类型、JSON Schema 和校验。它不连接 MuseTerm，不下载命令行，也不执行插件代码。
 
 应用侧的插件宿主从 `1.263.0-rc1` 起提供命令、填入、AI 候选和录制观察；Agent 屏幕分类器已接入按需异步调用：内置规则优先，只在内置无法判断时把存活屏幕尾部交给声明过的插件，结果作为低置信度观察。插件的进程、权限和安装规则见仓库里的 `docs/PLUGIN_SYSTEM.md`。
 

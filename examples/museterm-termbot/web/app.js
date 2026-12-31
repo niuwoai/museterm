@@ -1,0 +1,283 @@
+const host = window.museterm
+const zh = host.locale.toLowerCase().startsWith('zh')
+const t = zh ? {
+  intro: '在这里聊天，随时切换或对比终端。', list: '列出所有标签页', create: '新建本地标签页',
+  compare: '对比多个标签页', question: '对比所选标签页，找出关键差异和可能的错误。', attach: '选择标签',
+  reset: '新对话', prompt: '问 termBot，或输入「切到第 2 个标签」', send: '发送', stop: '停止显示',
+  model: 'MuseTerm AI', settings: '请配置 AI', pick: '选择上下文 · 最多 4 个', done: '完成', remove: '全部移除',
+  note: '未附加终端内容 · 命令由你按回车执行', sharing: '发送时会将所选屏幕及近期命令的脱敏片段发给模型',
+  empty: '没有打开的标签页', local: '本地', moved: '已切换到 ', created: '已新建 ', waiting: '正在思考…',
+  aiError: '暂时无法回答。请检查 MuseTerm 的 AI 设置和网络，标签操作仍可使用。',
+  stale: '无法确认目标标签，请刷新选择后重试。', review: '确认并填入…', filled: '已填入。请在目标终端检查后按回车。', declined: '已取消填入。',
+  choose: '选择要切换的标签页', stopped: '已停止显示回复。', missing: '标签已关闭', two: '请至少选择两个标签', close: '关闭'
+} : {
+  intro: 'Chat, switch tabs, or compare terminals.', list: 'List all tabs', create: 'New local tab',
+  compare: 'Compare tabs', question: 'Compare the attached tabs. Identify key differences and likely errors.', attach: 'Add tabs',
+  reset: 'New chat', prompt: 'Ask termBot or type “switch to tab 2”', send: 'Send', stop: 'Stop displaying',
+  model: 'MuseTerm AI', settings: 'Set up AI', pick: 'Attach up to 4 tabs', done: 'Done', remove: 'Remove all',
+  note: 'No terminal attached · You press Return to run', sharing: 'Sending shares redacted screen and recent command excerpts with the model.',
+  empty: 'No open tabs', local: 'Local', moved: 'Switched to ', created: 'Opened ', waiting: 'Thinking…',
+  aiError: 'Check your MuseTerm AI settings and network. Local tab actions are still available.',
+  stale: 'Target unavailable. Check your tab selection and try again.', review: 'Review & fill…', filled: 'Filled. Review and press Return in the terminal.', declined: 'Fill cancelled.',
+  choose: 'Select a tab to switch to', stopped: 'Stopped displaying the reply.', missing: 'Closed tab', two: 'Choose at least two tabs', close: 'Close'
+}
+const $ = selector => document.querySelector(selector)
+const input = $('textarea')
+const send = $('#send')
+const picker = $('#picker')
+const selected = new Map()
+let tabs = []
+let reply
+let reviewing = false
+let comparing = false
+const paths = {
+  terminal:'M4 5h16v14H4z M8 9l3 3-3 3m5 0h3', reset:'M11 5H5v14h14v-6M10 14l1-4 8-8 3 3-8 8z',
+  arrow:'M6 12h12m-5-5 5 5-5 5', list:'M3 6h2m4 0h12M3 12h2m4 0h12M3 18h2m4 0h12',
+  create:'M4 4h16v16H4zM8 12h8m-4-4v8', compare:'M3 5h7v14H3zM14 5h7v14h-7z',
+  attach:'M12 5v14M5 12h14', close:'M6 6l12 12M6 18L18 6', up:'M12 20V4m-7 7 7-7 7 7',
+  stop:'M6 6h12v12H6z', check:'M4 12l5 5L20 6', bot:'M4 6h16v13H4zM12 3v3M9 11v3m6-3v3M2 11v3m20-3v3'
+}
+function icon(name, size = 17) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  const path = document.createElementNS(svg.namespaceURI, 'path')
+  path.setAttribute('d', paths[name])
+  for (const [key, value] of Object.entries({ width:size, height:size, viewBox:'0 0 24 24', fill:name === 'stop' ? 'currentColor' : 'none',
+    stroke:'currentColor', 'stroke-width':1.8, 'stroke-linecap':'round', 'stroke-linejoin':'round', 'aria-hidden':true })) svg.setAttribute(key, value)
+  svg.append(path)
+  return svg
+}
+function el(tag, cls, text) {
+  const node = document.createElement(tag)
+  if (cls) node.className = cls
+  if (text) node.textContent = text
+  return node
+}
+function label(button, text) {
+  button.title = text
+  button.setAttribute('aria-label', text)
+}
+const post = (type, fields = {}) => host.postMessage({ type, ...fields })
+const nameOf = tab => '#' + tab.shortID + ' · ' + tab.title
+const scroll = () => { $('main').scrollTop = $('main').scrollHeight }
+function controls() {
+  send.disabled = reviewing || (!reply && !input.value.trim())
+  send.replaceChildren(icon(reply ? 'stop' : 'up', 19))
+  label(send, reply ? t.stop : t.send)
+  $('#attach').disabled = !!reply || reviewing
+  $('#reset').disabled = reviewing
+  $('#current').disabled = !!reply || reviewing
+  document.querySelectorAll('#thread button').forEach(btn => { btn.disabled = !!reply || reviewing })
+}
+function row(tab, picking) {
+  const node = el('button','tab')
+  const kind = tab.targetKind === 'ssh' ? 'SSH' : t.local
+  const checked = selected.has(tab.id)
+  node.append(icon(picking && checked ? 'check' : 'terminal'), el('b','', nameOf(tab)), el('small','',kind + ' · ' + tab.environment))
+  label(node,nameOf(tab))
+  if (picking) {
+    node.setAttribute('aria-pressed', checked)
+    node.disabled = !checked && selected.size >= 4
+    node.onclick = () => {
+      if (checked) selected.delete(tab.id)
+      else selected.set(tab.id, tab)
+      selection()
+    }
+  } else node.onclick = () => {
+    start()
+    post('focus', { id: tab.id })
+  }
+  return node
+}
+function selection() {
+  $('#options').replaceChildren(...tabs.map(tab => row(tab,true)))
+  if (!tabs.length) $('#options').textContent = t.empty
+  $('#done').disabled = comparing && selected.size < 2
+  $('#done').textContent = comparing && selected.size < 2 ? t.two : t.done
+  $('#chips').replaceChildren()
+  let index = 0
+  for (const [id, tab] of selected) {
+    const chip = el('button','chip')
+    const title = tabs.some(t => t.id === id) ? tab.title : t.missing
+    chip.append(el('b','','T' + (++index) + ' · ' + title),icon('close',13))
+    label(chip, nameOf(tab))
+    chip.onclick = () => { selected.delete(id); selection() }
+    $('#chips').append(chip)
+  }
+  $('#note').textContent = selected.size ? t.sharing : t.note
+}
+function openPicker(compare) {
+  comparing = compare
+  picker.hidden = false
+  selection()
+  post('refresh')
+}
+function start() {
+  picker.hidden = true
+  $('#home').hidden = true
+  const container = el('article')
+  const title = el('div','botLabel')
+  title.append(icon('bot'), 'termBot')
+  reply = el('div','text',t.waiting)
+  container.append(title,reply)
+  $('#thread').append(container)
+  controls()
+  scroll()
+}
+function ask(text, ids = [...selected.keys()]) {
+  if (!text || reviewing || reply) return
+  const bubble = el('div','user')
+  if (ids.length) bubble.append(el('small','',ids.map((id,i) => 'T' + (i+1) + ' #' + selected.get(id).shortID).join('  ')))
+  bubble.append(text)
+  $('#thread').append(bubble)
+  start()
+  post('send', { text, ids })
+}
+function finish(text) {
+  if (!reply) start()
+  const node = reply
+  node.textContent = text
+  reply = undefined
+  controls()
+  scroll()
+  return node
+}
+function submit() {
+  if (reply) {
+    post('stop')
+    finish(t.stopped)
+    return
+  }
+  const text = input.value.trim()
+  if (!text || reviewing) return
+  input.value = ''
+  input.style.height = ''
+  ask(text)
+}
+function cardView(card) {
+  const section = el('section','proposal')
+  const button = el('button','',t.review)
+  section.append(el('b','',nameOf(card.target) + ' · ' + card.target.environment),el('pre','',card.command),button)
+  button.dataset.token = String(card.token)
+  button.onclick = () => {
+    reviewing = true
+    controls()
+    post('review', { token:card.token })
+  }
+  return section
+}
+function renderAnswer(message) {
+  const node = finish('')
+  const cards = [...message.cards]
+  for (const [i, chunk] of message.text.split(/^\x60{3}[^\n]*\n([\s\S]*?)^\x60{3} *$/gm).entries()) {
+    if (i % 2) {
+      const card = cards[0]
+      const matched = card?.blockIndex === (i - 1) / 2 && card.command === chunk.trim()
+      node.append(matched ? cardView(cards.shift()) : el('pre','',chunk.trimEnd()))
+    } else {
+      chunk.split(/(\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*)/g).forEach((part, j) => {
+        if (j % 2 === 0) node.append(part)
+        else node.append(part.startsWith('**') ? el('strong','',part.slice(2,-2)) : el('code','',part.slice(1,-1)))
+      })
+    }
+  }
+  scroll()
+}
+host.onMessage(message => {
+  switch (message.type) {
+    case 'tabs':
+      tabs = message.tabs
+      $('#current b').textContent = tabs.find(t => t.isSelected)?.title || t.empty
+      selection()
+      break
+    case 'model':
+      $('#model').textContent = message.configured ? message.name || t.model : t.settings
+      $('#model').title = $('#model').textContent
+      break
+    case 'delta':
+      if (!reply) break
+      if (reply.textContent === t.waiting) reply.textContent = ''
+      reply.append(message.delta)
+      scroll()
+      break
+    case 'list': {
+      const node = finish(message.tabs.length ? t.choose : t.empty)
+      node.append(...message.tabs.map(tab => row(tab,false)))
+      node.scrollIntoView({ block:'start' })
+      break
+    }
+    case 'moved': finish((message.created ? t.created : t.moved) + nameOf(message.tab)); break
+    case 'answer': renderAnswer(message); break
+    case 'error': finish(t[message.code]); break
+    case 'reviewed':
+      reviewing = false
+      $('[data-token="' + message.token + '"]')?.replaceWith(el('div','',t[message.code]))
+      controls()
+      post('refresh')
+      break
+  }
+})
+function refresh() {
+  document.documentElement.classList.toggle('light',host.theme === 'light')
+  post('refresh')
+}
+document.documentElement.lang = zh ? 'zh-Hans' : 'en'
+$('#intro').textContent = t.intro
+$('#current span').append(icon('terminal'))
+$('#current').onclick = () => ask(t.list, [])
+label($('#current'), t.list)
+$('#reset').append(icon('reset'))
+label($('#reset'),t.reset)
+$('#reset').onclick = () => {
+  post('clear')
+  reply = undefined
+  selected.clear()
+  picker.hidden = true
+  $('#thread').replaceChildren()
+  $('#home').hidden = false
+  input.value = ''
+  input.style.height = ''
+  selection()
+  controls()
+  input.focus()
+}
+for (const key of ['list','create','compare']) {
+  const button = el('button')
+  button.append(icon(key,19),t[key],icon('arrow',16))
+  button.onclick = () => key === 'compare' ? openPicker(true) : ask(t[key], [])
+  $('nav').append(button)
+}
+$('#pickerTitle').textContent = t.pick
+$('#dismiss').append(icon('close'))
+label($('#dismiss'),t.close)
+$('#dismiss').onclick = () => { picker.hidden = true }
+$('#detach').textContent = t.remove
+$('#detach').onclick = () => { selected.clear(); selection() }
+$('#done').onclick = () => {
+  picker.hidden = true
+  if (comparing && !input.value) input.value = t.question
+  controls()
+  input.focus()
+}
+$('#attach').append(icon('attach',15),t.attach)
+$('#attach').onclick = () => picker.hidden ? openPicker(false) : picker.hidden = true
+input.placeholder = t.prompt
+label(input, t.prompt)
+input.oninput = () => {
+  input.style.height = 'auto'
+  input.style.height = Math.max(52,input.scrollHeight) + 'px'
+  controls()
+}
+input.onkeydown = event => {
+  if (event.key === 'Enter' && !event.isComposing && !event.shiftKey) {
+    event.preventDefault()
+    if (!reply) submit()
+  }
+}
+document.addEventListener('keydown', event => { if (event.key === 'Escape') picker.hidden = true })
+send.onclick = submit
+host.onFocus(refresh)
+host.onOpen(refresh)
+post('clear')
+controls()
+selection()
+refresh()

@@ -178,17 +178,36 @@ final class TerminalPluginHostBridge {
             PluginCelebrationOverlay.shared.triggerConfetti()
             return ["ok": true]
 
+        case "host.terminal.listTabs", "host.terminal.focusTab", "host.terminal.newTab":
+            try requirePermission("terminal.tabs", on: plugin)
+            guard let workspace, plugin.enabled else { throw unavailableTab }
+            if method == "host.terminal.listTabs" {
+                return ["tabs": workspace.tabs.map { tabSummary($0, in: workspace) }]
+            }
+            if method == "host.terminal.newTab" {
+                return tabSummary(workspace.newTab(), in: workspace)
+            }
+            let target = try requestedTab(params, plugin: plugin)
+            workspace.select(target)
+            return tabSummary(target, in: workspace)
+
         case "host.terminal.getContext":
             try requirePermission("terminal.read_context", on: plugin)
-            return terminalContextPayload()
+            if params["tabID"] != nil {
+                return terminalContextPayload(try requestedTab(params, plugin: plugin))
+            }
+            return terminalContextPayload(workspace?.selectedTab)
 
         case "host.terminal.fill":
             try requirePermission("terminal.fill", on: plugin)
             guard let command = params["command"] as? String else {
                 throw TerminalPluginError.invalidResponse("Missing command")
             }
-            try fillTerminal(command: command, plugin: plugin)
-            return ["ok": true]
+            if params["tabID"] != nil {
+                let target = try requestedTab(params, plugin: plugin)
+                guard target.id == workspace?.selectedID else { throw unavailableTab }
+            }
+            return ["ok": try fillTerminal(command: command, plugin: plugin)]
 
         case "host.playbook.submitDraft":
             try requirePermission("playbook.draft", on: plugin)
@@ -261,16 +280,13 @@ final class TerminalPluginHostBridge {
         }
     }
 
-    func fillTerminal(command: String, plugin: TerminalPlugin) throws {
+    @discardableResult
+    func fillTerminal(command: String, plugin: TerminalPlugin) throws -> Bool {
         guard let workspace else {
             throw TerminalPluginError.failed("No active terminal workspace")
         }
-        let cleaned = command.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty, !cleaned.contains("\n"), !cleaned.contains("\r") else {
-            throw TerminalPluginError.invalidResponse("terminal.fill requires a single-line command without newlines")
-        }
-        try TerminalPluginFill.apply(
-            cleaned,
+        return try TerminalPluginFill.apply(
+            command,
             plugin: plugin,
             in: workspace,
             selectedID: workspace.selectedTab?.id,
@@ -373,8 +389,31 @@ final class TerminalPluginHostBridge {
 
     // MARK: - Redacted Terminal Context
 
-    private func terminalContextPayload() -> [String: Any] {
-        guard let tab = workspace?.selectedTab else {
+    private var unavailableTab: TerminalPluginError {
+        .failed(L10n.string("plugin.tabs.unavailable"))
+    }
+
+    private func requestedTab(_ params: [String: Any], plugin: TerminalPlugin) throws -> TerminalSession {
+        try requirePermission("terminal.tabs", on: plugin)
+        guard plugin.enabled, let raw = params["tabID"] as? String,
+              let id = UUID(uuidString: raw),
+              let tab = workspace?.tabs.first(where: { $0.id == id }) else { throw unavailableTab }
+        return tab
+    }
+
+    private func tabSummary(_ tab: TerminalSession, in workspace: TerminalWorkspace) -> [String: Any] {
+        let kind: String
+        if case .ssh = tab.launchConfiguration { kind = "ssh" } else { kind = "local" }
+        let title = TerminalSecretBoundary.redact(tab.tabTitle)
+            .components(separatedBy: .controlCharacters).joined(separator: " ")
+        return [
+            "id": tab.id.uuidString, "shortID": tab.shortID, "title": String(title.prefix(120)),
+            "targetKind": kind, "environment": tab.environment.rawValue, "isSelected": tab.id == workspace.selectedID
+        ]
+    }
+
+    private func terminalContextPayload(_ tab: TerminalSession?) -> [String: Any] {
+        guard let tab else {
             return ["tab": NSNull()]
         }
         let targetKind: String

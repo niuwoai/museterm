@@ -1326,8 +1326,11 @@ final class TerminalPluginSidecarSession: ObservableObject {
         },
       },
       terminal: {
-        getContext: () => callHost("host.terminal.getContext", {}),
-        fill: (command) => callHost("host.terminal.fill", { command }),
+        listTabs: () => callHost("host.terminal.listTabs"),
+        focusTab: (tabID) => callHost("host.terminal.focusTab", { tabID }),
+        newTab: () => callHost("host.terminal.newTab"),
+        getContext: (tabID) => callHost("host.terminal.getContext", { tabID }),
+        fill: (command, tabID) => callHost("host.terminal.fill", { command, tabID }),
       },
       playbook: {
         submitDraft: (draft) => callHost("host.playbook.submitDraft", { draft }),

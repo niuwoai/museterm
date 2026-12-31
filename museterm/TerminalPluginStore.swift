@@ -24,6 +24,7 @@ final class TerminalPluginStore: ObservableObject {
         "attention.hook",
         "sidecar.panel",
         "ai.chat",
+        "terminal.tabs",
         "terminal.read_context",
         "playbook.draft",
         "paste.history",

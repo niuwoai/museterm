@@ -15,6 +15,7 @@ export const pluginPermissions = [
   "sidecar.panel",
   "ai.chat",
   "terminal.read_context",
+  "terminal.tabs",
   "playbook.draft",
   "storage",
 ] as const
@@ -103,6 +104,15 @@ export interface SidecarChatAction {
   payload?: unknown
 }
 
+export interface SidecarTab {
+  id: string
+  shortID: string
+  title: string
+  targetKind: "local" | "ssh"
+  environment: string
+  isSelected: boolean
+}
+
 export interface SidecarTerminalContext {
   tabID: string
   title: string
@@ -132,8 +142,11 @@ export interface SidecarHostAPI {
     ): Promise<{ text: string; provider: string; model: string }>
   }
   terminal: {
-    getContext(): Promise<SidecarTerminalContext | null>
-    fill(command: string): Promise<{ ok: boolean }>
+    listTabs(): Promise<{ tabs: SidecarTab[] }>
+    focusTab(tabID: string): Promise<SidecarTab>
+    newTab(): Promise<SidecarTab>
+    getContext(tabID?: string): Promise<SidecarTerminalContext | null>
+    fill(command: string, tabID?: string): Promise<{ ok: boolean }>
   }
   playbook: {
     submitDraft(draft: {
