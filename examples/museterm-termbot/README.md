@@ -1,6 +1,6 @@
 # termBot
 
-MuseTerm 的可选侧栏聊天插件。0.4.0 需要 MuseTerm 1.299.0 或更高版本，以及宿主支持的 Bun 或 Node.js。插件本身没有第三方依赖。
+MuseTerm 的可选侧栏聊天插件。0.4.0-rc1 需要 MuseTerm 1.299.0 或更高版本，以及宿主支持的 Bun 或 Node.js。插件本身没有第三方依赖。
 
 ## 上手
 
@@ -22,7 +22,9 @@ MuseTerm 的可选侧栏聊天插件。0.4.0 需要 MuseTerm 1.299.0 或更高�
 
 标签序号按当前窗口排列。重名时可以点击候选项、回复候选序号或短编号。表述有冲突或标签已关闭时，请重新指定目标。点名分析会替换之前的附加项，后续问题沿用输入框显示的标签。输入框里的 T1、T2 代表附加顺序。
 
-在当前对话里，termBot 会记住刚切换或单独分析的标签。调整标签顺序不影响记忆。追问报错、输出或日志时，termBot 会重新读取这个标签的脱敏片段并将它显示为附加项。手动切到其他终端后，请明确指定要分析的标签。重新选择附加项会覆盖原来的关联，移除附加项、清空上下文或新建对话可解除关联。
+在当前对话里，termBot 会记住刚切换或单独分析的标签。调整标签顺序不影响记忆。追问报错、输出或日志时，termBot 会重新读取目标标签的脱敏片段并显示为附加项。移除附加项、清空上下文或新建对话可解除关联。
+
+手动从 A 切到 B 后，问「这里为什么报错了」只分析 B，继续问「那怎么解决」也会沿用 B。如果想接着讨论 A，切换后直接问「刚才那个标签为什么报错了」。只说「看看内容」时，若选中的标签已经变化，termBot 会请你重新指定。手动切换本身不会发送终端内容。
 
 ## 切换模型
 
@@ -40,4 +42,4 @@ MuseTerm 的可选侧栏聊天插件。0.4.0 需要 MuseTerm 1.299.0 或更高�
 
 ## 验证
 
-在仓库根目录运行 `node --test examples/museterm-termbot/test/*.test.js`。本机有 Playwright 和 Chrome 时可运行 `node examples/museterm-termbot/test/ui.cjs`，使用模拟标签和模型测试两种侧栏宽度、主题和语言。预览保存在 `.scratch/termbot-0.4.0/`。
+在仓库根目录运行 `node --test examples/museterm-termbot/test/*.test.js`。本机有 Playwright 和 Chrome 时可运行 `node examples/museterm-termbot/test/ui.cjs`，使用模拟标签和模型测试两种侧栏宽度、主题和语言。预览保存在 `.scratch/termbot-0.4.0-rc1/`。

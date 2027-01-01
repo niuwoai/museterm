@@ -133,7 +133,7 @@ function finishSelection() {
   input.focus()
 }
 function commitTabs() {
-  post('selectionChanged')
+  post('selectionChanged',{ hasSelection:selected.size > 0 })
   if (comparing && selected.size >= 2 && !input.value) input.value = t.question
   if (comparing && selected.size < 2 && input.value === t.question) input.value = ''
   finishSelection()

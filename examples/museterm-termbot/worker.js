@@ -1,4 +1,4 @@
-import { intent, isTabFollowUp, replyTarget } from './tab-intent.js'
+import { intent, followUpReference, replyTarget } from './tab-intent.js'
 
 const maxTabs = 4
 const maxTurns = 5
@@ -58,19 +58,34 @@ export function createTermBot(host) {
   let currentProvider
   let clarification
   let topic
+  let selectedID
+  let unlinkedID
 
-  function remember(tab, tabs) {
+  function remember(chosen, activeID = selectedID) {
     // Keep the identity, never a screen snapshot or a position in the tab bar.
+    const tab = chosen.length === 1 ? chosen[0] : undefined
     topic = tab && {
       id:tab.id, environment:tab.environment, kind:tab.targetKind,
-      selectedID:tabs.find(t => t.isSelected)?.id
+      selectedID:activeID
     }
+    // Removing the last attachment must not immediately attach it again.
+    unlinkedID = chosen.length ? undefined : activeID
   }
 
-  function followUp(tabs) {
-    const live = tabs.find(t => t.id === topic.id)
-    if (!live || live.environment !== topic.environment || live.targetKind !== topic.kind ||
-        tabs.find(t => t.isSelected)?.id !== topic.selectedID) throw Error('Tab changed')
+  function followUp(reference, tabs) {
+    if (!reference) return
+    const live = topic && tabs.find(t => t.id === topic.id)
+    if (topic && (!live || live.environment !== topic.environment || live.targetKind !== topic.kind))
+      throw Error('Tab changed')
+    if (reference === 'here') {
+      const selected = tabs.filter(t => t.isSelected)
+      if (selected.length !== 1) throw Error('No unique selected tab')
+      if (selected[0].id === unlinkedID) return
+      return { type:'inspect', targets:selected }
+    }
+    if (!topic && reference === 'topic') return
+    if (!live || (reference === 'topic' && tabs.find(t => t.isSelected)?.id !== topic.selectedID))
+      throw Error('Tab changed')
     return { type:'inspect', targets:[live] }
   }
 
@@ -100,13 +115,15 @@ export function createTermBot(host) {
   function reset() {
     active = undefined
     clarification = undefined
-    topic = undefined
+    remember([])
     history = []
     pending.clear()
   }
 
   async function snapshot() {
     const { tabs } = await host.terminal.listTabs()
+    selectedID = tabs.find(t => t.isSelected)?.id
+    if (selectedID !== unlinkedID) unlinkedID = undefined
     post({ type: 'tabs', tabs })
     return tabs
   }
@@ -117,7 +134,7 @@ export function createTermBot(host) {
     const tab = action.type === 'new' ? await host.terminal.newTab() : await host.terminal.focusTab(action.id)
     if (active !== job) return
     if (!tab.isSelected || (action.type === 'focus' && tab.id !== action.id)) throw Error('Switch failed')
-    remember(tab,[tab])
+    remember([tab],tab.id)
     post({ type: 'moved', created: action.type === 'new', tab })
     await snapshot()
   }
@@ -146,7 +163,7 @@ export function createTermBot(host) {
     if (selected.size > maxTabs) return post({ type:'error', code:'limit' })
     const chosen = [...selected].map(id => tabs.find(t => t.id === id))
     if (chosen.some(t => !t)) throw Error('Tab changed')
-    remember(chosen.length === 1 ? chosen[0] : undefined,tabs)
+    remember(chosen)
     post({ type:'context', tabs:chosen, moved:action.focus })
   }
 
@@ -194,7 +211,7 @@ export function createTermBot(host) {
       clarification = undefined
     }
     let action = intent(text,tabs,message.ids)
-    if (!action && topic && isTabFollowUp(text)) action = followUp(tabs)
+    if (!action) action = followUp(followUpReference(text),tabs)
     return { message:{...message,text}, action }
   }
 
@@ -233,7 +250,7 @@ export function createTermBot(host) {
     })))
     if (active !== job) return
     if (action) {
-      remember(chosen.length === 1 ? chosen[0] : undefined,tabs)
+      remember(chosen,tabs.find(t => t.isSelected)?.id)
       post({ type:'context', tabs:chosen, moved:action.focus, analyzing:true })
     }
     const key = JSON.stringify([override.provider || currentProvider, ids, targets.map(t => [t.id, t.environment])])
@@ -279,7 +296,11 @@ export function createTermBot(host) {
       try {
         switch (message?.type) {
           case 'clear': reset(); break
-          case 'selectionChanged': topic = undefined; clarification = undefined; break
+          case 'selectionChanged':
+            topic = undefined
+            unlinkedID = message.hasSelection ? undefined : selectedID
+            clarification = undefined
+            break
           case 'stop': active = undefined; break
           case 'refresh': {
             await snapshot()

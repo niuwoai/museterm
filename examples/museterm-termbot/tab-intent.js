@@ -109,19 +109,28 @@ export function replyTarget(text, candidates) {
 
 // A remembered tab is not permission to sample every message. Only infer it
 // for terminal follow-ups, after resolving explicit commands and references.
-export function isTabFollowUp(text) {
+export function followUpReference(text) {
   const value = text.trim().replace(/[。！!？?.]+$/, '')
     .replace(/^(?:好的?|对|嗯|那|所以|然后)[，, ]*/,'')
     .replace(/^(?:你)?(?:请问|请|麻烦|能不能|可以)?(?:帮我|给我)?(?:再)?\s*/,'')
-  if (/[「」“”"<>\\\n\r]|不要|别看|不用|无需|不需要|禁止|do not|don't|without/i.test(value)) return false
-  if (value.match(reference) || /标签|终端|\btabs?\b/i.test(value)) return false
+  if (/[「」“”"<>\\\n\r]|不要|别看|不用|无需|不需要|禁止|do not|don't|without/i.test(value)) return
+  if (value.match(reference)) return
+  const previous = /^(?:查看|看看|看一下|看下|分析|解释)?(?:刚才|刚刚|之前)(?:讨论的|说的|的)?那个(?:标签页?|终端)/
+  if (previous.test(value) && (content.test(value) || /出错|失败|怎么修|怎么解决/.test(value))) return 'previous'
+  if (/标签|终端|\btabs?\b/i.test(value)) return
+  if (/^(?:what went wrong|why did (?:this|it) fail) here$/i.test(value)) return 'here'
+  if (!isTerminalQuestion(value)) return
+  return /^(?:看看|看下|看一下|分析一下|解释一下|查看|分析|总结)?(?:这里|这儿|这边)/.test(value) ? 'here' : 'topic'
+}
+
+function isTerminalQuestion(value) {
   if (/^(?:看看|看一下|看下|查看|分析|总结)(?:一下)?(?:它的|里面的|里面|这里的)?(?:内容|输出|报错|日志|屏幕)$/.test(value)) return true
   const issue = /报错|出错|错误|异常|失败|不成功|卡住|没反应|超时|连不上|崩溃|输出|日志|警告|退出码|不工作/
   const pointer = /^(?:看看|看下|看一下|分析一下|解释一下)?(?:这里|这儿|这边|这个|这次|刚才|刚刚|它|上面|里面|现在)/
   if (pointer.test(value)) return issue.test(value) || /怎么了|什么情况|什么问题|怎么修|怎么解决|怎么处理|怎么改/.test(value)
   if (/^(?:为什么|怎么|为啥|咋)(?:又|会|还是|一直|突然)?(?:报错|出错|失败|卡住|连不上|超时)/.test(value)) return true
   if (/^(?:怎么|如何)(?:修复|解决|排查|处理)(?:这个|刚才的)?(?:错误|报错|问题|异常)?$/.test(value)) return true
-  return /^(?:why (?:did|does|is|has) (?:this|it|that)\b.*(?:fail|error|crash|hang|stuck|time out)|what (?:went wrong here|does (?:this|that) (?:error|output|warning) mean)|how (?:do|can) I fix (?:this|it|that)|(?:show|check|explain) (?:the |this )?(?:output|logs?|error))$/i.test(value)
+  return /^(?:why (?:did|does|is|has) (?:this|it|that)\b.*(?:fail|error|crash|hang|stuck|time out)|what does (?:this|that) (?:error|output|warning) mean|how (?:do|can) I fix (?:this|it|that)|(?:show|check|explain) (?:the |this )?(?:output|logs?|error))$/i.test(value)
 }
 
 function inspectionIntent(value,tabs,ids) {

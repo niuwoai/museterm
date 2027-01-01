@@ -83,7 +83,69 @@ test('a switch alone does not share samples for unrelated or quoted questions', 
   assert.deepEqual(f.reads,[])
 })
 
-for (const change of ['closed','replaced','environment','kind','manual switch']) {
+test('here follows a manual switch, replaces old chips and isolates history', async () => {
+  const f = fixture()
+  await f.send('切到第二个标签页')
+  await f.send('看看日志')
+  await f.host.terminal.focusTab('id-2')
+  await f.run({type:'refresh'})
+  assert.deepEqual(f.reads,['id-1'])
+  await f.send('这里为什么报错了？',context(f))
+  assert.deepEqual(context(f),['id-2'])
+  assert.deepEqual(f.reads,['id-1','id-2'])
+  const messages = f.requests.at(-1).messages
+  assert.equal(messages.length,2)
+  assert.match(messages[0].content,/sample-id-2/)
+  assert.doesNotMatch(JSON.stringify(messages),/sample-id-1|看看日志/)
+  await f.send('怎么解决？')
+  assert.deepEqual(f.reads,['id-1','id-2','id-2'])
+  assert.equal(selected(f),'id-2')
+  assert.deepEqual(f.fills,[])
+})
+
+test('the last discussed tab remains addressable after a manual switch and reorder', async () => {
+  const f = fixture()
+  await f.send('切到第三个标签页')
+  f.tabs.shift()
+  await f.host.terminal.focusTab('id-1')
+  await f.send('刚才那个标签页为什么报错了？')
+  assert.deepEqual(f.reads,['id-2'])
+  assert.equal(selected(f),'id-1')
+  await f.send('这里为什么报错了')
+  assert.deepEqual(f.reads,['id-2','id-1'])
+})
+
+test('here also works before a chat-driven switch and after clearing then switching', async () => {
+  const f = fixture()
+  await f.host.terminal.focusTab('id-2')
+  await f.send('这里为什么报错了')
+  await f.send('清空上下文')
+  await f.host.terminal.focusTab('id-1')
+  await f.send('What went wrong here?')
+  assert.deepEqual(f.reads,['id-2','id-1'])
+})
+
+test('here rejects a missing or ambiguous active tab instead of reading old attachments', async () => {
+  const f = fixture()
+  await f.send('切到第二个标签页')
+  for (const state of [false,true]) {
+    f.tabs.forEach(tab => { tab.isSelected = state })
+    await f.send('这里为什么报错了',['id-1'])
+    assert.equal(f.events.at(-1).code,'stale')
+  }
+  assert.equal(f.reads.length + f.requests.length,0)
+})
+
+test('a vague question does not pick a side after a manual switch', async () => {
+  const f = fixture()
+  await f.send('切到第二个标签页')
+  await f.host.terminal.focusTab('id-2')
+  await f.send('这个错误是什么意思？')
+  assert.equal(f.events.at(-1).code,'stale')
+  assert.equal(f.reads.length + f.requests.length,0)
+})
+
+for (const change of ['closed','replaced','environment','kind']) {
   test('no fallback on an ambiguous follow-up after ' + change, async () => {
     const f = fixture()
     await f.send('切到第二个标签页')
@@ -91,7 +153,6 @@ for (const change of ['closed','replaced','environment','kind','manual switch'])
     if (change === 'replaced') f.tabs[1].id = 'replacement'
     if (change === 'environment') f.tabs[1].environment = 'production'
     if (change === 'kind') f.tabs[1].targetKind = 'local'
-    if (change === 'manual switch') await f.host.terminal.focusTab('id-2')
     await f.send('这里为什么报错了')
     assert.equal(f.events.at(-1).code,'stale')
     assert.equal(f.reads.length + f.requests.length,0)
