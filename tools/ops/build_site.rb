@@ -24,7 +24,7 @@ def test_links(file)
 end
 
 # Package only the public preview, never customer reports or local configuration.
-files = %w[ops.html pricing.html demo.html report.html policies.html icon.png site.js demo.js calculators.js screen.css]
+files = %w[ops.html pricing.html demo.html report.html policies.html icon.png site.js demo.js calculators.js screen.css tool-engine.js regex-worker.js tools.js tools.css]
 source = File.expand_path("../../docs/ops/demo", __dir__)
 media = File.expand_path("../../media", source)
 abort "Usage: ruby tools/ops/build_site.rb NEW_DIRECTORY [--creem-test CATALOG]" unless
@@ -41,6 +41,15 @@ Dir.mkdir(destination)
 FileUtils.cp(paths, destination)
 File.write(File.join(destination, "index.html"), home)
 SitePages.build(destination, home)
+kit = File.expand_path("../../distribution/museterm-agents", __dir__)
+entries = %w[README.md prompts.md examples/codex.toml examples/mcp.json check.rb
+             museterm-readonly/SKILL.md museterm-readonly/agents/openai.yaml]
+entries.each do |entry|
+  file = File.join(kit, entry)
+  abort "Invalid starter kit source" unless File.file?(file) && File.realpath(file) == file
+end
+archive = File.join(destination, "museterm-agents.zip")
+system("zip", "-q", "-X", archive, *entries, chdir: kit, exception: true)
 if links
   script = File.join(destination, "site.js")
   File.write(script, "window.creemTestLinks = #{JSON.generate(links)};\n" + File.read(script))

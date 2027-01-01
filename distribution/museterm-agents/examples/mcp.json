@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "museterm": {
+      "command": "/Users/REPLACE_ME/.local/bin/museterm",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

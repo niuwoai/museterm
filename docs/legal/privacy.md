@@ -1,7 +1,7 @@
 ---
 title: Privacy Policy
 order: 1
-updated: December 31, 2026
+updated: January 1, 2027
 description: What stays on your Mac, which services receive data, and how to manage or delete it.
 ---
 ## Who operates MuseTerm
@@ -14,7 +14,7 @@ MuseTerm 和 some.im 均由**杭州若然科技有限公司**运营。客户端�
 
 - **Mac installation and usage statistics.** We operate both MuseTerm and some.im. Our service at og.niuwoai.com receives statistics directly from your Mac after you opt in. We process and access these statistics in mainland China, including the gateway, logs and backups. If you use MuseTerm elsewhere, your Mac sends the events to China.
 - **Website hosting and downloads.** Railway serves website requests. The download host at img.niuwoai.com delivers Mac installers. These requests include network information such as your IP address.
-- **Website analytics.** Google Analytics receives browser events only if you allow it on this site. It does not receive the Mac installation ID.
+- **Website analytics.** We use Google Analytics and our own Umami server only with your permission. Neither receives the Mac installation ID.
 - **Support.** Cloudflare routes email sent to our support address. Your email provider and ours process the sender address, message and any attachments to deliver your request.
 
 The location described for Mac installation and usage statistics does not apply to the website, email or services you configure yourself.
@@ -27,9 +27,11 @@ The demo reads an imported snapshot in browser memory. It does not upload it or 
 
 ## Optional website analytics
 
-If you select **Allow**, we load Google Analytics on public pages at museterm.app to measure visits and engagement. Google receives the page title and canonical page address, usage events, browser and device information, cookie identifiers and network information such as your IP address. We exclude URL query strings and fragments from the reported page address. We do not enable advertising features or load Analytics on the interactive demo or sample report.
+If you select **Allow**, we measure visits and Mac download clicks with Google Analytics and self-hosted Umami on eligible pages at museterm.app. Google receives the page title and canonical page address, usage events, browser and device information, cookie identifiers and network information such as your IP address. We exclude URL query strings and fragments from the reported page address. We do not enable advertising features or load Analytics on the interactive demo or sample report.
 
-Select **Decline** to use the site without analytics. We store your choice in this browser when possible. Analytics cookies have a lifetime of 180 days that can renew on visits. Open **Cookie settings** at the bottom of this page to change your choice. Declining stops future measurement and removes our analytics cookies. It does not erase previously collected data. See [how Google processes partner site data](https://policies.google.com/technologies/partner-sites).
+Our Umami server at stats.niuwoai.com receives the canonical page path, site name, an optional referring origin and the download event name when you click a Mac installer link. Requests include network and browser information such as IP address and user agent. We do not send query strings, fragments, form values or an individual user ID to Umami. Our Umami integration sets no cookies. We exclude the developer tools, agent kit pages, interactive demo and sample report from both services.
+
+Select **Decline** to use the site without analytics. We store your choice in this browser when possible. Google Analytics cookies have a lifetime of 180 days that can renew on visits. Open **Cookie settings** at the bottom of this page to change your choice. Declining stops future measurement by both services and removes our analytics cookies. It does not erase previously collected data. See [how Google processes partner site data](https://policies.google.com/technologies/partner-sites).
 
 With your permission, we count clicks on the Mac download link. A click cannot tell us whether you installed the app. For referrals from 83d.me, willdeep.com, torows.com, some.im, GitHub, Google.com and Bing.com, we pass only the referring site’s origin when available. We omit its path, query and fragment. The calculators run locally without analytics or form submission.
 

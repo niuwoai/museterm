@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
-  <title>MuseTerm for Mac | SSH Terminal for Claude Code and Codex</title>
-  <meta name="description" content="Download MuseTerm, a free native terminal for macOS 13+. Manage SSH hosts, transfer files and see when Claude Code or Codex needs your input.">
-  <meta property="og:title" content="MuseTerm for Mac | SSH Terminal for Claude Code and Codex">
-  <meta property="og:description" content="Download MuseTerm, a free native terminal for macOS 13+. Manage SSH hosts, transfer files and see when Claude Code or Codex needs your input.">
+  <title>MuseTerm for Mac | SSH Terminal with termBot AI Chat</title>
+  <meta name="description" content="Download MuseTerm for Mac. Chat with termBot to switch terminal tabs and compare SSH output. Follow Claude Code and Codex sessions in one native macOS app.">
+  <meta property="og:title" content="MuseTerm for Mac | SSH Terminal with termBot AI Chat">
+  <meta property="og:description" content="Download MuseTerm for Mac. Chat with termBot to switch terminal tabs and compare SSH output. Follow Claude Code and Codex sessions in one native macOS app.">
   <meta property="og:type" content="website">
   <link rel="icon" href="icon.png">
   <link rel="stylesheet" href="screen.css">
@@ -18,7 +18,7 @@
 <a class="skip" href="#main">Skip to content</a>
 <header class="mast"><div class="wrap">
   <a class="brand" href="index.html"><img alt="" width="38" height="38" src="icon.png">MuseTerm</a>
-  <nav id="navigation" aria-label="Main"><a href="index.html" aria-current="page">Overview</a><a href="#features">Features</a><a href="ops.html">MuseTerm Ops</a><a href="pricing.html">Pricing</a><a href="help.html">Help</a></nav>
+  <nav id="navigation" aria-label="Main"><a href="index.html" aria-current="page">Overview</a><a href="help-termbot.html">termBot</a><a href="#features">Features</a><a href="ops.html">MuseTerm Ops</a><a href="pricing.html">Pricing</a><a href="help.html">Help</a></nav>
   <a class="btn small" href="help-start.html">Get started <i data-icon="arrow"></i></a>
   <button class="menu" aria-expanded="false" aria-controls="navigation" aria-label="Toggle navigation"><i data-icon="menu"></i></button>
 </div></header>
@@ -26,26 +26,69 @@
 <section class="hero">
   <div class="landscape" aria-hidden="true"></div>
   <div class="wrap">
-    <p class="eyebrow"><span class="signal"></span> MuseTerm for macOS</p>
-    <h1>A Mac terminal for<br><em>AI agents and SSH.</em></h1>
-    <p class="lead">See which Claude Code or Codex tab needs your input. Connect to a server, transfer files and take back the keyboard from an agent in the same Mac app.</p>
+    <p class="eyebrow"><span class="signal"></span> MuseTerm for macOS · Meet termBot</p>
+    <h1>Chat with your<br><em>terminal tabs.</em></h1>
+    <p class="lead">Ask termBot to find a failing command, explain an error or compare up to four tabs. Work with SSH, Claude Code and Codex in one Mac terminal.</p>
     <div class="actions">
       <a class="btn primary" href="https://img.niuwoai.com/mac-apps/MuseTerm-1.303.0.dmg"><i data-icon="download"></i>Download for Mac</a>
-      <a class="btn outline" href="#tour" id="watch"><i data-icon="play"></i>Watch the demo · 24s</a>
+      <a class="btn outline" href="#termbot">Try the termBot demo ↓</a>
     </div>
-    <p class="note">Free download · v1.303.0 · macOS 13 or later · Includes the Ops preview</p>
-    <figure class="terminalShot">
-      <img src="../../media/museterm-overview-en.png" width="2240" height="1360" alt="MuseTerm on Mac with the Atlas project open and three routing tests passing">
-    </figure>
+    <p class="note">Free download · v1.303.0 · macOS 13 or later · Optional AI plugin</p>
+    <section id="termbot" class="botDemo" aria-label="Interactive termBot example">
+      <div class="botBar">
+        <span class="lights" aria-hidden="true"></span>
+        <span>termBot · Sample session</span>
+        <div class="botSteps" role="group" aria-label="Choose a sample prompt" hidden>
+          <button type="button" aria-pressed="false" data-example="switch">Switch tabs</button>
+          <button type="button" aria-pressed="true" data-example="explain">Explain an error</button>
+          <button type="button" aria-pressed="false" data-example="compare">Compare tabs</button>
+        </div>
+      </div>
+      <div class="botScene">
+        <div class="botShell">
+          <div class="botTabs"><span>1 · API</span><span class="botCurrent">2 · Web</span></div>
+          <pre class="botWeb"><span>$</span> npm run dev
+<span>›</span> Starting web server on port 3000
+<b>Error: listen EADDRINUSE</b>
+  127.0.0.1:3000</pre>
+          <pre class="botApi" hidden><span>$</span> npm start
+<span>✓</span> API listening on 127.0.0.1:3000</pre>
+        </div>
+        <div class="botChat" aria-live="polite" aria-atomic="true">
+          <p class="botQuestion">What went wrong here?</p>
+          <strong>termBot</strong>
+          <p class="botAnswer">The web server can’t start because port 3000 is already in use. Check the API tab to see what’s listening there.</p>
+        </div>
+      </div>
+    </section>
+    <div class="botBelow">
+      <span>Sample output only. No terminal or AI connection.</span>
+      <a href="help-termbot.html">Set up termBot on Mac →</a>
+    </div>
+  </div>
+</section>
+<section class="wrap botIntro">
+  <div>
+    <p class="kicker">termBot · AI terminal assistant</p>
+    <h2>“What went wrong <em>here?</em>”</h2>
+  </div>
+  <div>
+    <p>Switch to another tab by hand and “here” follows you. Ask about the previous tab and termBot remembers it by ID, even if the tabs have moved.</p>
+    <p>Choose your model and review the tabs you share. Confirm a suggested command to fill it in, then press Return yourself to run it.</p>
+    <a class="textLink" href="help-termbot.html">Read the termBot guide →</a>
   </div>
 </section>
 <section class="wrap features" id="features">
   <p class="kicker">Inside MuseTerm</p>
   <h2>From a local shell to a remote server</h2>
+  <figure class="terminalShot">
+      <img src="../../media/museterm-overview-en.png" width="2240" height="1360" alt="MuseTerm on Mac with the Atlas project open and three routing tests passing">
+  </figure>
   <div class="resources">
-    <a href="help-compare.html">Compare Mac terminals</a>
+    <a href="#tour" id="watch"><i data-icon="play"></i>Watch the MCP demo · 24s</a><a href="help-compare.html">Compare Mac terminals</a>
     <a href="help-codex.html">Set up Codex</a>
-    <a href="help-tools.html">Free server calculators</a>
+    <a href="tools.html">Free developer tools</a>
+    <a href="agents.html">Agent starter kit</a>
   </div>
   <div class="three">
     <article><i data-icon="window"></i><h3>Find the tab that needs you</h3><p>See which Claude Code, Codex or WillDeep session is running, waiting for approval or finished. Switch straight to the prompt.</p><a href="help-claude-code.html">Connect Claude Code over MCP</a></article>
@@ -81,6 +124,7 @@
 <section class="wrap faq" id="faq">
   <div><p class="kicker">Getting started</p><h2>Common questions</h2></div>
   <div>
+    <details><summary>What does termBot share with my AI provider?</summary><p>Switching tabs alone stays local. When you ask about terminal output, MuseTerm sends redacted snippets to your chosen model. Redaction can miss secrets, so check the selected tabs before asking. <a href="help-termbot.html">See what gets shared</a>.</p></details>
     <details><summary>Can I forward a remote service to my Mac?</summary><p>Yes. Add a local forward to an SSH profile and connect. See the <a href="help-port-forwarding.html">worked example for a remote web app</a>.</p></details>
     <details open><summary>Can I use MuseTerm without an AI agent?</summary><p>Yes. Open local shells, connect to SSH hosts, transfer files and use recorded shortcuts independently of any agent.</p></details>
     <details><summary>Can an agent type into my terminal?</summary><p>Agent write access through MCP is off by default. Pair a client and grant access to let it take over a tab. Unlocking returns keyboard control to you while running commands continue.</p></details>
@@ -93,8 +137,8 @@
   <a class="brand" href="index.html"><img alt="" width="38" height="38" src="icon.png">MuseTerm</a>
   <nav aria-label="Footer"><a href="ops.html">MuseTerm Ops</a><a href="pricing.html">Pricing</a><a href="help.html">Help</a><a href="privacy.html">Privacy</a><a href="terms.html">Terms</a><a href="refunds.html">Refunds</a></nav>
   <a class="support" href="mailto:support@museterm.app">support@museterm.app</a>
-  <div class="resources"><a href="help-start-ja.html" lang="ja">日本語ガイド</a><a href="help-start-de.html" lang="de">Anleitung auf Deutsch</a></div>
-  <div class="legalLine"><small>MuseTerm · 1.303.0</small><a href="https://creem.io/portal/login">Manage billing or cancel</a></div>
+  <div class="resources"><a href="tools.html">Developer tools</a><a href="agents.html">Agent kit</a><a href="help-start.html">Installation guide</a></div>
+  <div class="legalLine"><small>MuseTerm · 1.305.0</small><a href="https://creem.io/portal/login">Manage billing or cancel</a></div>
 </div></footer>
 </body>
 </html>
