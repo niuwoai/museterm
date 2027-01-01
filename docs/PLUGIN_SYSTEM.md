@@ -297,6 +297,36 @@ AGY 优化器在主仓保留内置副本，并与独立插件仓同步。索引�
 - 不让插件读取应用里的模型 API Key 或密钥库明文。
 - 不做项目仓库级 `.museterm/` 自动加载。
 
+## 侧栏标题栏
+
+宿主统一在右上角提供分离或停靠、更多操作和关闭按钮，插件无需重复绘制。带后台进程的面板可在「···」菜单中查看日志、重启插件。重启会丢失进程中尚未持久化的状态。纯网页面板仅提供「重新加载页面」。原生聊天面板在菜单底部另有「清空对话」。
+
+从 1.301.0 开始，点击「在独立窗口中打开」将当前插件面板移出右侧栏。每个面板只有一个实例，重复点击侧栏入口会激活已有窗口。在独立窗口内点击「放回右侧栏」可返回主窗口。关闭按钮直接关闭面板，不执行停靠。分离和停靠复用同一视图，保留当前会话、页面及草稿，不触发额外的关闭和打开事件。独立窗口分别报告可见性和焦点，无需新增清单权限。
+
+## 侧栏选择器交互规范
+
+用户选定一项后立即应用选择，收起弹窗并把焦点还给输入框，不增加「完成」步骤。需要多项时，保留已选项，允许重新打开选择器继续添加。选择器外应能查看和移除已选项。鼠标和键盘选择采用相同行为。
+
+切换服务商是筛选模型的中间步骤，选定模型后收起整个菜单。选择操作保留已有草稿，不自动发送消息。涉及终端写入的安全确认仍需单独完成。
+
+## 从侧栏查询模型
+
+MuseTerm 1.300.0 起，已启用且获得 `ai.chat` 权限的插件可在 Worker 中调用 `await host.ai.listModels(provider)`，返回 `{ models: string[] }`。通过 `host.ai.listProviders()` 获取服务商 ID。老版本宿主可先判断 `host.ai.listModels` 是否存在。服务商不支持列出模型或查询失败时允许用户填写 ID。向 `host.ai.streamChat` 同时传入 `provider` 和 `model` 可指定本次请求的模型，不改变全局设置。
+
+## 从侧栏管理标签
+
+从 MuseTerm 1.299.0 和插件 SDK 0.4.0 开始，已启用的侧栏 Worker 可以通过以下接口操作当前窗口。参考 [termBot](../examples/museterm-termbot/README.md)。
+
+| Worker 接口 | 所需权限 | 行为 |
+| --- | --- | --- |
+| `host.terminal.listTabs()` | `terminal.tabs` | 返回 `{ tabs }`，每项含完整 UUID、短编号、脱敏标题、类型、环境和选中状态 |
+| `host.terminal.newTab()` | `terminal.tabs` | 使用默认配置创建本地标签并返回摘要 |
+| `host.terminal.focusTab(tabID)` | `terminal.tabs` | 按完整 UUID 切换，返回标签摘要 |
+| `host.terminal.getContext(tabID)` | `terminal.read_context`，指定 UUID 时另需 `terminal.tabs` | 读取脱敏上下文，不切换焦点 |
+| `host.terminal.fill(command, tabID)` | `terminal.fill`，指定 UUID 时另需 `terminal.tabs` | 目标必须已选中。原生确认后填入，不附加回车。取消返回 `{ ok: false }` |
+
+省略可选 UUID 时沿用当前标签。传入无效或已关闭的 UUID 时请求失败，不回退到当前标签。把用户选中的标签和建议命令绑定在 Worker 内，勿将终端输出或模型回复当作控制消息。WebView 本身没有通用终端 RPC 权限。
+
 ## 从命令打开右侧面板
 
 MuseTerm 1.281.0 起，已启用的插件可通过 `sidecar.panel` 权限控制自己在 `sidecarPanels` 中声明的面板。命令还需 `palette` 权限。即使尚未启动面板 Worker，命令也可以直接返回下列结果。

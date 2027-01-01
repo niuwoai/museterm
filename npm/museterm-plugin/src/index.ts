@@ -10,6 +10,7 @@ export {
 } from "./manifest.js"
 
 export type {
+  SidecarTab,
   AgentScreenKind,
   CheckPluginPackageOptions,
   LocalizedText,

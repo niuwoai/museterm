@@ -50,6 +50,18 @@ final class TerminalPluginHostBridge {
             try requirePermission("ai.chat", on: plugin)
             return listProvidersPayload()
 
+        case "host.ai.listModels":
+            try requirePermission("ai.chat", on: plugin)
+            guard plugin.enabled, let preferences, let raw = params["provider"] as? String,
+                  let provider = AIProviderKind(rawValue: raw) else {
+                throw TerminalPluginError.invalidResponse("Invalid AI provider")
+            }
+            let discovery = try modelDiscovery(provider, preferences: preferences)
+            let names = try await discovery.fetch()
+            let choice = AICommandModelChoice(provider: provider,
+                model: provider == preferences.aiProvider ? preferences.aiModel : "")
+            return ["models": choice.models(discovered: names)]
+
         case "host.ai.streamChat":
             try requirePermission("ai.chat", on: plugin)
             guard let session else {
@@ -178,17 +190,36 @@ final class TerminalPluginHostBridge {
             PluginCelebrationOverlay.shared.triggerConfetti()
             return ["ok": true]
 
+        case "host.terminal.listTabs", "host.terminal.focusTab", "host.terminal.newTab":
+            try requirePermission("terminal.tabs", on: plugin)
+            guard let workspace, plugin.enabled else { throw unavailableTab }
+            if method == "host.terminal.listTabs" {
+                return ["tabs": workspace.tabs.map { tabSummary($0, in: workspace) }]
+            }
+            if method == "host.terminal.newTab" {
+                return tabSummary(workspace.newTab(), in: workspace)
+            }
+            let target = try requestedTab(params, plugin: plugin)
+            workspace.select(target)
+            return tabSummary(target, in: workspace)
+
         case "host.terminal.getContext":
             try requirePermission("terminal.read_context", on: plugin)
-            return terminalContextPayload()
+            if params["tabID"] != nil {
+                return terminalContextPayload(try requestedTab(params, plugin: plugin))
+            }
+            return terminalContextPayload(workspace?.selectedTab)
 
         case "host.terminal.fill":
             try requirePermission("terminal.fill", on: plugin)
             guard let command = params["command"] as? String else {
                 throw TerminalPluginError.invalidResponse("Missing command")
             }
-            try fillTerminal(command: command, plugin: plugin)
-            return ["ok": true]
+            if params["tabID"] != nil {
+                let target = try requestedTab(params, plugin: plugin)
+                guard target.id == workspace?.selectedID else { throw unavailableTab }
+            }
+            return ["ok": try fillTerminal(command: command, plugin: plugin)]
 
         case "host.playbook.submitDraft":
             try requirePermission("playbook.draft", on: plugin)
@@ -261,16 +292,13 @@ final class TerminalPluginHostBridge {
         }
     }
 
-    func fillTerminal(command: String, plugin: TerminalPlugin) throws {
+    @discardableResult
+    func fillTerminal(command: String, plugin: TerminalPlugin) throws -> Bool {
         guard let workspace else {
             throw TerminalPluginError.failed("No active terminal workspace")
         }
-        let cleaned = command.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty, !cleaned.contains("\n"), !cleaned.contains("\r") else {
-            throw TerminalPluginError.invalidResponse("terminal.fill requires a single-line command without newlines")
-        }
-        try TerminalPluginFill.apply(
-            cleaned,
+        return try TerminalPluginFill.apply(
+            command,
             plugin: plugin,
             in: workspace,
             selectedID: workspace.selectedTab?.id,
@@ -280,18 +308,29 @@ final class TerminalPluginHostBridge {
 
     // MARK: - AI Provider Proxy (zero API key exposure)
 
+    private func modelDiscovery(_ provider: AIProviderKind, preferences: TerminalPreferences) throws -> AIModelDiscovery {
+        let base = provider == preferences.aiProvider ? preferences.aiBaseURL : provider.defaultBaseURL
+        let url = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !url.isEmpty else { throw AIExplainError.missingBaseURL }
+        let saved = preferences.loadAIAPIKey(for: provider)
+        let key = saved.isEmpty && provider == .magpie ? AIProviderKind.magpieLocalGatewayAPIKey : saved
+        guard provider.isLocalProvider || !key.isEmpty else { throw AIExplainError.missingAPIKey(provider.name) }
+        return AIModelDiscovery(provider: provider, baseURL: url, apiKey: key)
+    }
+
     private func listProvidersPayload() -> [String: Any] {
         guard let preferences else {
             return ["current": ["provider": "", "model": ""], "providers": []]
         }
         let providers: [[String: Any]] = AIProviderKind.allCases.map { kind in
             let hasKey = kind.isLocalProvider || !preferences.loadAIAPIKey(for: kind).isEmpty
+            let base = kind == preferences.aiProvider ? preferences.aiBaseURL : kind.defaultBaseURL
             return [
                 "id": kind.rawValue,
                 "name": kind.name,
                 "defaultModel": kind.defaultModel,
                 "isLocal": kind.isLocalProvider,
-                "configured": hasKey,
+                "configured": hasKey && !base.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             ]
         }
         return [
@@ -315,13 +354,13 @@ final class TerminalPluginHostBridge {
         let modelRaw = (params["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let config: AIExplainClient.Configuration
-        if let providerRaw, !providerRaw.isEmpty,
-           let kind = AIProviderKind(rawValue: providerRaw),
-           let modelRaw, !modelRaw.isEmpty {
-            config = try await AIExplainClient.Configuration.resolving(
-                preferences: preferences,
-                choice: AICommandModelChoice(provider: kind, model: modelRaw)
-            )
+        if let providerRaw, !providerRaw.isEmpty, let modelRaw, !modelRaw.isEmpty {
+            guard let kind = AIProviderKind(rawValue: providerRaw) else {
+                throw TerminalPluginError.invalidResponse("Invalid AI provider")
+            }
+            let endpoint = try modelDiscovery(kind, preferences: preferences)
+            config = AIExplainClient.Configuration(provider: kind, providerName: kind.name,
+                model: modelRaw, baseURL: endpoint.baseURL, apiKey: endpoint.apiKey)
         } else if let modelRaw, !modelRaw.isEmpty {
             config = try await AIExplainClient.Configuration.resolving(
                 preferences: preferences,
@@ -373,8 +412,31 @@ final class TerminalPluginHostBridge {
 
     // MARK: - Redacted Terminal Context
 
-    private func terminalContextPayload() -> [String: Any] {
-        guard let tab = workspace?.selectedTab else {
+    private var unavailableTab: TerminalPluginError {
+        .failed(L10n.string("plugin.tabs.unavailable"))
+    }
+
+    private func requestedTab(_ params: [String: Any], plugin: TerminalPlugin) throws -> TerminalSession {
+        try requirePermission("terminal.tabs", on: plugin)
+        guard plugin.enabled, let raw = params["tabID"] as? String,
+              let id = UUID(uuidString: raw),
+              let tab = workspace?.tabs.first(where: { $0.id == id }) else { throw unavailableTab }
+        return tab
+    }
+
+    private func tabSummary(_ tab: TerminalSession, in workspace: TerminalWorkspace) -> [String: Any] {
+        let kind: String
+        if case .ssh = tab.launchConfiguration { kind = "ssh" } else { kind = "local" }
+        let title = TerminalSecretBoundary.redact(tab.tabTitle)
+            .components(separatedBy: .controlCharacters).joined(separator: " ")
+        return [
+            "id": tab.id.uuidString, "shortID": tab.shortID, "title": String(title.prefix(120)),
+            "targetKind": kind, "environment": tab.environment.rawValue, "isSelected": tab.id == workspace.selectedID
+        ]
+    }
+
+    private func terminalContextPayload(_ tab: TerminalSession?) -> [String: Any] {
+        guard let tab else {
             return ["tab": NSNull()]
         }
         let targetKind: String

@@ -5,35 +5,43 @@ import Foundation
 /// one the risk analyzer calls read-only. Nothing here appends a return.
 enum TerminalPluginFill {
     @MainActor
+    @discardableResult
     static func apply(
         _ command: String,
         plugin: TerminalPlugin,
         in workspace: TerminalWorkspace,
         selectedID: TerminalSession.ID?,
-        environment: TerminalEnvironmentKind?
-    ) throws {
+        environment: TerminalEnvironmentKind?,
+        approval: (String, String) -> Bool = confirm
+    ) throws -> Bool {
         guard plugin.permissions.contains("terminal.fill") else {
             throw TerminalPluginError.missingPermission("terminal.fill")
         }
         let line = command.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !line.isEmpty, !line.contains("\n"), !line.contains("\r") else {
+        guard !line.isEmpty, command.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else {
             throw TerminalPluginError.invalidResponse(L10n.string("plugin.error.empty_response"))
         }
-        guard confirm(plugin: plugin, command: line) else { return }
+        guard let selectedID, let target = workspace.selectedTab, target.id == selectedID,
+              target.environment == environment else {
+            throw TerminalPluginError.failed(L10n.string("plugin.fill.blocked"))
+        }
+        let label = "\(plugin.displayName) → #\(target.shortID) · \(target.environment.rawValue)"
+        guard approval(label, line) else { return false }
         let risk = TerminalCommandRiskAnalyzer.profile(for: line)
         if environment == .production || risk.level == .dangerous {
-            guard confirm(plugin: plugin, command: line) else { return }
+            guard approval(label, line) else { return false }
         }
-        guard workspace.selectedTab?.id == selectedID else {
+        guard workspace.selectedTab?.id == selectedID, target.environment == environment else {
             throw TerminalPluginError.failed(L10n.string("plugin.fill.blocked"))
         }
         _ = try workspace.sendToolInput(to: "selected", bytes: Array(line.utf8))
+        return true
     }
 
-    private static func confirm(plugin: TerminalPlugin, command: String) -> Bool {
+    private static func confirm(label: String, command: String) -> Bool {
         let alert = NSAlert()
         alert.messageText = L10n.string("plugin.confirm.title")
-        alert.informativeText = L10n.format("plugin.confirm.message", plugin.displayName, command)
+        alert.informativeText = L10n.format("plugin.confirm.message", label, command)
         alert.alertStyle = .warning
         alert.addButton(withTitle: L10n.string("plugin.confirm.action"))
         alert.addButton(withTitle: L10n.string("action.cancel"))

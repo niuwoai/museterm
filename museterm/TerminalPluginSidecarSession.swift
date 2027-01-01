@@ -501,10 +501,8 @@ final class PluginSidecarHostManager: ObservableObject {
     private var widthOverrides: [Key: PluginSidecarWidthBounds.RuntimeOverride] = [:]
     private var preferredWidths: [Key: Double] = [:]
     private var lifecycle = PluginSidecarLifecycleCoordinator()
-    lazy var hostBridge: TerminalPluginHostBridge = TerminalPluginHostBridge(
-        sidecarManager: self,
-        notificationCenter: notificationCenter
-    )
+    private var windows: [Key: PluginSidecarWindowController] = [:]
+    private var detachedStates: [Key: PluginSidecarLifecycleCoordinator] = [:]
 
     init(
         userDefaults: UserDefaults = .standard,
@@ -623,12 +621,73 @@ final class PluginSidecarHostManager: ObservableObject {
 
     // MARK: - Lifecycle Dispatch
 
+    func didDetach(_ controller: PluginSidecarWindowController) {
+        let key = Key(pluginID: controller.pluginID, panelID: controller.panel.id)
+        windows[key] = controller
+        // Transfer the live state instead of sending close/open to a running plugin.
+        var state = lifecycle
+        if state.activeKey?.pluginID == key.pluginID && state.activeKey?.panelID == key.panelID {
+            _ = lifecycle.clearActivePanel(reason: "detached")
+            _ = state.setOverlayOccluded(false, reason: "detached")
+        } else {
+            state = PluginSidecarLifecycleCoordinator()
+            deliver(state.setActivePanel(pluginID: key.pluginID, panelID: key.panelID, reason: "detached"))
+        }
+        detachedStates[key] = state
+    }
+
+    func takeWindowForDock(pluginID: String, panelID: String) -> PluginSidecarWindowController? {
+        let key = Key(pluginID: pluginID, panelID: panelID)
+        guard let window = windows.removeValue(forKey: key) else { return nil }
+        transferToDock(key)
+        return window
+    }
+
+    private func transferToDock(_ key: Key) {
+        guard let state = detachedStates.removeValue(forKey: key) else { return }
+        deliver(lifecycle.clearActivePanel(reason: "panel_switched"))
+        lifecycle = state
+    }
+
+    func didCloseWindow(_ controller: PluginSidecarWindowController) {
+        let key = Key(pluginID: controller.pluginID, panelID: controller.panel.id)
+        guard windows[key] === controller else { return }
+        windows.removeValue(forKey: key)
+        if var state = detachedStates.removeValue(forKey: key) {
+            deliver(state.clearActivePanel(reason: "window_closed"))
+        }
+    }
+
+    func bringWindowForward(pluginID: String, panelID: String) -> Bool {
+        guard let controller = windows[Key(pluginID: pluginID, panelID: panelID)] else { return false }
+        controller.bringForward()
+        return true
+    }
+
+    func closeWindow(pluginID: String, panelID: String) {
+        windows[Key(pluginID: pluginID, panelID: panelID)]?.dismiss()
+    }
+
+    func reconcileWindows(with plugins: [TerminalPlugin]) {
+        for (key, controller) in windows {
+            guard let plugin = plugins.first(where: { $0.id == key.pluginID }),
+                  plugin.enabled, plugin.permissions.contains("sidecar.panel"),
+                  plugin.version == sessions[key]?.plugin.version,
+                  plugin.sidecarPanels.contains(controller.panel) else {
+                controller.dismiss()
+                sessions.removeValue(forKey: key)?.stop()
+                continue
+            }
+        }
+    }
+
     func isPanelOpen(pluginID: String, panelID: String) -> Bool {
-        lifecycle.state(pluginID: pluginID, panelID: panelID).isOpen
+        lifecycleState(pluginID: pluginID, panelID: panelID).isOpen
     }
 
     func lifecycleState(pluginID: String, panelID: String) -> PluginSidecarLifecycleState {
-        lifecycle.state(pluginID: pluginID, panelID: panelID)
+        let key = Key(pluginID: pluginID, panelID: panelID)
+        return (detachedStates[key] ?? lifecycle).state(pluginID: pluginID, panelID: panelID)
     }
 
     func updateActivePanel(
@@ -638,6 +697,7 @@ final class PluginSidecarHostManager: ObservableObject {
     ) {
         let events: [PluginSidecarLifecycleEvent]
         if let pluginID, let panelID {
+            transferToDock(Key(pluginID: pluginID, panelID: panelID))
             activePluginID = pluginID
             activePanelID = panelID
             isSidecarVisible = true
@@ -655,6 +715,16 @@ final class PluginSidecarHostManager: ObservableObject {
         deliver(lifecycle.setWindowVisible(visible, reason: reason))
     }
 
+    func updateWindowVisibility(_ visible: Bool, pluginID: String, panelID: String, reason: String) {
+        let key = Key(pluginID: pluginID, panelID: panelID)
+        if let events = detachedStates[key]?.setWindowVisible(visible, reason: reason) {
+            deliver(events)
+        } else if lifecycle.activeKey == nil ||
+            lifecycle.activeKey == .init(pluginID: pluginID, panelID: panelID) {
+            updateWindowVisibility(visible, reason: reason)
+        }
+    }
+
     func updateOverlayOcclusion(_ occluded: Bool, reason: String) {
         deliver(lifecycle.setOverlayOccluded(occluded, reason: reason))
     }
@@ -665,7 +735,10 @@ final class PluginSidecarHostManager: ObservableObject {
         isFocused: Bool,
         reason: String
     ) {
-        deliver(lifecycle.setFocus(pluginID: pluginID, panelID: panelID, isFocused: isFocused, reason: reason))
+        let key = Key(pluginID: pluginID, panelID: panelID)
+        let events = detachedStates[key]?.setFocus(pluginID: pluginID, panelID: panelID,
+                                                   isFocused: isFocused, reason: reason)
+        deliver(events ?? lifecycle.setFocus(pluginID: pluginID, panelID: panelID, isFocused: isFocused, reason: reason))
     }
 
     private func deliver(_ events: [PluginSidecarLifecycleEvent]) {
@@ -683,9 +756,10 @@ final class PluginSidecarHostManager: ObservableObject {
         workspace: TerminalWorkspace,
         preferences: TerminalPreferences
     ) -> TerminalPluginSidecarSession {
-        hostBridge.workspace = workspace
-        hostBridge.preferences = preferences
-        return session(for: plugin, panel: panel)
+        let result = session(for: plugin, panel: panel)
+        result.hostBridge.workspace = workspace
+        result.hostBridge.preferences = preferences
+        return result
     }
 
     func session(
@@ -702,7 +776,7 @@ final class PluginSidecarHostManager: ObservableObject {
         let created = TerminalPluginSidecarSession(
             plugin: plugin,
             panel: panel,
-            hostBridge: hostBridge,
+            hostBridge: TerminalPluginHostBridge(sidecarManager: self, notificationCenter: notificationCenter),
             sandboxEnabled: sandboxEnabled,
             runtimeOverride: runtimeOverride
         )
@@ -715,6 +789,7 @@ final class PluginSidecarHostManager: ObservableObject {
     }
 
     func stop(pluginID: String) {
+        for (key, controller) in windows where key.pluginID == pluginID { controller.dismiss() }
         if activePluginID == pluginID {
             updateActivePanel(pluginID: nil, panelID: nil, reason: "plugin_stopped")
         }
@@ -729,6 +804,7 @@ final class PluginSidecarHostManager: ObservableObject {
     }
 
     func stopAll() {
+        for controller in windows.values { controller.dismiss() }
         updateActivePanel(pluginID: nil, panelID: nil, reason: "shutdown")
         for (_, session) in sessions { session.stop() }
         sessions.removeAll()
@@ -750,7 +826,7 @@ final class TerminalPluginSidecarSession: ObservableObject {
 
     let plugin: TerminalPlugin
     let panel: TerminalPluginSidecarPanel
-    private weak var hostBridge: TerminalPluginHostBridge?
+    let hostBridge: TerminalPluginHostBridge
     var onWebMessageFromPlugin: ((String) -> Void)?
     var onLifecycleEventForWebView: ((PluginSidecarLifecycleEvent) -> Void)?
 
@@ -822,7 +898,7 @@ final class TerminalPluginSidecarSession: ObservableObject {
             ? TerminalPluginStore.shared.pluginDataDirectory(for: plugin.id)
             : nil
         let pasteHistoryDir: URL? = plugin.permissions.contains("paste.history")
-            ? hostBridge?.pasteHistory.directory
+            ? hostBridge.pasteHistory.directory
             : nil
 
         let runtimeArgs = TerminalPluginRuntime.inlineArguments(kind: resolved.kind, script: Self.sidecarBootstrap)
@@ -878,6 +954,7 @@ final class TerminalPluginSidecarSession: ObservableObject {
                 return
             }
             Task { @MainActor [weak self] in
+                guard self?.stdoutHandle === handle else { return }
                 self?.consumeStdout(chunk)
             }
         }
@@ -889,12 +966,15 @@ final class TerminalPluginSidecarSession: ObservableObject {
             }
             let text = String(decoding: chunk, as: UTF8.self)
             Task { @MainActor [weak self] in
+                guard self?.stderrHandle === handle else { return }
                 self?.appendStderr(text)
             }
         }
         proc.terminationHandler = { [weak self] terminated in
             let code = terminated.terminationStatus
             Task { @MainActor [weak self] in
+                // The previous worker can finish after the replacement has already started.
+                guard self?.process === terminated else { return }
                 self?.handleProcessTerminated(status: code)
             }
         }
@@ -907,8 +987,17 @@ final class TerminalPluginSidecarSession: ObservableObject {
             hasCompletedInit = true
             flushPendingLifecycleEvents()
         } catch {
-            stop()
+            if process === proc { stop() }
             throw error
+        }
+    }
+
+    func restart() async {
+        stop()
+        do {
+            try await start()
+        } catch {
+            if !isRunning { lastError = error.localizedDescription }
         }
     }
 
@@ -923,6 +1012,7 @@ final class TerminalPluginSidecarSession: ObservableObject {
         process = nil
         stdinHandle = nil
         stdoutHandle = nil
+        stdoutBuffer.removeAll()
         stderrHandle = nil
         isRunning = false
         hasCompletedInit = false
@@ -974,7 +1064,7 @@ final class TerminalPluginSidecarSession: ObservableObject {
     func sendAction(_ action: SidecarChatAction) async {
         if action.kind == "fill", let cmd = action.command, !cmd.isEmpty {
             do {
-                try hostBridge?.fillTerminal(command: cmd, plugin: plugin)
+                try hostBridge.fillTerminal(command: cmd, plugin: plugin)
             } catch {
                 lastError = error.localizedDescription
             }
@@ -1168,10 +1258,7 @@ final class TerminalPluginSidecarSession: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                guard let bridge = self.hostBridge else {
-                    throw TerminalPluginError.failed("Host bridge unavailable")
-                }
-                let result = try await bridge.handleRPC(
+                let result = try await self.hostBridge.handleRPC(
                     method: method,
                     params: params,
                     plugin: self.plugin,
@@ -1313,6 +1400,7 @@ final class TerminalPluginSidecarSession: ObservableObject {
       preferences,
       ai: {
         listProviders: () => callHost("host.ai.listProviders", {}),
+        listModels: (provider) => callHost("host.ai.listModels", { provider }),
         streamChat: async (req, onChunk) => {
           const streamId = `s-${nextPluginId++}`;
           if (typeof onChunk === "function") {
@@ -1326,8 +1414,11 @@ final class TerminalPluginSidecarSession: ObservableObject {
         },
       },
       terminal: {
-        getContext: () => callHost("host.terminal.getContext", {}),
-        fill: (command) => callHost("host.terminal.fill", { command }),
+        listTabs: () => callHost("host.terminal.listTabs"),
+        focusTab: (tabID) => callHost("host.terminal.focusTab", { tabID }),
+        newTab: () => callHost("host.terminal.newTab"),
+        getContext: (tabID) => callHost("host.terminal.getContext", { tabID }),
+        fill: (command, tabID) => callHost("host.terminal.fill", { command, tabID }),
       },
       playbook: {
         submitDraft: (draft) => callHost("host.playbook.submitDraft", { draft }),
