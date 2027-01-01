@@ -12,7 +12,7 @@
   const lifetime = 180 * 24 * 60 * 60;
   let started = false;
   const labels = {
-    en: ["Website analytics", "Help improve MuseTerm", "May we count page views and Mac download clicks with Google Analytics cookies and our own cookie-free Umami server?", "Privacy policy", "Decline", "Allow", "Cookie settings"],
+    en: ["Website analytics", "Help improve MuseTerm", "May we use Google Analytics cookies to compare homepage designs and count visits and Mac download clicks? Our cookie-free Umami server also counts visits and clicks.", "Privacy policy", "Decline", "Allow", "Cookie settings"],
     ja: ["アクセス解析", "MuseTerm の改善にご協力ください", "Google Analytics（Cookie 使用）と自社運営の Umami（Cookie 不使用）でページ閲覧と Mac 版のダウンロードクリックを集計してもよろしいですか？", "プライバシーポリシー", "拒否", "許可", "Cookie 設定"],
     de: ["Webanalyse", "MuseTerm verbessern", "Dürfen wir Seitenaufrufe und Mac-Download-Klicks mit Google Analytics (mit Cookies) und unserem eigenen Umami-Server (ohne Cookies) zählen?", "Datenschutz", "Ablehnen", "Erlauben", "Cookie-Einstellungen"]
   };
@@ -68,12 +68,29 @@
       page_location: canonical, page_referrer: referral(), cookie_expires: lifetime,
       allow_google_signals: false, allow_ad_personalization_signals: false
     });
+    const test = window.museHomeTest;
+    let variant;
+    function reportHero() {
+      if (document.visibilityState !== "visible" || window[disabled] || variant) return;
+      const group = test?.expose();
+      if (!group) return;
+      variant = "home1_" + group;
+      gtag("event", "experience_impression", {
+        exp_variant_string: "MuseTerm-home1-" + group, mt_home_variant: variant
+      });
+    }
+    if (canonical === origin + "/" && test) {
+      reportHero();
+      document.addEventListener("visibilitychange", reportHero);
+    }
     document.addEventListener("click", event => {
       const link = event.target.closest?.("a[href]");
       if (window[disabled] || link?.origin !== "https://img.niuwoai.com") return;
       if (/^\/mac-apps\/MuseTerm-[\d.]+(?:-rc\d+)?\.dmg$/.test(link.pathname)) {
         recordVisit(downloadEvent);
-        gtag("event", downloadEvent, { platform: "macos" });
+        const params = { platform: "macos" };
+        if (variant && test.active()) params.mt_home_variant = variant;
+        gtag("event", downloadEvent, params);
       }
     });
     const tag = document.createElement("script");
@@ -84,6 +101,7 @@
 
   function stop() {
     window[disabled] = true;
+    window.museHomeTest?.clear();
     for (const name of ["_ga", "_ga_" + id.slice(2)]) {
       for (const domain of ["", "; Domain=museterm.app"]) {
         document.cookie = name + "=; Max-Age=0; Path=/; Secure" + domain;
