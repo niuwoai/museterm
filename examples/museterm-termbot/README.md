@@ -1,6 +1,6 @@
 # termBot
 
-MuseTerm 的可选侧栏聊天插件。0.4.0-rc1 需要 MuseTerm 1.299.0 或更高版本，以及宿主支持的 Bun 或 Node.js。插件本身没有第三方依赖。
+MuseTerm 的可选侧栏聊天插件。0.4.0 需要 MuseTerm 1.299.0 或更高版本，以及宿主支持的 Bun 或 Node.js。插件本身没有第三方依赖。
 
 ## 上手
 
@@ -42,4 +42,4 @@ MuseTerm 的可选侧栏聊天插件。0.4.0-rc1 需要 MuseTerm 1.299.0 或更�
 
 ## 验证
 
-在仓库根目录运行 `node --test examples/museterm-termbot/test/*.test.js`。本机有 Playwright 和 Chrome 时可运行 `node examples/museterm-termbot/test/ui.cjs`，使用模拟标签和模型测试两种侧栏宽度、主题和语言。预览保存在 `.scratch/termbot-0.4.0-rc1/`。
+在仓库根目录运行 `node --test examples/museterm-termbot/test/*.test.js`。本机有 Playwright 和 Chrome 时可运行 `node examples/museterm-termbot/test/ui.cjs`，使用模拟标签和模型测试两种侧栏宽度、主题和语言。预览保存在 `.scratch/termbot-0.4.0/`。

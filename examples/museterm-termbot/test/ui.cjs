@@ -8,7 +8,7 @@ const assert = require('node:assert/strict')
 async function main() {
   const { fixture } = await import('./fixture.js')
   const browser = await chromium.launch({channel:'chrome',headless:true})
-  const out = path.resolve(__dirname,'../../../.scratch/termbot-0.4.0-rc1')
+  const out = path.resolve(__dirname,'../../../.scratch/termbot-0.4.0')
   fs.mkdirSync(out,{ recursive:true })
   try {
     for (const [theme,width,locale] of [['dark',412,'zh-Hans'],['light',320,'en']]) {
