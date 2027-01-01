@@ -2315,6 +2315,7 @@
 "plugin.screen.debug.unavailable" = "Select a local tab with a matching Agent, and enable the plugin first.";
 "plugin.confirm.title" = "Fill this command?";
 "plugin.confirm.message" = "%@ wants to fill:\n%@\n\nThis writes the line only. It does not press Return.";
+"plugin.confirm.inspection" = "%@ wants to fill this command\n%@\n\nPress Return yourself. termBot will send redacted output to the selected model when the command finishes. Edit the line or stop waiting to cancel capture.";
 "plugin.confirm.action" = "Fill";
 "plugin.kind" = "Plugin";
 "plugin.source.local" = "Local directory, unsigned";
@@ -2516,6 +2517,7 @@
 "plugin.permission.ai_chat" = "AI chat proxy: calls MuseTerm's configured AI provider & model without seeing API keys.";
 "plugin.permission.terminal_read_context" = "Reads redacted screen text, directory and recent commands of the current tab, or other tabs with tab access.";
 "plugin.permission.terminal_tabs" = "List tab titles and environments in this window, switch tabs and open local tabs. Reading and writing require separate permissions.";
+"plugin.permission.terminal_inspect" = "Allow built-in termBot to run limited read-only checks automatically and share redacted results of checks or reviewed commands with the selected model.";
 "plugin.tabs.unavailable" = "This tab is no longer available. Refresh the tab list.";
 "plugin.permission.playbook_draft" = "Playbook drafts: submits draft automation playbooks to MuseTerm's Playbook editor.";
 "plugin.permission.storage" = "Plugin storage: saves private plugin data (e.g. chat history) isolated to this plugin.";

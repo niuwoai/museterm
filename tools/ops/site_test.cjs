@@ -28,7 +28,7 @@ const external = new Set(["mailto:support@museterm.app", "https://creem.io/porta
   "https://www.termius.com/", "https://docs.docker.com/reference/cli/docker/container/ls/",
   "https://nginx.org/en/docs/switches.html", "https://docs.openssl.org/3.0/man1/openssl-x509/",
   "https://policies.google.com/technologies/partner-sites",
-  "https://www.creem.io/privacy", "https://img.niuwoai.com/mac-apps/MuseTerm-1.303.0.dmg"]);
+  "https://www.creem.io/privacy", "https://img.niuwoai.com/mac-apps/MuseTerm-1.307.0.dmg"]);
 
 async function layout(page, name, width) {
   await page.setViewportSize({ width, height: 900 });

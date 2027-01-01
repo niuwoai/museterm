@@ -210,6 +210,25 @@ final class TerminalPluginHostBridge {
             }
             return terminalContextPayload(workspace?.selectedTab)
 
+        case "host.terminal.beginInspection", "host.terminal.waitInspection", "host.terminal.cancelInspection":
+            for name in ["terminal.inspect", "terminal.tabs", "terminal.read_context", "terminal.fill", "ai.chat"] {
+                try requirePermission(name, on: plugin)
+            }
+            guard let session, session.isRunning, session.plugin == plugin, plugin.enabled,
+                  plugin.id == "@niuwoai/museterm-termbot",
+                  let workspace else { throw unavailableTab }
+            if method == "host.terminal.beginInspection" {
+                let tab = try requestedTab(params, plugin: plugin)
+                return try await TerminalInspection.begin(params, in: workspace, tab: tab, session: session)
+            }
+            guard let inspection = session.inspection, params["id"] as? String == inspection.id else {
+                return ["status": "cancelled"]
+            }
+            if method == "host.terminal.cancelInspection" { inspection.cancel() }
+            let result = await inspection.result()
+            if session.inspection === inspection { session.inspection = nil }
+            return result
+
         case "host.terminal.fill":
             try requirePermission("terminal.fill", on: plugin)
             guard let command = params["command"] as? String else {
@@ -431,6 +450,7 @@ final class TerminalPluginHostBridge {
             .components(separatedBy: .controlCharacters).joined(separator: " ")
         return [
             "id": tab.id.uuidString, "shortID": tab.shortID, "title": String(title.prefix(120)),
+            "runID": tab.processRunID.uuidString, "inputRevision": tab.playbookChannel.inputRevision.uuidString,
             "targetKind": kind, "environment": tab.environment.rawValue, "isSelected": tab.id == workspace.selectedID
         ]
     }

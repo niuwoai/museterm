@@ -157,7 +157,7 @@ final class TerminalPluginCenterAndSidecarTests: XCTestCase {
         let bridge = TerminalPluginHostBridge(preferences: preferences)
         func models(_ permissions: [String]) async throws -> [String: Any] {
             let plugin = TerminalPlugin(id: "@test/termbot", directory: FileManager.default.temporaryDirectory,
-                displayName: "termBot", version: "0.4.0", permissions: permissions, commands: [], preferences: [],
+                displayName: "termBot", version: "0.5.0", permissions: permissions, commands: [], preferences: [],
                 screenProviders: [], autoRespondProviders: [], suggestExport: nil, recordingExport: nil,
                 enabled: true, source: "local", entry: "worker.js")
             return try await bridge.handleRPC(method: "host.ai.listModels",
@@ -214,6 +214,17 @@ final class TerminalPluginCenterAndSidecarTests: XCTestCase {
                 tabClosed && modelClosed && window.payload.ids[0] === 'one' && window.payload.choice.model
                 """)
                 XCTAssertEqual(selected as? String, "test/alternate")
+                let rendered = try await web.evaluateJavaScript(#"""
+                window.receive({type:'answer',cards:[],text:
+                  '| 文件系统 | 总容量 | 已用 | 可用 | 使用率 |\n|---|---:|---:|---:|---:|\n| Docker | 99G | 91G | 3.8G | **97%** |'})
+                const table = document.querySelector('#thread table')
+                const main = document.querySelector('main')
+                table.tHead.rows[0].cells.length === 5 &&
+                  table.querySelector('td:last-child strong').textContent === '97%' &&
+                  getComputedStyle(table.querySelector('td:last-child')).textAlign === 'right' &&
+                  main.scrollWidth <= main.clientWidth
+                """#)
+                XCTAssertEqual(rendered as? Bool, true)
                 return
             }
         }
@@ -277,7 +288,8 @@ final class TerminalPluginCenterAndSidecarTests: XCTestCase {
         let target = ["tabID": first.id.uuidString]
         for (method, permissions) in [("listTabs", ["terminal.read_context"]), ("getContext", ["terminal.tabs"]),
                                       ("getContext", ["terminal.read_context"]), ("newTab", ["terminal.fill"]),
-                                      ("focusTab", ["ai.chat"]), ("fill", ["terminal.tabs"])] {
+                                      ("focusTab", ["ai.chat"]), ("fill", ["terminal.tabs"]),
+                                      ("beginInspection", ["terminal.tabs", "terminal.fill", "terminal.read_context", "ai.chat"])] {
             do {
                 _ = try await bridge.handleRPC(method: "host.terminal." + method, params: target, plugin: plugin(permissions))
                 XCTFail("Missing permission for " + method)
@@ -290,7 +302,7 @@ final class TerminalPluginCenterAndSidecarTests: XCTestCase {
         let list = try await bridge.handleRPC(method: "host.terminal.listTabs", params: [:], plugin: full)
         let tabs = try XCTUnwrap(list["tabs"] as? [[String: Any]])
         XCTAssertEqual(tabs.count, 2)
-        XCTAssertEqual(Set(tabs[0].keys), ["id", "title", "shortID", "targetKind", "environment", "isSelected"])
+        XCTAssertEqual(Set(tabs[0].keys), ["id", "title", "shortID", "targetKind", "environment", "isSelected", "runID", "inputRevision"])
         let ctx = try await bridge.handleRPC(method: "host.terminal.getContext", params: target, plugin: full)
         XCTAssertEqual(ctx["tabID"] as? String, first.id.uuidString)
         XCTAssertEqual(workspace.selectedID, second.id)

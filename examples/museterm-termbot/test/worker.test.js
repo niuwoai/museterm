@@ -68,7 +68,7 @@ test('identical display-only snippets cannot claim a later target', async () => 
   await f.send('compare',['id-0','id-1'])
   const cards = f.events.at(-1).cards
   assert.equal(cards.length,1)
-  assert.equal(cards[0].blockIndex,1)
+  assert.equal(cards[0].sourceLine,3)
   assert.equal(cards[0].target.id,'id-1')
 })
 

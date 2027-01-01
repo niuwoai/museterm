@@ -2314,6 +2314,7 @@
 "plugin.screen.debug.unavailable" = "请先选中匹配的本地 Agent 标签，并启用插件。";
 "plugin.confirm.title" = "确认填入命令";
 "plugin.confirm.message" = "%@ 要填入：\n%@\n\n只写入这一行，不按回车。";
+"plugin.confirm.inspection" = "%@ 请求填入以下命令\n%@\n\n请自行按回车。执行结束后，termBot 会将脱敏输出发送给所选模型。修改命令或停止等待会取消回传。";
 "plugin.confirm.action" = "填入";
 "plugin.kind" = "插件";
 "plugin.source.local" = "本地目录，未签名";
@@ -2515,6 +2516,7 @@
 "plugin.permission.ai_chat" = "AI 对话代理：通过 MuseTerm 已配置的 Provider 与模型发起对话，不接触 API Key。";
 "plugin.permission.terminal_read_context" = "读取当前标签脱敏后的屏幕尾部、目录与最近命令。拥有标签管理权限时也可读取其他标签。";
 "plugin.permission.terminal_tabs" = "列出本窗口的标签标题和环境，切换标签、新建本地标签。读取内容和写入需另外授权。";
+"plugin.permission.terminal_inspect" = "允许内置 termBot 自动执行限定的只读检查。检查或确认填入的命令结束后，可将脱敏输出发给所选模型分析。";
 "plugin.tabs.unavailable" = "目标标签已不可用，请刷新标签列表。";
 "plugin.permission.playbook_draft" = "剧本草稿：向 MuseTerm 自动化剧本编辑器提交草稿。";
 "plugin.permission.storage" = "插件存储：读写该插件专属的本地隔离数据（如聊天记录）。";
