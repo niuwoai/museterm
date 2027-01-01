@@ -26,7 +26,7 @@ module ProductionSite
       </urlset>
     XML
     File.write(File.join(directory, "robots.txt"), "User-agent: *\nAllow: /\n\nSitemap: #{ORIGIN}/sitemap.xml\n")
-    %w[analytics.js analytics.css].each { |file| FileUtils.cp(File.join(__dir__, file), directory) }
+    %w[analytics.js analytics.css home-test.js].each { |file| FileUtils.cp(File.join(__dir__, file), directory) }
   end
 
   def responsive_media(html, page)
@@ -46,6 +46,8 @@ module ProductionSite
     html = File.read(path)
     metadata = SearchMetadata.new(page, html)
     head = metadata.head
+    # Avoid reusing the previous homepage styles while two hero layouts ship together.
+    html.sub!('href="screen.css"', 'href="screen.css?home1"') if page == "index.html"
     html.gsub!('href="index.html"', 'href="./"')
     html.gsub!('href="index.html#', 'href="./#')
     html.sub!('<main id="main"', metadata.navigation + '<main id="main"')
@@ -55,7 +57,9 @@ module ProductionSite
       abort "Unexpected content policy on #{page}" unless html.include?("connect-src 'none'") && html.include?("script-src 'self'")
       html.sub!("connect-src 'none'", CONNECT)
       html.sub!("script-src 'self'", SCRIPT)
-      head += "\n  <link rel=\"stylesheet\" href=\"analytics.css\">\n  <script defer src=\"analytics.js\"></script>"
+      timing = page == "index.html" ? "" : " defer"
+      head += %Q(\n  <script#{timing} src="home-test.js"></script>)
+      head += "\n  <link rel=\"stylesheet\" href=\"analytics.css\">\n  <script defer src=\"analytics.js?home1\"></script>"
     end
     html.sub!("</head>", "  #{head}\n</head>") || abort("No head in #{page}")
     File.write(path, html)
