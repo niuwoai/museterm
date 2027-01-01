@@ -827,6 +827,7 @@ final class TerminalPluginSidecarSession: ObservableObject {
     let plugin: TerminalPlugin
     let panel: TerminalPluginSidecarPanel
     let hostBridge: TerminalPluginHostBridge
+    var inspection: TerminalInspection?
     var onWebMessageFromPlugin: ((String) -> Void)?
     var onLifecycleEventForWebView: ((PluginSidecarLifecycleEvent) -> Void)?
 
@@ -1002,6 +1003,8 @@ final class TerminalPluginSidecarSession: ObservableObject {
     }
 
     func stop() {
+        inspection?.cancel()
+        inspection = nil
         stdoutHandle?.readabilityHandler = nil
         stderrHandle?.readabilityHandler = nil
         if let proc = process, proc.isRunning {
@@ -1255,8 +1258,9 @@ final class TerminalPluginSidecarSession: ObservableObject {
         }
         // 3. Reverse RPC request from plugin -> Host Capabilities Bridge
         let requestID = object["id"]!
-        Task { @MainActor [weak self] in
-            guard let self else { return }
+        let caller = process
+        Task { @MainActor [weak self, weak caller] in
+            guard let self, let caller, self.process === caller else { return }
             do {
                 let result = try await self.hostBridge.handleRPC(
                     method: method,
@@ -1264,8 +1268,10 @@ final class TerminalPluginSidecarSession: ObservableObject {
                     plugin: self.plugin,
                     session: self
                 )
+                guard self.process === caller else { return }
                 self.writeJSONLine(["jsonrpc": "2.0", "id": requestID, "result": result])
             } catch {
+                guard self.process === caller else { return }
                 self.writeJSONLine([
                     "jsonrpc": "2.0",
                     "id": requestID,
@@ -1361,6 +1367,8 @@ final class TerminalPluginSidecarSession: ObservableObject {
 
     private func handleProcessTerminated(status: Int32) {
         guard process != nil else { return }
+        inspection?.cancel()
+        inspection = nil
         isRunning = false
         hasCompletedInit = false
         pendingLifecycleEvents.removeAll()
@@ -1419,6 +1427,9 @@ final class TerminalPluginSidecarSession: ObservableObject {
         newTab: () => callHost("host.terminal.newTab"),
         getContext: (tabID) => callHost("host.terminal.getContext", { tabID }),
         fill: (command, tabID) => callHost("host.terminal.fill", { command, tabID }),
+        beginInspection: (options) => callHost("host.terminal.beginInspection", options),
+        waitInspection: (id) => callHost("host.terminal.waitInspection", { id }),
+        cancelInspection: (id) => callHost("host.terminal.cancelInspection", { id }),
       },
       playbook: {
         submitDraft: (draft) => callHost("host.playbook.submitDraft", { draft }),

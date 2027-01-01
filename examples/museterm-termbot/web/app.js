@@ -5,7 +5,15 @@ const t = zh ? {
   compare: '对比多个标签页', question: '对比所选标签页，找出关键差异和可能的错误。', attach: '选择标签',
   reset: '新对话', prompt: '问 termBot，或输入「切到第二个标签，看看输出」', send: '发送', stop: '停止显示',
   model: 'MuseTerm AI', settings: '请配置 AI', pick: '选择上下文 · 最多 4 个', remove: '全部移除',
-  note: '查看或追问终端时，会将脱敏片段发给模型', sharing: '发送时会将所选屏幕及近期命令的脱敏片段发给模型',
+  note: '指定只读检查可自动执行，脱敏输出发给模型分析', sharing: '检查可自动执行，终端脱敏片段会发给所选模型',
+  manual: '这项检查需要你确认并按回车执行。', singleTab: '请只选一个要检查的标签。',
+  untracked: '当前 Shell 不支持跟踪或命令可能涉及敏感信息。仅支持确认填入，不回传输出。',
+  untrackedFilled: '已填入，请自行按回车。本次不会回传输出。',
+  unavailable: '无法确认终端空闲。请检查 Shell 集成和输入行后重新提问。', running: '正在执行只读检查…',
+  waitingReturn: '请在目标终端按回车。命令结束后会自动分析脱敏输出。', analyzing: '正在分析输出…',
+  result: '查看脱敏输出', exitCode: '退出码', truncated: '已截断', noOutput: '命令没有输出。',
+  changed: '命令或终端状态已变化，已停止采集。', timeout: '等待超过 3 分钟，已停止采集。终端命令可能仍在运行。',
+  stopWatch: '停止等待，不中断终端命令', stoppedWatch: '已停止等待，未中断终端命令。',
   context: '已附加', cleared: '已清空标签上下文', switched: '已切换并附加', clarify: '请选择你指的标签，选定后继续',
   ambiguous: '请用标签序号或短编号分别指定目标。', limit: '一次最多附加 4 个标签，请先移除一些。',
   skipped: '没有读取终端。需要移除所有附加标签时，输入「清空上下文」。',
@@ -18,7 +26,15 @@ const t = zh ? {
   compare: 'Compare tabs', question: 'Compare the attached tabs. Identify key differences and likely errors.', attach: 'Add tabs',
   reset: 'New chat', prompt: 'Ask termBot or try “switch to tab 2 and show its output”', send: 'Send', stop: 'Stop displaying',
   model: 'MuseTerm AI', settings: 'Set up AI', pick: 'Attach up to 4 tabs', remove: 'Remove all',
-  note: 'Tab questions and follow-ups share redacted excerpts with the model.', sharing: 'Sending shares redacted screen and recent command excerpts with the model.',
+  note: 'Supported checks run automatically and share redacted output with the model.', sharing: 'Checks may run automatically. Redacted excerpts go to the selected model.',
+  manual: 'Review this check and press Return to run it.', singleTab: 'Select just one tab to inspect.',
+  untracked: 'Shell tracking is unavailable or the command may be sensitive. Review and fill only.',
+  untrackedFilled: 'Filled. Press Return yourself. Output will not be shared.',
+  unavailable: 'Could not verify an idle prompt. Check shell integration and the input line, then ask again.', running: 'Running read-only check…',
+  waitingReturn: 'Press Return in the target tab. Redacted output will be analyzed automatically.', analyzing: 'Analyzing output…',
+  result: 'Redacted output', exitCode: 'Exit code', truncated: 'Truncated', noOutput: 'No command output.',
+  changed: 'Command or terminal changed. Capture stopped.', timeout: 'Stopped waiting after 3 minutes. The command may still be running.',
+  stopWatch: 'Stop waiting without interrupting the command', stoppedWatch: 'Stopped waiting. The terminal command was not interrupted.',
   context: 'Attached', cleared: 'Tab context cleared', switched: 'Switched and attached', clarify: 'Choose the tab you meant to continue',
   ambiguous: 'Specify each tab by position or short ID.', limit: 'Up to 4 tabs. Remove a tab before adding more.',
   skipped: 'No terminal was read. Type “clear context” to remove all attachments.',
@@ -35,6 +51,9 @@ const attach = $('#attach')
 const selected = new Map()
 let tabs = []
 let reply
+const streamIntervalMs = 80
+let streamText = ''
+let streamTimer
 let reviewing = false
 let comparing = false
 let questionBubble
@@ -73,7 +92,7 @@ const scroll = () => { $('main').scrollTop = $('main').scrollHeight }
 function controls() {
   send.disabled = reviewing || (!reply && !input.value.trim())
   send.replaceChildren(icon(reply ? 'stop' : 'up', 19))
-  label(send, reply ? t.stop : t.send)
+  label(send, reply?.dataset.watching ? t.stopWatch : reply ? t.stop : t.send)
   attach.disabled = !!reply || reviewing
   $('#model').disabled = !!reply || reviewing
   $('#reset').disabled = reviewing
@@ -191,10 +210,12 @@ function applyContext(message) {
   else finish(summary)
   scroll()
 }
-function finish(text) {
+function finish(text, cards) {
   if (!reply) start()
+  clearStream()
   const node = reply
-  node.textContent = text
+  if (cards) renderMarkdown(node, text, cards)
+  else node.textContent = text
   reply = undefined
   controls()
   scroll()
@@ -203,7 +224,7 @@ function finish(text) {
 function submit() {
   if (reply) {
     post('stop')
-    finish(t.stopped)
+    finish(reply.dataset.watching ? t.stoppedWatch : t.stopped)
     return
   }
   const text = input.value.trim()
@@ -224,21 +245,41 @@ function cardView(card) {
   }
   return section
 }
-function renderAnswer(message) {
-  const node = finish('')
-  const cards = [...message.cards]
-  for (const [i, chunk] of message.text.split(/^\x60{3}[^\n]*\n([\s\S]*?)^\x60{3} *$/gm).entries()) {
-    if (i % 2) {
-      const card = cards[0]
-      const matched = card?.blockIndex === (i - 1) / 2 && card.command === chunk.trim()
-      node.append(matched ? cardView(cards.shift()) : el('pre','',chunk.trimEnd()))
-    } else {
-      chunk.split(/(\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*)/g).forEach((part, j) => {
-        if (j % 2 === 0) node.append(part)
-        else node.append(part.startsWith('**') ? el('strong','',part.slice(2,-2)) : el('code','',part.slice(1,-1)))
-      })
-    }
-  }
+function clearStream() {
+  clearTimeout(streamTimer)
+  streamTimer = undefined
+  streamText = ''
+}
+function streamAnswer(delta) {
+  if (!reply) return
+  streamText += delta
+  if (streamTimer !== undefined) return
+  streamTimer = setTimeout(() => {
+    streamTimer = undefined
+    renderMarkdown(reply, streamText)
+    scroll()
+  }, streamIntervalMs)
+}
+function watchCommand({ target, command, automatic }) {
+  if (!reply) start()
+  const section = el('section','inspection')
+  section.append(el('b','',nameOf(target) + ' · ' + target.environment), el('pre','',command))
+  reply.before(section)
+  reply.dataset.watching = 'true'
+  reply.textContent = automatic ? t.running : t.waitingReturn
+  controls()
+  scroll()
+}
+function showReceipt({ exitCode, output, truncated }) {
+  if (!reply?.dataset.watching) return
+  const details = el('details')
+  const title = [t.result, t.exitCode + ' ' + exitCode]
+  if (truncated) title.push(t.truncated)
+  details.append(el('summary',exitCode === 0 ? '' : 'failed',title.join(' · ')), el('pre','',output || t.noOutput))
+  reply.previousElementSibling.append(details)
+  delete reply.dataset.watching
+  reply.textContent = t.analyzing
+  controls()
   scroll()
 }
 host.onMessage(message => {
@@ -249,12 +290,7 @@ host.onMessage(message => {
       selection()
       break
     case 'model': case 'models': models.receive(message); break
-    case 'delta':
-      if (!reply) break
-      if (reply.textContent === t.waiting) reply.textContent = ''
-      reply.append(message.delta)
-      scroll()
-      break
+    case 'delta': streamAnswer(message.delta); break
     case 'list': {
       const action = message.purpose && message.purpose !== 'focus' ? t.clarify : t.choose
       const node = finish(message.tabs.length ? action : t.empty)
@@ -264,7 +300,13 @@ host.onMessage(message => {
     }
     case 'context': applyContext(message); break
     case 'moved': finish((message.created ? t.created : t.moved) + nameOf(message.tab)); break
-    case 'answer': renderAnswer(message); break
+    case 'answer': finish(message.text, message.cards ?? []); break
+    case 'proposal':
+      finish(t[message.code]).append(cardView(message.card))
+      scroll()
+      break
+    case 'inspection': watchCommand(message); break
+    case 'receipt': showReceipt(message.receipt); break
     case 'error': finish(t[message.code]); break
     case 'reviewed':
       reviewing = false
@@ -288,6 +330,7 @@ label($('#reset'),t.reset)
 $('#reset').onclick = () => {
   models.close()
   post('clear')
+  clearStream()
   reply = undefined
   questionBubble = undefined
   selected.clear()

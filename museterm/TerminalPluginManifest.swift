@@ -6,7 +6,7 @@ enum TerminalPluginManifest {
     static let permissions = [
         "palette", "terminal.fill", "ai.suggest", "recording.observe",
         "agent.screen.read", "agent.auto_respond", "agent.key_remap", "attention.hook",
-        "sidecar.panel", "ai.chat", "terminal.tabs", "terminal.read_context", "playbook.draft", "storage", "paste.history",
+        "sidecar.panel", "ai.chat", "terminal.tabs", "terminal.inspect", "terminal.read_context", "playbook.draft", "storage", "paste.history",
         "ui.modal", "ui.stage", "app.guide",
     ]
     private static let lifecycleScripts = ["preinstall", "install", "postinstall", "prepare"]

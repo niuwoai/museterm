@@ -16,6 +16,7 @@ export const pluginPermissions = [
   "ai.chat",
   "terminal.read_context",
   "terminal.tabs",
+  "terminal.inspect",
   "playbook.draft",
   "storage",
 ] as const
@@ -106,6 +107,8 @@ export interface SidecarChatAction {
 
 export interface SidecarTab {
   id: string
+  runID?: string
+  inputRevision?: string
   shortID: string
   title: string
   targetKind: "local" | "ssh"

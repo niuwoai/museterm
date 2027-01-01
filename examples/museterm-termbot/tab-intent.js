@@ -82,14 +82,37 @@ export function intent(text, tabs, ids = []) {
   if (/不要|别看|不用|无需|不需要|禁止|do not|don't|without/i.test(value) &&
       /标签|终端|附加|上下文|tabs?|context|attach/i.test(value)) return {type:'error',code:'skipped'}
   if (switchTo.test(value)) return switchIntent(value,tabs,ids)
+  const check = inspectionCommand(value)
+  if (check) {
+    const targets = ids.length ? ids.map(id => tabs.find(t => t.id === id)) : tabs.filter(t => t.isSelected)
+    if (targets.length !== 1 || !targets[0]) return { type:'error', code:'singleTab' }
+    return { type:'check', targets, command:check }
+  }
+  const named = value.match(/^(?:在|on )?((?:当前|这个|第[一二两三四五六七八九十\d]+个?)(?:标签页?|终端)|T\d+|tab \d+)(?:里|中|上)?[，, ]*(.+)$/i)
+  const namedCheck = named && inspectionCommand(named[2])
+  if (namedCheck) return { ...resolve('check',[named[1]],tabs,ids), command:namedCheck }
   const selection = selectionIntent(value,tabs,ids)
   if (selection) return selection
   return inspectionIntent(value,tabs,ids)
 }
 
+// This grammar runs only on composer input. Swift independently gates the exact wire line.
+function inspectionCommand(value) {
+  const request = value.replace(/^(?:执行|运行|run\s+)(?:一下)?\s*/i,'').replace(/^查看一下/,'查看')
+  const disk = /^(?:查看|看看|看一下|看下|检查|查询|显示|查一下)(?:一下)?(?:当前的?|这个|这台机器的|系统的)?(?:磁盘|硬盘)(?:的)?(?:空间|占用量?|占有量|使用率|使用情况|用量|占用情况|空间使用情况|剩余空间)(?:怎么样|如何)?$/
+  if (disk.test(request) || /^(?:df -h|(?:check|show) (?:the )?disk (?:usage|space))$/i.test(request)) return '/bin/df -h'
+  if (request === 'df -h /') return '/bin/df -h /'
+  if (/^(?:pwd|(?:查看|看看|显示)当前(?:工作)?目录|show (?:the )?working directory)$/i.test(request)) return '/bin/pwd'
+  if (/^(?:uptime|查看系统运行时间|show uptime)$/i.test(request)) return '/usr/bin/uptime'
+  const file = request.match(/^(?:查看|看看|看一下|读一下|读取|cat |read |show )\s*(?:文件\s*)?([a-zA-Z0-9_/][a-zA-Z0-9_./-]{0,159})(?:的内容)?$/)
+  if (file && /[./]|^LICENSE$/.test(file[1])) return '/usr/bin/head -c 4096 ' + file[1]
+}
+
 function switchIntent(value,tabs,ids) {
   const [key,tail] = clauses(value.replace(switchTo,''))
   if (!tail) return resolve('focus',[key],tabs,ids)
+  const command = inspectionCommand(tail)
+  if (command) return { ...resolve('check',[key],tabs,ids,true), command }
   const onlyAttach = attach.test(tail) && !/(?:分析|总结|查看|看看|解释|inspect|summari[sz]e)/i.test(tail)
   if (!onlyAttach && !inspect.test(tail) && !content.test(tail)) return { type:'error', code:'ambiguous' }
   const action = resolve(onlyAttach ? 'attach' : 'inspect',[key],tabs,ids,true)

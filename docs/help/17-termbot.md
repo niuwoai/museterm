@@ -8,7 +8,7 @@ description: "Use termBot in MuseTerm to switch terminal tabs, explain shell err
 
 ## Enable termBot in MuseTerm
 
-1. [Install MuseTerm for Mac](01-start.md). The 1.303.0 download includes termBot 0.4.0. The plugin is off by default.
+1. [Install MuseTerm for Mac](01-start.md). The 1.307.0 download includes termBot 0.5.0. The plugin is off by default.
 2. Make sure Bun or Node.js is available. If MuseTerm cannot find your runtime, check **Settings → Plugins**.
 3. Open **Plugin Center**, find **termBot · Tab assistant**, review its permissions and enable it.
 4. Click the chat icon in the right sidebar. For AI answers, configure a provider in MuseTerm’s AI settings, then select a model below the message box. Your provider may charge for requests.
@@ -31,9 +31,17 @@ Suppose a service starts on staging but fails in production. Open both [SSH sess
 
 Check the attached tabs before each follow-up. Remove tabs you no longer want to share. To clear the conversation and pending suggestions, start a new chat.
 
+## Run a read-only check
+
+After upgrading, review the new inspection permission in Plugin Center. With one idle, non-production Bash or Zsh tab, ask **“Check disk usage”** or **“Read README.md”**. The built-in plugin runs a fixed check and sends the redacted result to your chosen model. Expand the result in chat to see the command output and exit code. Tables scroll horizontally inside the chat.
+
+Checks require shell integration. For SSH, enable remote command tracking. The automatic checks cover disk usage, the working directory, uptime and the first 4,096 bytes of selected files, including README.md and /etc/os-release. Production tabs require manual review.
+
 ## Review a command before running it
 
 Check the destination tab, host and existing input. Confirm the suggestion in MuseTerm to fill the command into the terminal. You can edit or discard it. **Press Return yourself** when you are ready to run it.
+
+The confirmation dialog indicates whether termBot will analyze the result. For tracked commands, the model receives the exit code and up to 6,000 characters of redacted output. Editing the line cancels capture. **Stop waiting** ends capture without interrupting the command. Waiting expires after three minutes.
 
 ## What does the AI model receive?
 

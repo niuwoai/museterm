@@ -12,8 +12,20 @@ enum TerminalPluginFill {
         in workspace: TerminalWorkspace,
         selectedID: TerminalSession.ID?,
         environment: TerminalEnvironmentKind?,
-        approval: (String, String) -> Bool = confirm
+        approval: @MainActor (String, String) -> Bool = confirm
     ) throws -> Bool {
+        guard let line = try approvedLine(command, plugin: plugin, in: workspace, selectedID: selectedID,
+                                          environment: environment, approval: approval) else { return false }
+        _ = try workspace.sendToolInput(to: "selected", bytes: Array(line.utf8))
+        return true
+    }
+
+    @MainActor
+    static func approvedLine(
+        _ command: String, plugin: TerminalPlugin, in workspace: TerminalWorkspace,
+        selectedID: TerminalSession.ID?, environment: TerminalEnvironmentKind?,
+        approval: @MainActor (String, String) -> Bool = confirm
+    ) throws -> String? {
         guard plugin.permissions.contains("terminal.fill") else {
             throw TerminalPluginError.missingPermission("terminal.fill")
         }
@@ -26,22 +38,29 @@ enum TerminalPluginFill {
             throw TerminalPluginError.failed(L10n.string("plugin.fill.blocked"))
         }
         let label = "\(plugin.displayName) → #\(target.shortID) · \(target.environment.rawValue)"
-        guard approval(label, line) else { return false }
+        guard approval(label, line) else { return nil }
         let risk = TerminalCommandRiskAnalyzer.profile(for: line)
         if environment == .production || risk.level == .dangerous {
-            guard approval(label, line) else { return false }
+            guard approval(label, line) else { return nil }
         }
         guard workspace.selectedTab?.id == selectedID, target.environment == environment else {
             throw TerminalPluginError.failed(L10n.string("plugin.fill.blocked"))
         }
-        _ = try workspace.sendToolInput(to: "selected", bytes: Array(line.utf8))
-        return true
+        return line
     }
 
     private static func confirm(label: String, command: String) -> Bool {
+        confirm(label: label, command: command, message: "plugin.confirm.message")
+    }
+
+    static func confirmInspection(label: String, command: String) -> Bool {
+        confirm(label: label, command: command, message: "plugin.confirm.inspection")
+    }
+
+    private static func confirm(label: String, command: String, message: String) -> Bool {
         let alert = NSAlert()
         alert.messageText = L10n.string("plugin.confirm.title")
-        alert.informativeText = L10n.format("plugin.confirm.message", label, command)
+        alert.informativeText = L10n.format(message, label, command)
         alert.alertStyle = .warning
         alert.addButton(withTitle: L10n.string("plugin.confirm.action"))
         alert.addButton(withTitle: L10n.string("action.cancel"))

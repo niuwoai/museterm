@@ -35,7 +35,7 @@ main { flex:1; overflow:auto; padding:0 18px; display:flex; flex-direction:colum
   @keyframes hoverbot { 50% { transform:translateY(-5px) } }
 }
 h1 { font:700 29px/1.25 ui-rounded,"SF Pro Rounded",sans-serif; letter-spacing:-1px; margin:0 }
-p { color:var(--sub); margin:6px 0 25px; text-wrap:balance }
+#home p { color:var(--sub); margin:6px 0 25px; text-wrap:balance }
 nav { display:grid; gap:8px }
 nav button,.tab { width:100%; border:1px solid var(--line); padding:12px 13px; border-radius:12px; background:var(--soft); gap:12px; font-weight:500 }
 nav button svg:first-child,.tab svg { color:var(--mint) }
@@ -101,7 +101,36 @@ textarea::placeholder { color:var(--sub) }
 .text,pre { white-space:pre-wrap; user-select:text; line-height:1.68 }
 pre,code { font:12px/1.65 ui-monospace,monospace; border-radius:6px; background:var(--soft); padding:2px 4px }
 pre { padding:10px; border:1px solid var(--line); margin:8px 0 }
+.markdown { white-space:normal }
+.markdown :is(p,ul,ol,blockquote,pre,.tableScroll) { margin:10px 0 }
+.markdown :is(h1,h2,h3,h4,h5,h6) { margin:16px 0 6px; font:650 14px/1.4 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif; letter-spacing:normal }
+.markdown h1 { font-size:18px }
+.markdown h2 { font-size:16px }
+.markdown :is(ul,ol) { padding-left:1.6em }
+.markdown li + li { margin-top:4px }
+.markdown li :is(ul,ol) { margin:4px 0 }
+.markdown blockquote { padding-left:10px; border-left:3px solid var(--mint); color:var(--sub) }
+.markdown hr { border:0; border-top:1px solid var(--line); margin:14px 0 }
+.markdown > :first-child { margin-top:0 }
+.markdown > :last-child { margin-bottom:0 }
+.tableScroll { overflow-x:auto; border:1px solid var(--line); border-radius:9px }
+.tableScroll:focus-visible { outline:2px solid var(--mint); outline-offset:1px }
+.markdown table { width:100%; border-spacing:0; font-size:12px; line-height:1.5; font-variant-numeric:tabular-nums }
+.markdown th,.markdown td { padding:7px 5px; text-align:left; vertical-align:top; overflow-wrap:normal }
+.markdown th { background:var(--hover); font-weight:600; white-space:nowrap }
+.markdown td { border-top:1px solid var(--line); min-width:3.25em }
+.markdown td:first-child:not(.alignRight) { min-width:7.5em }
+@media(min-width:360px) { .markdown th,.markdown td { padding-inline:8px } }
+.markdown tbody tr:nth-child(even) { background:var(--soft) }
+.markdown .alignRight { text-align:right }
+.markdown .alignCenter { text-align:center }
 .proposal { border:1px solid var(--line); border-radius:12px; padding:10px; margin-top:10px; font-size:12px; background:var(--soft) }
 .proposal pre { background:var(--base) }
 .proposal button { color:var(--mint); background:var(--wash); margin-left:auto }
-@media(max-height:610px) { .art { height:82px } .art svg { width:104px } nav button { padding:9px } p { margin-bottom:14px } }
+.inspection { border-left:2px solid var(--mint); padding-left:10px; margin:10px 0; font-size:12px }
+.inspection b { display:block; color:var(--sub) }
+.inspection summary { cursor:pointer; color:var(--mint); font-weight:550 }
+.inspection .failed { color:var(--ink); font-weight:650 }
+.inspection details pre { max-height:220px; overflow:auto; user-select:text }
+.text[data-watching] { color:var(--sub) }
+@media(max-height:610px) { .art { height:82px } .art svg { width:104px } nav button { padding:9px } #home p { margin-bottom:14px } }

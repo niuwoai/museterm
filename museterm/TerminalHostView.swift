@@ -734,6 +734,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
     /// only for this write can be released without swallowing the observer.
     func enqueueRuntimeToolInput(_ bytes: [UInt8], owner: String?,
                                  inputTimeout: TimeInterval? = nil,
+                                 validateWrite: (() -> Bool)? = nil,
                                  completion: ((Result<Void, Error>) -> Void)? = nil,
                                  afterSettled: (() -> Void)? = nil) throws {
         guard let handle = runtimeHandle else { throw TerminalAIControlError.inputRejected }
@@ -744,7 +745,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         guard activeSessionTunnel == nil else { throw TerminalToolError.sessionTunnelActive }
         guard activeZModemTransfer == nil, !zModemRecovering else { throw TerminalAIControlError.zmodemActive }
         guard let queue = runtimeInputQueue else { throw TerminalAIControlError.runtimeDisconnected }
-        if let enqueueError = queue.enqueueWithError(bytes, source: .ai, owner: owner, inputTimeout: inputTimeout, completion: { [weak self] result in
+        if let enqueueError = queue.enqueueWithError(bytes, source: .ai, owner: owner, inputTimeout: inputTimeout, validateWrite: validateWrite, completion: { [weak self] result in
             let observer = self?.pendingRuntimeToolInputObserver
             self?.pendingRuntimeToolInputObserver = nil
             if let completion { completion(result) } else { observer?(result) }
@@ -1674,6 +1675,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
               activeSessionTunnel == nil else {
             return
         }
+        session?.inspection?.receive(data)
         if let offset = runtimeParsingOffset, let handle = runtimeHandle,
            handle.features.contains(TerminalRuntimeLimits.commandLifecycleFeature), let generation = handle.info?.generation {
             pendingShellIntegrationEvents.append(contentsOf: shellIntegrationParser.acceptLocated(data, at: offset).map {
@@ -1841,6 +1843,8 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
             }
             return .success(())
         }
+        if fromTool && runtimeHandle != nil && session?.inspection == nil { session?.playbookChannel.invalidate() }
+        session?.inspection?.input(data, fromTool: fromTool)
         if runtimeHandle != nil {
             return .success(()) // Recording and command inference wait for the real PTY ACK.
         }
@@ -2644,6 +2648,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
                 self.runtimeParsingOffset = end - UInt64(data.count) + UInt64(min(data.count, max(0, historicalBytes)))
             }
             if response.hasGap == true {
+                session.inspection?.cancel()
                 session.playbookChannel.invalidate()
                 initialReplayHadGap = initialReplayThrough != nil
                 self.terminalView.beginTruncatedRuntimeReplay()
@@ -2694,6 +2699,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         }
         handle.onFailure = { [weak self, weak handle, weak session] error in
             guard let self, let handle, self.runtimeHandle === handle else { return }
+            session?.inspection?.cancel()
             session?.playbookChannel.invalidate()
             if case TerminalRuntimeConnectionError.sessionMissing = error {
                 session?.runtimeConnectionIssue = .sessionEnded
@@ -2714,6 +2720,7 @@ final class TerminalHostController: NSObject, LocalProcessTerminalViewDelegate {
         }
         handle.onRecovering = { [weak self, weak handle] in
             guard let self, let handle, self.runtimeHandle === handle else { return }
+            self.session?.inspection?.cancel()
             self.session?.playbookChannel.invalidate()
             // A slow parse and manual reconnect do not prove the backend is gone.
             // Keep an active automatic-reconnect notice until the original session

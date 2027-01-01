@@ -19,7 +19,10 @@ pet_sprites = %w[
 bundled_specs = [
   {
     dir: File.join(repo_root, "examples", "museterm-termbot"),
-    files: %w[package.json worker.js tab-intent.js web/index.html web/models.js web/app.js web/styles.css]
+    files: %w[
+      package.json worker.js tab-intent.js web/index.html web/models.js web/app.js web/styles.css
+      web/markdown.js web/vendor/markdown-it.umd.min.js web/vendor/markdown-it-LICENSE.txt
+    ]
   },
   {
     dir: File.join(repo_root, "examples", "museterm-agy-optimizer"),
