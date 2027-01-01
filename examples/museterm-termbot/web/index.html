@@ -58,15 +58,15 @@
       <div id="modelList"></div>
       <button id="follow"></button>
     </section>
-    <section id="picker" hidden>
+    <section id="picker" role="dialog" aria-labelledby="pickerTitle" hidden>
       <div class="bar"><strong id="pickerTitle"></strong><button id="dismiss"></button></div>
       <div id="options"></div>
-      <div class="bar"><button id="detach"></button><button id="done"></button></div>
+      <button id="detach"></button>
     </section>
     <div id="composer">
       <div id="chips"></div>
       <textarea maxlength="4000" rows="2" spellcheck="false"></textarea>
-      <div class="bar"><button id="attach"></button><button id="model" aria-haspopup="dialog" aria-controls="models" aria-expanded="false"><b></b></button><button id="send"></button></div>
+      <div class="bar"><button id="attach" aria-haspopup="dialog" aria-controls="picker" aria-expanded="false"></button><button id="model" aria-haspopup="dialog" aria-controls="models" aria-expanded="false"><b></b></button><button id="send"></button></div>
     </div>
     <div id="note"></div>
   </footer>

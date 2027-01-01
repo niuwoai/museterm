@@ -1,6 +1,8 @@
 # MuseTerm 架构
 
-> 当前版本：v1.300.0（Build 487）
+> 当前版本：v1.300.0-rc1（Build 488）
+
+termBot 的标签和模型选择器共用 `finishSelection()` 收起弹窗并恢复输入焦点。已选标签和用户草稿独立于弹窗可见状态。见[侧栏选择器交互规范](docs/PLUGIN_SYSTEM.md#侧栏选择器交互规范)。
 
 termBot 的模型菜单通过 Worker 调用 `host.ai.listModels(provider)`。宿主使用与聊天相同的服务地址和凭据查询模型，只向插件返回模型名。WebView 在内存中保存面板选择，Worker 在发送前检查服务商和模型 ID，按服务商隔离对话历史。
 

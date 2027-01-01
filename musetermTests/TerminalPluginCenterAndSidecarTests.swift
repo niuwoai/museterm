@@ -20,7 +20,7 @@ final class TerminalPluginCenterAndSidecarTests: XCTestCase {
         let bridge = TerminalPluginHostBridge(preferences: preferences)
         func models(_ permissions: [String]) async throws -> [String: Any] {
             let plugin = TerminalPlugin(id: "@test/termbot", directory: FileManager.default.temporaryDirectory,
-                displayName: "termBot", version: "0.2.0", permissions: permissions, commands: [], preferences: [],
+                displayName: "termBot", version: "0.2.0-rc1", permissions: permissions, commands: [], preferences: [],
                 screenProviders: [], autoRespondProviders: [], suggestExport: nil, recordingExport: nil,
                 enabled: true, source: "local", entry: "worker.js")
             return try await bridge.handleRPC(method: "host.ai.listModels",
@@ -60,14 +60,21 @@ final class TerminalPluginCenterAndSidecarTests: XCTestCase {
                 let selected = try await web.evaluateJavaScript("""
                 window.receive({type:'model',current:{provider:'mock',model:'initial'},
                   providers:[{id:'mock',name:'Test',configured:true}]})
+                window.receive({type:'tabs',tabs:[{id:'one',shortID:'T001',title:'Test',targetKind:'local',environment:'local'}]})
+                const closed = () => document.querySelector('#picker').hidden &&
+                  document.querySelector('#models').hidden && document.activeElement === document.querySelector('textarea')
+                document.querySelector('#attach').click()
+                document.querySelector('#options button').click()
+                const tabClosed = closed()
                 document.querySelector('#attach').click()
                 document.querySelector('#model').click()
                 window.receive({...window.payload,models:['test/alternate']})
                 document.querySelector('.modelRow[title="test/alternate"]').click()
+                const modelClosed = closed()
                 document.querySelector('textarea').value = 'test'
                 document.querySelector('textarea').dispatchEvent(new Event('input'))
                 document.querySelector('#send').click()
-                window.payload.choice.model
+                tabClosed && modelClosed && window.payload.ids[0] === 'one' && window.payload.choice.model
                 """)
                 XCTAssertEqual(selected as? String, "test/alternate")
                 return

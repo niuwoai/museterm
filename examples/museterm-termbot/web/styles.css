@@ -54,8 +54,8 @@ textarea::placeholder { color:var(--sub) }
 #model { font-size:12px; margin-left:auto; color:var(--sub); padding:6px 8px; gap:7px }
 #model::after { content:""; width:5px; height:5px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:translateY(-1px) rotate(45deg); flex:none }
 #model:hover,#model[aria-expanded=true] { color:var(--mint); background:var(--wash) }
-#send,#done { background:var(--mint); color:var(--base); border-radius:10px; font-weight:600; padding:7px }
-#send:not(:disabled):hover,#done:hover { filter:brightness(1.12) }
+#send { background:var(--mint); color:var(--base); border-radius:10px; font-weight:600; padding:7px }
+#send:not(:disabled):hover { filter:brightness(1.12) }
 #note { text-align:center; color:var(--sub); font-size:11px; margin-top:8px; text-wrap:balance }
 #picker,#models { position:absolute; bottom:calc(100% - 4px); left:14px; right:14px; padding:10px; border-radius:14px; background:var(--soft); border:1px solid var(--line); box-shadow:0 10px 36px #0003; font-size:12px }
 #picker strong,#models strong { padding-left:6px }

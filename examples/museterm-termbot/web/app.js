@@ -4,27 +4,28 @@ const t = zh ? {
   intro: '在这里聊天，随时切换或对比终端。', list: '列出所有标签页', create: '新建本地标签页',
   compare: '对比多个标签页', question: '对比所选标签页，找出关键差异和可能的错误。', attach: '选择标签',
   reset: '新对话', prompt: '问 termBot，或输入「切到第 2 个标签」', send: '发送', stop: '停止显示',
-  model: 'MuseTerm AI', settings: '请配置 AI', pick: '选择上下文 · 最多 4 个', done: '完成', remove: '全部移除',
+  model: 'MuseTerm AI', settings: '请配置 AI', pick: '选择上下文 · 最多 4 个', remove: '全部移除',
   note: '未附加终端内容 · 命令由你按回车执行', sharing: '发送时会将所选屏幕及近期命令的脱敏片段发给模型',
   empty: '没有打开的标签页', local: '本地', moved: '已切换到 ', created: '已新建 ', waiting: '正在思考…',
   aiError: '暂时无法回答。请检查 MuseTerm 的 AI 设置和网络，标签操作仍可使用。',
   stale: '无法确认目标标签，请刷新选择后重试。', review: '确认并填入…', filled: '已填入。请在目标终端检查后按回车。', declined: '已取消填入。',
-  choose: '选择要切换的标签页', stopped: '已停止显示回复。', missing: '标签已关闭', two: '请至少选择两个标签', close: '关闭'
+  choose: '选择要切换的标签页', stopped: '已停止显示回复。', missing: '标签已关闭', another: '再选一个', close: '关闭'
 } : {
   intro: 'Chat, switch tabs, or compare terminals.', list: 'List all tabs', create: 'New local tab',
   compare: 'Compare tabs', question: 'Compare the attached tabs. Identify key differences and likely errors.', attach: 'Add tabs',
   reset: 'New chat', prompt: 'Ask termBot or type “switch to tab 2”', send: 'Send', stop: 'Stop displaying',
-  model: 'MuseTerm AI', settings: 'Set up AI', pick: 'Attach up to 4 tabs', done: 'Done', remove: 'Remove all',
+  model: 'MuseTerm AI', settings: 'Set up AI', pick: 'Attach up to 4 tabs', remove: 'Remove all',
   note: 'No terminal attached · You press Return to run', sharing: 'Sending shares redacted screen and recent command excerpts with the model.',
   empty: 'No open tabs', local: 'Local', moved: 'Switched to ', created: 'Opened ', waiting: 'Thinking…',
   aiError: 'Check your MuseTerm AI settings and network. Local tab actions are still available.',
   stale: 'Target unavailable. Check your tab selection and try again.', review: 'Review & fill…', filled: 'Filled. Review and press Return in the terminal.', declined: 'Fill cancelled.',
-  choose: 'Select a tab to switch to', stopped: 'Stopped displaying the reply.', missing: 'Closed tab', two: 'Choose at least two tabs', close: 'Close'
+  choose: 'Select a tab to switch to', stopped: 'Stopped displaying the reply.', missing: 'Closed tab', another: 'Add another', close: 'Close'
 }
 const $ = selector => document.querySelector(selector)
 const input = $('textarea')
 const send = $('#send')
 const picker = $('#picker')
+const attach = $('#attach')
 const selected = new Map()
 let tabs = []
 let reply
@@ -57,14 +58,14 @@ function label(button, text) {
   button.setAttribute('aria-label', text)
 }
 const post = (type, fields = {}) => host.postMessage({ type, ...fields })
-const models = createModelPicker({ $, t, zh, post, label, el, icon, picker, input })
+const models = createModelPicker({ $, t, zh, post, label, el, icon, closeTabs, finishSelection })
 const nameOf = tab => '#' + tab.shortID + ' · ' + tab.title
 const scroll = () => { $('main').scrollTop = $('main').scrollHeight }
 function controls() {
   send.disabled = reviewing || (!reply && !input.value.trim())
   send.replaceChildren(icon(reply ? 'stop' : 'up', 19))
   label(send, reply ? t.stop : t.send)
-  $('#attach').disabled = !!reply || reviewing
+  attach.disabled = !!reply || reviewing
   $('#model').disabled = !!reply || reviewing
   $('#reset').disabled = reviewing
   $('#current').disabled = !!reply || reviewing
@@ -82,7 +83,7 @@ function row(tab, picking) {
     node.onclick = () => {
       if (checked) selected.delete(tab.id)
       else selected.set(tab.id, tab)
-      selection()
+      commitTabs()
     }
   } else node.onclick = () => {
     start()
@@ -93,8 +94,8 @@ function row(tab, picking) {
 function selection() {
   $('#options').replaceChildren(...tabs.map(tab => row(tab,true)))
   if (!tabs.length) $('#options').textContent = t.empty
-  $('#done').disabled = comparing && selected.size < 2
-  $('#done').textContent = comparing && selected.size < 2 ? t.two : t.done
+  $('#detach').hidden = !selected.size
+  updateAttachLabel()
   $('#chips').replaceChildren()
   let index = 0
   for (const [id, tab] of selected) {
@@ -102,21 +103,47 @@ function selection() {
     const title = tabs.some(t => t.id === id) ? tab.title : t.missing
     chip.append(el('b','','T' + (++index) + ' · ' + title),icon('close',13))
     label(chip, nameOf(tab))
-    chip.onclick = () => { selected.delete(id); selection() }
+    chip.onclick = () => { selected.delete(id); commitTabs() }
     $('#chips').append(chip)
   }
   $('#note').textContent = selected.size ? t.sharing : t.note
 }
-function openPicker(compare) {
+function updateAttachLabel() {
+  attach.replaceChildren(icon('attach',15), comparing && selected.size === 1 ? t.another : t.attach)
+}
+function closeTabs() {
+  picker.hidden = true
+  attach.setAttribute('aria-expanded','false')
+  if (!selected.size) comparing = false
+}
+function finishSelection() {
+  closeTabs()
   models.close()
-  comparing = compare
+  input.focus()
+}
+function commitTabs() {
+  if (comparing && selected.size >= 2 && !input.value) input.value = t.question
+  if (comparing && selected.size < 2 && input.value === t.question) input.value = ''
+  finishSelection()
+  selection()
+  controls()
+}
+function openPicker(compare = false) {
+  models.close()
+  if (compare) {
+    comparing = !input.value || input.value === t.question
+    if (selected.size >= 2) return commitTabs()
+  }
   picker.hidden = false
+  attach.setAttribute('aria-expanded','true')
   selection()
   post('refresh')
 }
 function start() {
   models.close()
-  picker.hidden = true
+  comparing = false
+  closeTabs()
+  updateAttachLabel()
   $('#home').hidden = true
   const container = el('article')
   const title = el('div','botLabel')
@@ -233,7 +260,7 @@ $('#reset').onclick = () => {
   post('clear')
   reply = undefined
   selected.clear()
-  picker.hidden = true
+  closeTabs()
   $('#thread').replaceChildren()
   $('#home').hidden = false
   input.value = ''
@@ -251,20 +278,17 @@ for (const key of ['list','create','compare']) {
 $('#pickerTitle').textContent = t.pick
 $('#dismiss').append(icon('close'))
 label($('#dismiss'),t.close)
-$('#dismiss').onclick = () => { picker.hidden = true }
+$('#dismiss').onclick = () => { closeTabs(); attach.focus() }
 $('#detach').textContent = t.remove
-$('#detach').onclick = () => { selected.clear(); selection() }
-$('#done').onclick = () => {
-  picker.hidden = true
-  if (comparing && !input.value) input.value = t.question
-  controls()
-  input.focus()
-}
-$('#attach').append(icon('attach',15),t.attach)
-$('#attach').onclick = () => picker.hidden ? openPicker(false) : picker.hidden = true
+$('#detach').onclick = () => { selected.clear(); commitTabs() }
+attach.onclick = () => picker.hidden ? openPicker() : closeTabs()
 input.placeholder = t.prompt
 label(input, t.prompt)
 input.oninput = () => {
+  if (comparing) {
+    comparing = false
+    updateAttachLabel()
+  }
   input.style.height = 'auto'
   input.style.height = Math.max(52,input.scrollHeight) + 'px'
   controls()
@@ -275,7 +299,12 @@ input.onkeydown = event => {
     if (!reply) submit()
   }
 }
-document.addEventListener('keydown', event => { if (event.key === 'Escape') picker.hidden = true })
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !picker.hidden) { closeTabs(); attach.focus() }
+})
+document.addEventListener('pointerdown', event => {
+  if (!picker.hidden && !picker.contains(event.target) && !attach.contains(event.target)) closeTabs()
+})
 send.onclick = submit
 host.onFocus(refresh)
 host.onOpen(refresh)

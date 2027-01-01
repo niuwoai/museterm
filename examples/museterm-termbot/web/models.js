@@ -1,4 +1,4 @@
-function createModelPicker({ $, t, zh, post, label, el, icon, picker, input }) {
+function createModelPicker({ $, t, zh, post, label, el, icon, closeTabs, finishSelection }) {
   const copy = zh ? {
     title:'选择模型', provider:'服务商', search:'搜索或输入模型 ID', reload:'刷新列表',
     follow:'跟随 MuseTerm 设置', loading:'正在获取模型…', use:'使用 ',
@@ -44,8 +44,7 @@ function createModelPicker({ $, t, zh, post, label, el, icon, picker, input }) {
   function choose(value) {
     choice = value
     updateLabel()
-    close()
-    input.focus()
+    finishSelection()
   }
 
   function option(model, custom = false) {
@@ -90,7 +89,7 @@ function createModelPicker({ $, t, zh, post, label, el, icon, picker, input }) {
   }
 
   function open() {
-    picker.hidden = true
+    closeTabs()
     panel.hidden = false
     button.setAttribute('aria-expanded','true')
     const available = providers.filter(p => p.configured)
