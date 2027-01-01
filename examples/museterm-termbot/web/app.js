@@ -3,9 +3,12 @@ const zh = host.locale.toLowerCase().startsWith('zh')
 const t = zh ? {
   intro: '在这里聊天，随时切换或对比终端。', list: '列出所有标签页', create: '新建本地标签页',
   compare: '对比多个标签页', question: '对比所选标签页，找出关键差异和可能的错误。', attach: '选择标签',
-  reset: '新对话', prompt: '问 termBot，或输入「切到第 2 个标签」', send: '发送', stop: '停止显示',
+  reset: '新对话', prompt: '问 termBot，或输入「切到第二个标签，看看输出」', send: '发送', stop: '停止显示',
   model: 'MuseTerm AI', settings: '请配置 AI', pick: '选择上下文 · 最多 4 个', remove: '全部移除',
-  note: '未附加终端内容 · 命令由你按回车执行', sharing: '发送时会将所选屏幕及近期命令的脱敏片段发给模型',
+  note: '点名查看标签时，会将脱敏片段发给模型', sharing: '发送时会将所选屏幕及近期命令的脱敏片段发给模型',
+  context: '已附加', cleared: '已清空标签上下文', switched: '已切换并附加', clarify: '请选择你指的标签，选定后继续',
+  ambiguous: '请用标签序号或短编号分别指定目标。', limit: '一次最多附加 4 个标签，请先移除一些。',
+  skipped: '没有读取终端。需要移除所有附加标签时，输入「清空上下文」。',
   empty: '没有打开的标签页', local: '本地', moved: '已切换到 ', created: '已新建 ', waiting: '正在思考…',
   aiError: '暂时无法回答。请检查 MuseTerm 的 AI 设置和网络，标签操作仍可使用。',
   stale: '无法确认目标标签，请刷新选择后重试。', review: '确认并填入…', filled: '已填入。请在目标终端检查后按回车。', declined: '已取消填入。',
@@ -13,9 +16,12 @@ const t = zh ? {
 } : {
   intro: 'Chat, switch tabs, or compare terminals.', list: 'List all tabs', create: 'New local tab',
   compare: 'Compare tabs', question: 'Compare the attached tabs. Identify key differences and likely errors.', attach: 'Add tabs',
-  reset: 'New chat', prompt: 'Ask termBot or type “switch to tab 2”', send: 'Send', stop: 'Stop displaying',
+  reset: 'New chat', prompt: 'Ask termBot or try “switch to tab 2 and show its output”', send: 'Send', stop: 'Stop displaying',
   model: 'MuseTerm AI', settings: 'Set up AI', pick: 'Attach up to 4 tabs', remove: 'Remove all',
-  note: 'No terminal attached · You press Return to run', sharing: 'Sending shares redacted screen and recent command excerpts with the model.',
+  note: 'Asking to inspect a tab shares redacted excerpts with the model.', sharing: 'Sending shares redacted screen and recent command excerpts with the model.',
+  context: 'Attached', cleared: 'Tab context cleared', switched: 'Switched and attached', clarify: 'Choose the tab you meant to continue',
+  ambiguous: 'Specify each tab by position or short ID.', limit: 'Up to 4 tabs. Remove a tab before adding more.',
+  skipped: 'No terminal was read. Type “clear context” to remove all attachments.',
   empty: 'No open tabs', local: 'Local', moved: 'Switched to ', created: 'Opened ', waiting: 'Thinking…',
   aiError: 'Check your MuseTerm AI settings and network. Local tab actions are still available.',
   stale: 'Target unavailable. Check your tab selection and try again.', review: 'Review & fill…', filled: 'Filled. Review and press Return in the terminal.', declined: 'Fill cancelled.',
@@ -31,6 +37,7 @@ let tabs = []
 let reply
 let reviewing = false
 let comparing = false
+let questionBubble
 const paths = {
   provider:'M3 7l9-4 9 4-9 4zM3 12l9 4 9-4M3 17l9 4 9-4', chevron:'M6 9l6 6 6-6',
   refresh:'M20 10a8 8 0 1 0-2 8M20 4v6h-6', search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0zM15 15l6 6',
@@ -72,8 +79,9 @@ function controls() {
   $('#reset').disabled = reviewing
   $('#current').disabled = !!reply || reviewing
   document.querySelectorAll('#thread button').forEach(btn => { btn.disabled = !!reply || reviewing })
+  document.querySelectorAll('#chips button').forEach(btn => { btn.disabled = !!reply || reviewing })
 }
-function row(tab, picking) {
+function row(tab, picking, token) {
   const node = el('button','tab')
   const kind = tab.targetKind === 'ssh' ? 'SSH' : t.local
   const checked = selected.has(tab.id)
@@ -89,7 +97,7 @@ function row(tab, picking) {
     }
   } else node.onclick = () => {
     start()
-    post('focus', { id: tab.id })
+    post(token ? 'resolve' : 'focus', { id: tab.id, token })
   }
   return node
 }
@@ -105,6 +113,7 @@ function selection() {
     const title = tabs.some(t => t.id === id) ? tab.title : t.missing
     chip.append(el('b','','T' + (++index) + ' · ' + title),icon('close',13))
     label(chip, nameOf(tab))
+    chip.disabled = !!reply || reviewing
     chip.onclick = () => { selected.delete(id); commitTabs() }
     $('#chips').append(chip)
   }
@@ -159,11 +168,27 @@ function start() {
 function ask(text, ids = [...selected.keys()]) {
   if (!text || reviewing || reply) return
   const bubble = el('div','user')
+  questionBubble = bubble
   if (ids.length) bubble.append(el('small','',ids.map((id,i) => 'T' + (i+1) + ' #' + selected.get(id).shortID).join('  ')))
   bubble.append(text)
   $('#thread').append(bubble)
   start()
   post('send', { text, ids, choice: models.choice })
+}
+function applyContext(message) {
+  selected.clear()
+  for (const tab of message.tabs) selected.set(tab.id,tab)
+  selection()
+  const names = message.tabs.map(tab => {
+    const number = tabs.findIndex(live => live.id === tab.id) + 1
+    const position = zh ? '第 ' + number + ' 个标签' : 'Tab ' + number
+    return (number ? position + ' ' : '') + '#' + tab.shortID
+  }).join('  ')
+  questionBubble?.querySelector('small')?.remove()
+  const summary = names ? (message.moved ? t.switched : t.context) + ' · ' + names : t.cleared
+  if (message.analyzing) questionBubble?.prepend(el('small','',summary))
+  else finish(summary)
+  scroll()
 }
 function finish(text) {
   if (!reply) start()
@@ -230,11 +255,13 @@ host.onMessage(message => {
       scroll()
       break
     case 'list': {
-      const node = finish(message.tabs.length ? t.choose : t.empty)
-      node.append(...message.tabs.map(tab => row(tab,false)))
+      const action = message.purpose && message.purpose !== 'focus' ? t.clarify : t.choose
+      const node = finish(message.tabs.length ? action : t.empty)
+      node.append(...message.tabs.map(tab => row(tab,false,message.token)))
       node.scrollIntoView({ block:'start' })
       break
     }
+    case 'context': applyContext(message); break
     case 'moved': finish((message.created ? t.created : t.moved) + nameOf(message.tab)); break
     case 'answer': renderAnswer(message); break
     case 'error': finish(t[message.code]); break
@@ -261,6 +288,7 @@ $('#reset').onclick = () => {
   models.close()
   post('clear')
   reply = undefined
+  questionBubble = undefined
   selected.clear()
   closeTabs()
   $('#thread').replaceChildren()

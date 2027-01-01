@@ -157,7 +157,7 @@ final class TerminalPluginCenterAndSidecarTests: XCTestCase {
         let bridge = TerminalPluginHostBridge(preferences: preferences)
         func models(_ permissions: [String]) async throws -> [String: Any] {
             let plugin = TerminalPlugin(id: "@test/termbot", directory: FileManager.default.temporaryDirectory,
-                displayName: "termBot", version: "0.2.0-rc2", permissions: permissions, commands: [], preferences: [],
+                displayName: "termBot", version: "0.3.0", permissions: permissions, commands: [], preferences: [],
                 screenProviders: [], autoRespondProviders: [], suggestExport: nil, recordingExport: nil,
                 enabled: true, source: "local", entry: "worker.js")
             return try await bridge.handleRPC(method: "host.ai.listModels",
@@ -249,6 +249,11 @@ final class TerminalPluginCenterAndSidecarTests: XCTestCase {
         await session.sendWebMessageFromView(#"{"type":"send","text":"切换到第一个标签"}"#)
         XCTAssertEqual(workspace.selectedID, first.id)
         XCTAssertTrue(events.contains { $0.contains("moved") })
+        events.removeAll()
+        await session.sendWebMessageFromView(#"{"type":"send","text":"切到第二个标签页，然后附加到上下文"}"#)
+        let second = try XCTUnwrap(workspace.tabs.last)
+        XCTAssertEqual(workspace.selectedID, second.id)
+        XCTAssertTrue(events.contains { $0.contains(#""context""#) && $0.contains(second.id.uuidString) })
         events.removeAll()
         await session.restart()
         XCTAssertTrue(session.isRunning)

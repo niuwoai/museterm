@@ -8,7 +8,7 @@ const assert = require('node:assert/strict')
 async function main() {
   const { fixture } = await import('./fixture.js')
   const browser = await chromium.launch({channel:'chrome',headless:true})
-  const out = path.resolve(__dirname,'../../../.scratch/termbot-0.2.0-rc2')
+  const out = path.resolve(__dirname,'../../../.scratch/termbot-0.3.0')
   fs.mkdirSync(out,{ recursive:true })
   try {
     for (const [theme,width,locale] of [['dark',412,'zh-Hans'],['light',320,'en']]) {
@@ -126,6 +126,31 @@ async function main() {
       await page.locator('#follow').click()
       await checkSelection(0)
       assert.equal(await page.locator('#model b').textContent(),'codex/team-default')
+      await page.locator('#reset').click()
+      const chat = async text => {
+        await page.locator('textarea').fill(text)
+        await page.locator('#send').click()
+        await page.locator('#model:not(:disabled)').waitFor()
+      }
+      const previous = requests.length
+      await chat('附加第一个标签页')
+      assert.equal(await page.locator('#chips button').count(),1)
+      await chat('再加上第三个标签页')
+      assert.equal(await page.locator('#chips button').count(),2)
+      assert.equal(requests.length,previous)
+      const before = reads.length
+      await chat('切到第二个标签，然后看一下第二个标签的内容是什么。')
+      assert.equal(requests.length,previous+1)
+      assert.deepEqual(reads.slice(before),['id-1'])
+      assert.equal(await page.locator('#current b').textContent(),'api-server')
+      assert.equal(await page.locator('#chips button').count(),1)
+      assert.match(await page.locator('#chips button').textContent(),/api-server/)
+      assert.match(await page.locator('.user small').last().textContent(),/#BC52/)
+      await chat('清空上下文')
+      assert.equal(await page.locator('#chips button').count(),0)
+      await chat('对，看一下这个标签页的内容是什么。')
+      assert.deepEqual(reads.slice(before),['id-1','id-1'])
+      assert.equal(await page.locator('#chips button').count(),1)
       assert.deepEqual(errors,[])
       await page.close()
       console.log('Passed', theme, width, locale)
