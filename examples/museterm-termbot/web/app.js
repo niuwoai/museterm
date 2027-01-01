@@ -5,7 +5,7 @@ const t = zh ? {
   compare: '对比多个标签页', question: '对比所选标签页，找出关键差异和可能的错误。', attach: '选择标签',
   reset: '新对话', prompt: '问 termBot，或输入「切到第二个标签，看看输出」', send: '发送', stop: '停止显示',
   model: 'MuseTerm AI', settings: '请配置 AI', pick: '选择上下文 · 最多 4 个', remove: '全部移除',
-  note: '点名查看标签时，会将脱敏片段发给模型', sharing: '发送时会将所选屏幕及近期命令的脱敏片段发给模型',
+  note: '查看或追问终端时，会将脱敏片段发给模型', sharing: '发送时会将所选屏幕及近期命令的脱敏片段发给模型',
   context: '已附加', cleared: '已清空标签上下文', switched: '已切换并附加', clarify: '请选择你指的标签，选定后继续',
   ambiguous: '请用标签序号或短编号分别指定目标。', limit: '一次最多附加 4 个标签，请先移除一些。',
   skipped: '没有读取终端。需要移除所有附加标签时，输入「清空上下文」。',
@@ -18,7 +18,7 @@ const t = zh ? {
   compare: 'Compare tabs', question: 'Compare the attached tabs. Identify key differences and likely errors.', attach: 'Add tabs',
   reset: 'New chat', prompt: 'Ask termBot or try “switch to tab 2 and show its output”', send: 'Send', stop: 'Stop displaying',
   model: 'MuseTerm AI', settings: 'Set up AI', pick: 'Attach up to 4 tabs', remove: 'Remove all',
-  note: 'Asking to inspect a tab shares redacted excerpts with the model.', sharing: 'Sending shares redacted screen and recent command excerpts with the model.',
+  note: 'Tab questions and follow-ups share redacted excerpts with the model.', sharing: 'Sending shares redacted screen and recent command excerpts with the model.',
   context: 'Attached', cleared: 'Tab context cleared', switched: 'Switched and attached', clarify: 'Choose the tab you meant to continue',
   ambiguous: 'Specify each tab by position or short ID.', limit: 'Up to 4 tabs. Remove a tab before adding more.',
   skipped: 'No terminal was read. Type “clear context” to remove all attachments.',
@@ -133,6 +133,7 @@ function finishSelection() {
   input.focus()
 }
 function commitTabs() {
+  post('selectionChanged')
   if (comparing && selected.size >= 2 && !input.value) input.value = t.question
   if (comparing && selected.size < 2 && input.value === t.question) input.value = ''
   finishSelection()

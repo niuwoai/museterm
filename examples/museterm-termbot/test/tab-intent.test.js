@@ -42,6 +42,74 @@ test('a short follow-up is bound to the immediately preceding focus, not a diffe
   assert.deepEqual(f.reads,['id-2'])
 })
 
+test('remember the switched tab across small talk and multiple follow-ups, using fresh samples', async () => {
+  const f = fixture()
+  await f.send('切到第二个标签页')
+  await f.send('好的')
+  await f.run({type:'refresh'})
+  assert.equal(f.reads.length,0)
+  f.tabs.unshift(f.tabs.splice(1,1)[0])
+  await f.send('这里为什么报错了？')
+  assert.deepEqual(context(f),['id-1'])
+  assert.match(f.requests.at(-1).messages[0].content,/"tabNumber":1/)
+  const original = f.host.terminal.getContext
+  f.host.terminal.getContext = async id => ({...await original(id),screenTail:'new output'})
+  await f.send('那怎么修复？')
+  assert.deepEqual(f.reads,['id-1','id-1'])
+  const messages = f.requests.at(-1).messages
+  assert.equal(messages[0].content,'这里为什么报错了？')
+  assert.match(messages.at(-2).content,/new output/)
+  assert.doesNotMatch(JSON.stringify(messages),/sample-id-1/)
+  assert.equal(f.fills.length,0)
+})
+
+test('direct references and subsequent switches replace the conversation target', async () => {
+  const f = fixture()
+  await f.send('切到第二个标签页')
+  await f.send('分析第三个标签的日志')
+  await f.send('这个错误是什么意思')
+  await f.send('切到第一个标签页')
+  await f.send('Why did this fail?', ['id-2'])
+  assert.deepEqual(f.reads,['id-2','id-2','id-0'])
+  assert.deepEqual(context(f),['id-0'])
+})
+
+test('a switch alone does not share samples for unrelated or quoted questions', async () => {
+  const f = fixture()
+  await f.send('切到第二个标签页')
+  for (const text of ['这里天气如何？','为什么 Python 这样写会报错？','翻译「这里为什么报错了」','不要读取这里的报错']) {
+    await f.send(text)
+  }
+  assert.deepEqual(f.reads,[])
+})
+
+for (const change of ['closed','replaced','environment','kind','manual switch']) {
+  test('no fallback on an ambiguous follow-up after ' + change, async () => {
+    const f = fixture()
+    await f.send('切到第二个标签页')
+    if (change === 'closed') f.tabs.splice(1,1)
+    if (change === 'replaced') f.tabs[1].id = 'replacement'
+    if (change === 'environment') f.tabs[1].environment = 'production'
+    if (change === 'kind') f.tabs[1].targetKind = 'local'
+    if (change === 'manual switch') await f.host.terminal.focusTab('id-2')
+    await f.send('这里为什么报错了')
+    assert.equal(f.events.at(-1).code,'stale')
+    assert.equal(f.reads.length + f.requests.length,0)
+  })
+}
+
+for (const reset of ['clear','clearContext','selectionChanged','detach']) {
+  test('forget the conversation target after ' + reset, async () => {
+    const f = fixture()
+    await f.send('切到第二个标签页')
+    if (reset === 'clearContext') await f.send('清空上下文')
+    else if (reset === 'detach') await f.send('移除第二个标签页',['id-1'])
+    else await f.run({type:reset})
+    await f.send('这里为什么报错了')
+    assert.deepEqual(f.reads,[])
+  })
+}
+
 test('manage attachments by chat without reading any terminal or contacting AI', async () => {
   const f = fixture()
   await f.send('帮我把第二个标签页的上下文附加进来')

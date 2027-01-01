@@ -1,4 +1,4 @@
-import { intent, replyTarget } from './tab-intent.js'
+import { intent, isTabFollowUp, replyTarget } from './tab-intent.js'
 
 const maxTabs = 4
 const maxTurns = 5
@@ -57,7 +57,22 @@ export function createTermBot(host) {
   let filling = false
   let currentProvider
   let clarification
-  let lastFocus
+  let topic
+
+  function remember(tab, tabs) {
+    // Keep the identity, never a screen snapshot or a position in the tab bar.
+    topic = tab && {
+      id:tab.id, environment:tab.environment, kind:tab.targetKind,
+      selectedID:tabs.find(t => t.isSelected)?.id
+    }
+  }
+
+  function followUp(tabs) {
+    const live = tabs.find(t => t.id === topic.id)
+    if (!live || live.environment !== topic.environment || live.targetKind !== topic.kind ||
+        tabs.find(t => t.isSelected)?.id !== topic.selectedID) throw Error('Tab changed')
+    return { type:'inspect', targets:[live] }
+  }
 
   async function listModels({ provider, request }) {
     const result = { type:'models', provider, request, models:[] }
@@ -85,7 +100,7 @@ export function createTermBot(host) {
   function reset() {
     active = undefined
     clarification = undefined
-    lastFocus = undefined
+    topic = undefined
     history = []
     pending.clear()
   }
@@ -102,7 +117,7 @@ export function createTermBot(host) {
     const tab = action.type === 'new' ? await host.terminal.newTab() : await host.terminal.focusTab(action.id)
     if (active !== job) return
     if (!tab.isSelected || (action.type === 'focus' && tab.id !== action.id)) throw Error('Switch failed')
-    lastFocus = tab
+    remember(tab,[tab])
     post({ type: 'moved', created: action.type === 'new', tab })
     await snapshot()
   }
@@ -131,6 +146,7 @@ export function createTermBot(host) {
     if (selected.size > maxTabs) return post({ type:'error', code:'limit' })
     const chosen = [...selected].map(id => tabs.find(t => t.id === id))
     if (chosen.some(t => !t)) throw Error('Tab changed')
+    remember(chosen.length === 1 ? chosen[0] : undefined,tabs)
     post({ type:'context', tabs:chosen, moved:action.focus })
   }
 
@@ -138,6 +154,7 @@ export function createTermBot(host) {
     const { text, ids = [], choice } = message
     if (!action) return answer(text,ids,tabs,job,choice)
     if (action.type === 'error') return post(action)
+    if (action.type !== 'list') topic = undefined
     if (action.candidates) {
       clarification = { token:++token, action, message }
       return post({ type:'list', tabs:action.candidates, token, purpose:action.type })
@@ -163,8 +180,6 @@ export function createTermBot(host) {
 
   function plan(message,tabs) {
     const text = String(message.text || '').trim()
-    const previous = lastFocus
-    lastFocus = undefined
     if (message.type === 'resolve') return resume(message,tabs)
     if (message.type === 'focus') {
       clarification = undefined
@@ -178,13 +193,9 @@ export function createTermBot(host) {
       if (id) return resume({ id, token:clarification.token },tabs)
       clarification = undefined
     }
-    if (previous && /^(?:看看|看一下|查看|分析|总结)(?:一下)?(?:它的|里面的|里面|这里的)?(?:内容|输出|报错|日志|屏幕)[。！？?]*$/.test(text)) {
-      const live = tabs.find(t => t.id === previous.id)
-      if (!live?.isSelected || live.environment !== previous.environment || live.targetKind !== previous.targetKind)
-        throw Error('Tab changed')
-      return { message, action:{ type:'inspect', targets:[live] } }
-    }
-    return { message:{...message,text}, action:intent(text,tabs,message.ids) }
+    let action = intent(text,tabs,message.ids)
+    if (!action && topic && isTabFollowUp(text)) action = followUp(tabs)
+    return { message:{...message,text}, action }
   }
 
   async function review(key) {
@@ -221,7 +232,10 @@ export function createTermBot(host) {
       ...await sample(host, t, i), tabNumber:tabs.indexOf(t) + 1
     })))
     if (active !== job) return
-    if (action) post({ type:'context', tabs:chosen, moved:action.focus, analyzing:true })
+    if (action) {
+      remember(chosen.length === 1 ? chosen[0] : undefined,tabs)
+      post({ type:'context', tabs:chosen, moved:action.focus, analyzing:true })
+    }
     const key = JSON.stringify([override.provider || currentProvider, ids, targets.map(t => [t.id, t.environment])])
     if (scope !== key) history = []
     scope = key
@@ -265,6 +279,7 @@ export function createTermBot(host) {
       try {
         switch (message?.type) {
           case 'clear': reset(); break
+          case 'selectionChanged': topic = undefined; clarification = undefined; break
           case 'stop': active = undefined; break
           case 'refresh': {
             await snapshot()

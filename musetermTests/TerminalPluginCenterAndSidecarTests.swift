@@ -157,7 +157,7 @@ final class TerminalPluginCenterAndSidecarTests: XCTestCase {
         let bridge = TerminalPluginHostBridge(preferences: preferences)
         func models(_ permissions: [String]) async throws -> [String: Any] {
             let plugin = TerminalPlugin(id: "@test/termbot", directory: FileManager.default.temporaryDirectory,
-                displayName: "termBot", version: "0.3.0", permissions: permissions, commands: [], preferences: [],
+                displayName: "termBot", version: "0.4.0", permissions: permissions, commands: [], preferences: [],
                 screenProviders: [], autoRespondProviders: [], suggestExport: nil, recordingExport: nil,
                 enabled: true, source: "local", entry: "worker.js")
             return try await bridge.handleRPC(method: "host.ai.listModels",
