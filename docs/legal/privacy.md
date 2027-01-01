@@ -33,6 +33,8 @@ Our Umami server at stats.niuwoai.com receives the canonical page path, site nam
 
 Select **Decline** to use the site without analytics. We store your choice in this browser when possible. Google Analytics cookies have a lifetime of 180 days that can renew on visits. Open **Cookie settings** at the bottom of this page to change your choice. Declining stops future measurement by both services and removes our analytics cookies. It does not erase previously collected data. See [how Google processes partner site data](https://policies.google.com/technologies/partner-sites).
 
+We are comparing two homepage designs through January 29, 2027. The page can show either version without using analytics. If you allow analytics, we remember the version (A or B) in local storage and tell Google Analytics which version you saw and whether you clicked the Mac download on the homepage. Declining clears the saved version. After the test ends we clear it when you next visit a page with analytics settings.
+
 With your permission, we count clicks on the Mac download link. A click cannot tell us whether you installed the app. For referrals from 83d.me, willdeep.com, torows.com, some.im, GitHub, Google.com and Bing.com, we pass only the referring site’s origin when available. We omit its path, query and fragment. The calculators run locally without analytics or form submission.
 
 ## Terminal sessions and server checks
