@@ -25,6 +25,10 @@ Search Console 使用 museterm.app 网域资源。保留 Cloudflare 根域 Googl
 
 ### 站外入口与转化
 
+统计只接受 `tools/ops/analytics.js` 中登记的公开活动标签。链接必须包含 `utm_source`、`utm_medium`、`utm_campaign`，可选 `utm_content` 和 `utm_term`。五个字段中有重复或未登记的值时整组丢弃。请勿写入个人标识、搜索原文或凭据。自然发布和单独的付费素材应使用不同链接，分别标注 `social` 和 `paid_social`。同一个链接的自然和付费流量无法自动拆分。
+
+访客同意后，当前标签页中最近一次有效活动在 30 分钟内用于站内访问和下载点击。Umami 查看 UTM 并按活动筛选下载事件。在 GA4 查看手动广告系列维度和下载事件，注意会话归因与逐事件统计有差异。只统计可观测的点击，不推断下载完成或安装。
+
 首批入口为 [83d](https://83d.me/zh/products/museterm)、[WillDeep 教程](https://willdeep.com/guide/mac/09-panels)、[Torows](https://torows.com/en)、[some.im](https://some.im/zh/apps/museterm)、[Homebrew](https://github.com/niuwoai/homebrew-tap/blob/main/Casks/museterm.rb) 和 [GitHub](https://github.com/niuwoai/museterm)。产品安装命令沿用第三方 Tap，不表示收录于 Homebrew 官方 Cask 库。
 
 同意统计后，GA4 只接收许可名单内来源的站点根地址。浏览器或来源站可能不发送来源，无法区分的访问保留未知。下载按钮事件为 `museterm_download_click`，只代表点击。按着陆页和来源对比“发生点击的会话数 / 有效同意统计的会话数”，不能据此推断安装或付费。计算器、交互演示和报告页不采集事件。

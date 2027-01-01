@@ -1,7 +1,7 @@
 ---
 title: Privacy Policy
 order: 1
-updated: January 1, 2027
+updated: January 2, 2027
 description: What stays on your Mac, which services receive data, and how to manage or delete it.
 ---
 ## Who operates MuseTerm
@@ -27,9 +27,13 @@ The demo reads an imported snapshot in browser memory. It does not upload it or 
 
 ## Optional website analytics
 
-If you select **Allow**, we measure visits and Mac download clicks with Google Analytics and self-hosted Umami on eligible pages at museterm.app. Google receives the page title and canonical page address, usage events, browser and device information, cookie identifiers and network information such as your IP address. We exclude URL query strings and fragments from the reported page address. We do not enable advertising features or load Analytics on the interactive demo or sample report.
+If you select **Allow**, we measure visits and Mac download clicks with Google Analytics and self-hosted Umami on eligible pages at museterm.app. Google receives the page title and canonical page address, usage events, browser and device information, cookie identifiers and network information such as your IP address. We do not enable Google advertising features.
 
-Our Umami server at stats.niuwoai.com receives the canonical page path, site name, an optional referring origin and the download event name when you click a Mac installer link. Requests include network and browser information such as IP address and user agent. We do not send query strings, fragments, form values or an individual user ID to Umami. Our Umami integration sets no cookies. We exclude the developer tools, agent kit pages, interactive demo and sample report from both services.
+Our Umami server at stats.niuwoai.com receives the canonical page path, site name, an optional referring origin and the download event name when you click a Mac installer link. Requests include network and browser information such as IP address and user agent. We do not send form values or an individual user ID to Umami. Our Umami integration sets no cookies. We exclude the developer tools, agent kit pages, interactive demo and sample report from both services.
+
+With your permission, we also measure which campaigns bring visitors and lead to Mac download clicks. We accept only preapproved public labels for source, medium, campaign, content and term (utm_source, utm_medium, utm_campaign, utm_content and utm_term). We add these labels to the path sent to Umami and pass them separately to Google Analytics. After you allow analytics, we remove query parameters from the address bar before loading Google Analytics. We exclude other link parameters, URL fragments and free-form search terms from our analytics reports.
+
+We use session storage in this tab to carry approved labels to other eligible pages for up to 30 minutes. A new tagged visit replaces them. We discard expired labels on the next check. Declining clears them in this tab. This limit applies to the browser's campaign labels. It does not delete reports already received by either service.
 
 Select **Decline** to use the site without analytics. We store your choice in this browser when possible. Google Analytics cookies have a lifetime of 180 days that can renew on visits. Open **Cookie settings** at the bottom of this page to change your choice. Declining stops future measurement by both services and removes our analytics cookies. It does not erase previously collected data. See [how Google processes partner site data](https://policies.google.com/technologies/partner-sites).
 
