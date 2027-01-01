@@ -2524,6 +2524,8 @@
 "plugin.sidecar.toggle.close" = "关闭右侧边栏";
 "plugin.sidecar.open_action" = "打开 %@";
 "plugin.sidecar.more" = "更多操作";
+"plugin.sidecar.detach" = "在独立窗口中打开";
+"plugin.sidecar.dock" = "放回右侧栏";
 "plugin.sidecar.logs.title" = "查看插件日志";
 "plugin.sidecar.logs.empty" = "暂无标准错误输出日志。";
 "plugin.sidecar.restart" = "重启插件";

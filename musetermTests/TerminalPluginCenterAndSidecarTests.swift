@@ -1,10 +1,134 @@
 import CryptoKit
 import Foundation
+import SwiftUI
 import WebKit
 import XCTest
 @testable import museterm
 
 final class TerminalPluginCenterAndSidecarTests: XCTestCase {
+    @MainActor
+    private func webPages(in view: NSView?) -> [WKWebView] {
+        guard let view else { return [] }
+        if let web = view as? WKWebView { return [web] }
+        return view.subviews.flatMap { webPages(in: $0) }
+    }
+
+    @MainActor
+    func testSidecarMountKeepsWebKitPageWhenDockIsRecreated() async throws {
+        let manager = PluginSidecarHostManager(notificationCenter: NotificationCenter())
+        let panel = TerminalPluginSidecarPanel(id: "chat", title: "Chat", symbol: "message",
+            kind: .webview, exportName: "", webEntry: "index.html", priority: 1)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try "<textarea></textarea>".write(to: directory.appendingPathComponent("index.html"),
+                                          atomically: true, encoding: .utf8)
+        let plugin = TerminalPlugin(id: "test.web", directory: directory, displayName: "Test",
+            version: "1.0.0", permissions: ["sidecar.panel"], commands: [], preferences: [],
+            screenProviders: [], autoRespondProviders: [], suggestExport: nil, recordingExport: nil,
+            enabled: true, source: "local", entry: "index.html")
+        let session = manager.session(for: plugin, panel: panel)
+        let suite = "test.sidecar.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        let parent = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 410, height: 540),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        parent.isReleasedWhenClosed = false
+        defer { manager.stopAll(); parent.close() }
+        var controller: PluginSidecarWindowController?
+        var rootCount = 0
+        var wantsDock = false
+        func mount() {
+            let socket = PluginSidecarMount(pluginID: "test.web", panel: panel, manager: manager,
+                overlay: false, onDismiss: { parent.contentView = nil }, onDock: { wantsDock = true }) { placement in
+                controller = placement.controller
+                rootCount += 1
+                return PluginSidecarSessionBody(session: session, plugin: plugin, panel: panel,
+                    preferences: preferences, placement: placement)
+            }
+            parent.contentView = NSHostingView(rootView: socket)
+            parent.orderFront(nil)
+            parent.contentView?.layoutSubtreeIfNeeded()
+        }
+        mount()
+        for _ in 0..<150 {
+            if let page = webPages(in: parent.contentView).first, !page.isLoading,
+               page.url != nil, page.window === parent { break }
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        let page = try XCTUnwrap(webPages(in: parent.contentView).first)
+        let original = try XCTUnwrap(controller)
+        _ = try await page.evaluateJavaScript("document.querySelector('textarea').value = 'pending'")
+        original.placement.toggle()
+        XCTAssertNotNil(original.window)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(webPages(in: original.window?.contentView), [page])
+        XCTAssertTrue(page.window === original.window)
+        _ = try await page.evaluateJavaScript("document.querySelector('textarea').value += ' draft'")
+        original.placement.toggle()
+        XCTAssertTrue(wantsDock)
+        mount()
+        try await Task.sleep(for: .milliseconds(250))
+        for _ in 0..<100 where page.window !== parent {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        XCTAssertTrue(page.window === parent)
+        XCTAssertEqual(rootCount, 1)
+        XCTAssertEqual(webPages(in: parent.contentView), [page])
+        let value = try await page.evaluateJavaScript("document.querySelector('textarea').value")
+        XCTAssertEqual(value as? String, "pending draft")
+    }
+
+    @MainActor
+    func testSidecarWindowRetainsViewAndIndependentLifecycleAcrossDocking() throws {
+        let manager = PluginSidecarHostManager(notificationCenter: NotificationCenter())
+        let panel = TerminalPluginSidecarPanel(id: "notes", title: "Notes", symbol: "pencil",
+            kind: .webview, exportName: "", webEntry: "index.html", priority: 1)
+        let id = "@test/windows"
+        let controller = PluginSidecarWindowController(pluginID: id, panel: panel, manager: manager)
+        let parent = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 500),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        parent.isReleasedWhenClosed = false
+        defer { manager.stopAll(); parent.close() }
+        let socket = try XCTUnwrap(parent.contentView)
+        let draft = NSTextView()
+        draft.string = "unsent"
+        var requestedDock = false
+        controller.mount(in: socket, hide: {
+            manager.updateActivePanel(pluginID: nil, panelID: nil, reason: "unmount")
+        }, show: { requestedDock = true }) { _ in draft }
+        manager.updateActivePanel(pluginID: id, panelID: panel.id, reason: "test")
+        controller.placement.toggle()
+        let window = try XCTUnwrap(controller.window)
+        XCTAssertNil(window.parent)
+        XCTAssertTrue(window.styleMask.contains([.resizable, .miniaturizable, .closable]))
+        XCTAssertTrue(draft.window === window)
+        XCTAssertTrue(manager.bringWindowForward(pluginID: id, panelID: panel.id))
+        XCTAssertTrue(controller.window === window)
+        XCTAssertTrue(manager.isPanelOpen(pluginID: id, panelID: panel.id))
+        manager.updateActivePanel(pluginID: id, panelID: "other", reason: "test")
+        manager.updateWindowVisibility(false, pluginID: id, panelID: panel.id, reason: "minimize")
+        XCTAssertFalse(manager.lifecycleState(pluginID: id, panelID: panel.id).isVisible)
+        XCTAssertTrue(manager.lifecycleState(pluginID: id, panelID: "other").isVisible)
+        controller.placement.toggle()
+        XCTAssertTrue(requestedDock)
+        let returning = try XCTUnwrap(manager.takeWindowForDock(pluginID: id, panelID: panel.id))
+        XCTAssertTrue(returning === controller)
+        returning.mount(in: socket, hide: {}, show: {}) { _ in XCTFail("Content rebuilt"); return NSView() }
+        manager.updateActivePanel(pluginID: id, panelID: panel.id, reason: "dock")
+        XCTAssertFalse(manager.isPanelOpen(pluginID: id, panelID: "other"))
+        XCTAssertTrue(draft.window === parent)
+        XCTAssertEqual(draft.string, "unsent")
+        XCTAssertNil(controller.window)
+        XCTAssertFalse(controller.placement.isDetached)
+        controller.detach()
+        manager.closeWindow(pluginID: id, panelID: panel.id)
+        XCTAssertNil(controller.window)
+        XCTAssertFalse(manager.isPanelOpen(pluginID: id, panelID: panel.id))
+        XCTAssertFalse(manager.bringWindowForward(pluginID: id, panelID: panel.id))
+    }
+
     func testSidecarMoreMenuMatchesPanelCapabilities() {
         func actions(_ kind: TerminalPluginSidecarPanel.Kind, export: String) -> [PluginSidecarMenuAction] {
             let panel = TerminalPluginSidecarPanel(

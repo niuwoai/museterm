@@ -103,9 +103,17 @@ struct ContentView: View {
                         preferences: preferences,
                         availableMaxWidth: availableSidecarMaxWidth,
                         isOccludedByOverlay: isKeyboardOverlayActive,
-                        onDismiss: { rightPanel = nil }
+                        onDismiss: { rightPanel = nil },
+                        onDock: {
+                            guard workspace.selectedTab?.sessionTunnelStatus?.occupiesTerminal != true else {
+                                NSSound.beep()
+                                return
+                            }
+                            aiCommandAssistant.dismiss(showNotice: false)
+                            rightPanel = .pluginSidecar(pluginID: pluginID, panelID: panelID)
+                        }
                     )
-                    .id([pluginID, panelID])
+                    .id([pluginID, panelID, plugin.version])
                 }
                 if rightPanel == nil {
                     TerminalPreviewSidebar(sourceID: workspace.selectedID)
@@ -220,6 +228,7 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .openPluginSidecar)) { notification in
             guard let pluginID = notification.userInfo?["pluginID"] as? String,
                   let panelID = notification.userInfo?["panelID"] as? String else { return }
+            if PluginSidecarHostManager.shared.bringWindowForward(pluginID: pluginID, panelID: panelID) { return }
             guard workspace.selectedTab?.sessionTunnelStatus?.occupiesTerminal != true else {
                 rightPanel = .sessionTunnel
                 return
@@ -240,6 +249,7 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .closePluginSidecar)) { notification in
             guard let pluginID = notification.userInfo?["pluginID"] as? String,
                   let panelID = notification.userInfo?["panelID"] as? String else { return }
+            PluginSidecarHostManager.shared.closeWindow(pluginID: pluginID, panelID: panelID)
             if rightPanel == .pluginSidecar(pluginID: pluginID, panelID: panelID) {
                 rightPanel = nil
             }
@@ -255,7 +265,8 @@ struct ContentView: View {
                 toggleRightPanel(.pluginSidecar(pluginID: resolved.pluginID, panelID: resolved.panelID))
             }
         }
-        .onChange(of: pluginStore.plugins) { _ in
+        .onChange(of: pluginStore.plugins) { plugins in
+            PluginSidecarHostManager.shared.reconcileWindows(with: plugins)
             if case let .pluginSidecar(pluginID, panelID) = rightPanel {
                 let stillEnabled = pluginStore.enabledSidecarPanels().contains {
                     $0.plugin.id == pluginID && $0.panel.id == panelID
@@ -445,6 +456,8 @@ struct ContentView: View {
     }
 
     private func toggleRightPanel(_ panel: TerminalRightPanel) {
+        if case let .pluginSidecar(pluginID, panelID) = panel,
+           PluginSidecarHostManager.shared.bringWindowForward(pluginID: pluginID, panelID: panelID) { return }
         guard workspace.selectedTab?.sessionTunnelStatus?.occupiesTerminal != true else {
             rightPanel = .sessionTunnel
             return

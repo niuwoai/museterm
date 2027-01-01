@@ -2525,6 +2525,8 @@
 "plugin.sidecar.toggle.close" = "Close Right Sidebar";
 "plugin.sidecar.open_action" = "Open %@";
 "plugin.sidecar.more" = "More actions";
+"plugin.sidecar.detach" = "Open in Separate Window";
+"plugin.sidecar.dock" = "Dock in Right Sidebar";
 "plugin.sidecar.logs.title" = "View Plugin Logs";
 "plugin.sidecar.logs.empty" = "No stderr logs recorded yet.";
 "plugin.sidecar.restart" = "Restart Plugin";
