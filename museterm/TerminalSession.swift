@@ -364,6 +364,7 @@ final class TerminalSession: ObservableObject, Identifiable {
     @Published private(set) var activeRecordingStartedAt: Date?
     @Published private(set) var isPlayingShortcut = false
     let playbookChannel = PlaybookChannel()
+    weak var inspection: TerminalInspection?
     var usesOperationsSSHConfig = false
 
     var playbookAvailable: Bool {
@@ -1153,6 +1154,7 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     func terminate() {
         guard !sessionWasClosed else { return }
+        inspection?.cancel()
         sessionWasClosed = true
         clearTrustedSessionSecrets()
         nativeAgentContext.invalidate()

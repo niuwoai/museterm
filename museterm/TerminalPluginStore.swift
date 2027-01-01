@@ -25,6 +25,7 @@ final class TerminalPluginStore: ObservableObject {
         "sidecar.panel",
         "ai.chat",
         "terminal.tabs",
+        "terminal.inspect",
         "terminal.read_context",
         "playbook.draft",
         "paste.history",

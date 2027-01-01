@@ -5,10 +5,100 @@ const path = require('node:path')
 const fs = require('node:fs')
 const assert = require('node:assert/strict')
 
+async function checkMarkdown(page, host, chat, capture) {
+  const table = [
+    'Docker 所在文件系统已用 **97%**，只剩 **3.8G** 可用，建议优先排查。',
+    '',
+    '| 文件系统 | 总容量 | 已用 | 可用 | 使用率 |',
+    '|---|---:|---:|---:|---:|',
+    '| Docker 容器挂载所用的文件系统 | 99G | 91G | 3.8G | **97%** |',
+    '| containerd 容器挂载所用的文件系统 | 200G | 166G | 35G | **83%** |',
+    '',
+    '同一组 `overlay` 行重复显示底层文件系统的用量，只计一次。'
+  ].join('\n')
+  const answer = page.locator('article .text').last()
+  await page.locator('#reset').click()
+  host.ai.streamChat = async (_, chunk) => {
+    chunk(table.slice(0,50))
+    chunk(table.slice(50))
+    await answer.locator('tbody tr:nth-child(2)').waitFor()
+    assert.equal(await answer.locator('button').count(),0)
+    return { text:table }
+  }
+  await chat('总结一下磁盘占用情况。')
+  assert.deepEqual(await answer.locator('th').allTextContents(),['文件系统','总容量','已用','可用','使用率'])
+  assert.deepEqual(await answer.locator('td strong').allTextContents(),['97%','83%'])
+  assert.equal(await answer.locator('td:last-child').first().evaluate(n => getComputedStyle(n).textAlign),'right')
+  assert.equal(await answer.locator('code').textContent(),'overlay')
+  assert.ok(await answer.locator('.tableScroll').evaluate(n => n.scrollWidth <= n.clientWidth))
+  assert.ok(await page.locator('main').evaluate(n => n.scrollWidth <= n.clientWidth))
+  await capture('markdown')
+
+  const fence = '\x60\x60\x60'
+  const mixed = [
+    '## 检查', '- *使用率*', '', '> 仅供参考', '',
+    '列名 | 值', ':---: | ---:', '`a\\|b` | **1**', '',
+    '<img src=x onerror=alert(1)> ![x](https://example.org/a) [x](javascript:alert(1))', '',
+    '~~~text', '| A | B |', '|---|---|', '~~~',
+    fence + 'text', 'pwd', fence, fence + 'bash T1','pwd',fence
+  ].join('\n')
+  host.ai.streamChat = async () => ({ text:mixed })
+  await chat('检查命令')
+  assert.equal(await answer.locator('h2').textContent(),'检查')
+  assert.equal(await answer.locator('li em').textContent(),'使用率')
+  assert.equal(await answer.locator('blockquote').innerText(),'仅供参考')
+  assert.equal(await answer.locator('table').count(),1)
+  assert.equal(await answer.locator('td code').textContent(),'a|b')
+  assert.equal(await answer.locator('img,a,script').count(),0)
+  assert.match(await answer.innerText(),/<img src=x/)
+  assert.deepEqual(await answer.locator('.markdown > pre').allTextContents(),['| A | B |\n|---|---|','pwd'])
+  assert.equal(await answer.locator('.proposal pre').textContent(),'pwd')
+  assert.equal(await answer.locator('button').count(),1)
+
+  host.ai.streamChat = async (_, chunk) => {
+    const text = 'Host | Path\n---|---\napi | /' + 'x'.repeat(100)
+    chunk(text)
+    const wide = answer.locator('.tableScroll')
+    await wide.waitFor()
+    await wide.evaluate(n => { n.scrollLeft = n.scrollWidth })
+    return { text:text + '\n\nDone' }
+  }
+  await chat('显示路径')
+  assert.ok(await answer.locator('.tableScroll').evaluate(n => n.scrollLeft > 0))
+  assert.ok(await page.locator('main').evaluate(n => n.scrollWidth <= n.clientWidth))
+}
+
+async function checkInspection(page, host, chat, capture) {
+  await page.locator('#reset').click()
+  const starts = []
+  host.terminal.beginInspection = async options => {
+    starts.push(options)
+    return {status:'watching', id:'test'}
+  }
+  let complete
+  host.terminal.waitInspection = () => new Promise(resolve => { complete = resolve })
+  host.ai.streamChat = async () => ({text:'根分区使用率为 **76%**，还有 **24G** 可用。\n\n\`\`\`bash T1\ndu -sh .\n\`\`\`'})
+  const check = chat('查看磁盘占用')
+  await page.locator('[data-watching]').waitFor()
+  complete({status:'completed',output:'Filesystem   Size   Used  Avail  Use%\n/dev/root    100G    76G    24G   76%',exitCode:0})
+  await check
+  await page.locator('.inspection summary').click()
+  assert.match(await page.locator('.inspection details pre').innerText(),/76%/)
+  await capture('inspection')
+  await page.locator('.proposal button').click()
+  await page.locator('[data-watching]').waitFor()
+  assert.deepEqual(starts.map(s => s.automatic),[true,false])
+  host.ai.streamChat = async () => ({text:'当前目录占用 **5G**。'})
+  complete({status:'completed',output:'5G .',exitCode:0})
+  await page.locator('.markdown').filter({hasText:'当前目录占用'}).waitFor()
+  assert.equal(await page.locator('.inspection summary').count(),2)
+  assert.equal(await page.locator('[data-watching]').count(),0)
+}
+
 async function main() {
   const { fixture } = await import('./fixture.js')
   const browser = await chromium.launch({channel:'chrome',headless:true})
-  const out = path.resolve(__dirname,'../../../.scratch/termbot-0.4.0')
+  const out = path.resolve(__dirname,'../../../.scratch/termbot-0.5.0')
   fs.mkdirSync(out,{ recursive:true })
   try {
     for (const [theme,width,locale] of [['dark',412,'zh-Hans'],['light',320,'en']]) {
@@ -173,6 +263,8 @@ async function main() {
       await chat('这里为什么报错了')
       assert.equal(await page.locator('#chips button').count(),0)
       assert.equal(reads.length,startReads+3)
+      await checkMarkdown(page, host, chat, capture)
+      await checkInspection(page, host, chat, capture)
       assert.deepEqual(errors,[])
       await page.close()
       console.log('Passed', theme, width, locale)

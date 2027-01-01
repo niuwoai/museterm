@@ -46,6 +46,7 @@ Background checks can connect to configured hosts after you quit while the Mac r
 ## Optional connections
 
 - **AI and coding tools.** Requests may send prompts, command context or selected findings to your chosen provider. For Ops analysis, inspect the preview before sending. Connected tools can read session data and, with permission, enter commands. Review their privacy settings separately.
+- **termBot checks.** If you enable the inspection permission, a request for a supported read-only check can run it automatically in a non-production terminal. For these checks and commands you approve for tracking, termBot sends the command, exit code and up to 6,000 characters of redacted output to your chosen model for analysis. Redaction can miss sensitive data. You can stop waiting in chat or disable the plugin.
 - **Mobile access.** Pairing a compatible device can share terminal content with it. Internet access may route session traffic through a relay. Review the paired devices and permissions, and disconnect any you no longer use.
 - **Alerts.** Enabled integrations can send event references, times, counts and schedule status to your chosen webhook, Slack, Telegram or email service. Recipients and channel credentials are stored in Keychain. Your provider controls retention of delivered messages.
 

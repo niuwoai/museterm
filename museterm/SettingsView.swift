@@ -1543,6 +1543,7 @@ struct SettingsView: View {
         case "ai.chat": return L10n.string("plugin.permission.ai_chat")
         case "terminal.read_context": return L10n.string("plugin.permission.terminal_read_context")
         case "terminal.tabs": return L10n.string("plugin.permission.terminal_tabs")
+        case "terminal.inspect": return L10n.string("plugin.permission.terminal_inspect")
         case "playbook.draft": return L10n.string("plugin.permission.playbook_draft")
         case "storage": return L10n.string("plugin.permission.storage")
         case "paste.history": return L10n.string("plugin.permission.paste_history")

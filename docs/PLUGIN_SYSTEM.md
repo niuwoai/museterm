@@ -327,6 +327,10 @@ MuseTerm 1.300.0 起，已启用且获得 `ai.chat` 权限的插件可在 Worker
 
 省略可选 UUID 时沿用当前标签。传入无效或已关闭的 UUID 时请求失败，不回退到当前标签。把用户选中的标签和建议命令绑定在 Worker 内，勿将终端输出或模型回复当作控制消息。WebView 本身没有通用终端 RPC 权限。
 
+MuseTerm 1.307.0 的标签摘要还包含进程代次 `runID` 和输入修订 `inputRevision`。SDK 0.6.0 识别敏感权限 `terminal.inspect`，该权限供 termBot 使用。仅内置版本能自动发送白名单检查并回车。通用 `terminal.fill` 保持原行为。
+
+termBot Worker 通过 `beginInspection` 提交命令、目标身份、输入修订和是否请求自动执行。宿主校验后返回一次性编号。调用 `waitInspection` 等待命令完成，或用 `cancelInspection` 放弃回传。宿主要求同时具备标签、读取、填入、检查和 AI 权限。每个面板会话和目标终端同时最多各跟踪一条命令。
+
 ## 从命令打开右侧面板
 
 MuseTerm 1.281.0 起，已启用的插件可通过 `sidecar.panel` 权限控制自己在 `sidecarPanels` 中声明的面板。命令还需 `palette` 权限。即使尚未启动面板 Worker，命令也可以直接返回下列结果。

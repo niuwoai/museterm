@@ -59,6 +59,7 @@
           "ai.chat",
           "terminal.read_context",
           "terminal.tabs",
+          "terminal.inspect",
           "playbook.draft",
           "storage"
         ]
