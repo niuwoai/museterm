@@ -1,0 +1,25 @@
+{
+  "name": "@niuwoai/museterm-termbot",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "description": "termBot · A chat companion for MuseTerm tabs",
+  "museterm": {
+    "schemaVersion": 1,
+    "runtime": "auto",
+    "engines": { "museterm": ">=1.299.0" },
+    "entry": "worker.js",
+    "displayName": { "en": "termBot · Tab assistant", "zh-Hans": "termBot · 标签助手" },
+    "description": {
+      "en": "Compare tabs, switch sessions and review commands before filling.",
+      "zh-Hans": "侧栏聊天、切换和新建标签、对比所选终端。命令经确认后填入，由你按回车。"
+    },
+    "permissions": ["sidecar.panel", "ai.chat", "terminal.tabs", "terminal.read_context", "terminal.fill"],
+    "sidecarPanels": [{
+      "id": "termbot", "title": { "en": "termBot", "zh-Hans": "termBot" },
+      "kind": "webview", "webEntry": "web/index.html", "export": "createTermBot",
+      "symbol": "bubble.left.and.bubble.right", "priority": 195,
+      "minWidth": 320, "defaultWidth": 412, "maxWidth": 760, "sidebarEntry": true
+    }]
+  }
+}

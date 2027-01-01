@@ -1,9 +1,328 @@
 import CryptoKit
 import Foundation
+import SwiftUI
+import WebKit
 import XCTest
 @testable import museterm
 
 final class TerminalPluginCenterAndSidecarTests: XCTestCase {
+    @MainActor
+    private func webPages(in view: NSView?) -> [WKWebView] {
+        guard let view else { return [] }
+        if let web = view as? WKWebView { return [web] }
+        return view.subviews.flatMap { webPages(in: $0) }
+    }
+
+    @MainActor
+    func testSidecarMountKeepsWebKitPageWhenDockIsRecreated() async throws {
+        let manager = PluginSidecarHostManager(notificationCenter: NotificationCenter())
+        let panel = TerminalPluginSidecarPanel(id: "chat", title: "Chat", symbol: "message",
+            kind: .webview, exportName: "", webEntry: "index.html", priority: 1)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try "<textarea></textarea>".write(to: directory.appendingPathComponent("index.html"),
+                                          atomically: true, encoding: .utf8)
+        let plugin = TerminalPlugin(id: "test.web", directory: directory, displayName: "Test",
+            version: "1.0.0", permissions: ["sidecar.panel"], commands: [], preferences: [],
+            screenProviders: [], autoRespondProviders: [], suggestExport: nil, recordingExport: nil,
+            enabled: true, source: "local", entry: "index.html")
+        let session = manager.session(for: plugin, panel: panel)
+        let suite = "test.sidecar.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        let parent = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 410, height: 540),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        parent.isReleasedWhenClosed = false
+        defer { manager.stopAll(); parent.close() }
+        var controller: PluginSidecarWindowController?
+        var rootCount = 0
+        var wantsDock = false
+        func mount() {
+            let socket = PluginSidecarMount(pluginID: "test.web", panel: panel, manager: manager,
+                overlay: false, onDismiss: { parent.contentView = nil }, onDock: { wantsDock = true }) { placement in
+                controller = placement.controller
+                rootCount += 1
+                return PluginSidecarSessionBody(session: session, plugin: plugin, panel: panel,
+                    preferences: preferences, placement: placement)
+            }
+            parent.contentView = NSHostingView(rootView: socket)
+            parent.orderFront(nil)
+            parent.contentView?.layoutSubtreeIfNeeded()
+        }
+        mount()
+        for _ in 0..<150 {
+            if let page = webPages(in: parent.contentView).first, !page.isLoading,
+               page.url != nil, page.window === parent { break }
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        let page = try XCTUnwrap(webPages(in: parent.contentView).first)
+        let original = try XCTUnwrap(controller)
+        _ = try await page.evaluateJavaScript("document.querySelector('textarea').value = 'pending'")
+        original.placement.toggle()
+        XCTAssertNotNil(original.window)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(webPages(in: original.window?.contentView), [page])
+        XCTAssertTrue(page.window === original.window)
+        _ = try await page.evaluateJavaScript("document.querySelector('textarea').value += ' draft'")
+        original.placement.toggle()
+        XCTAssertTrue(wantsDock)
+        mount()
+        try await Task.sleep(for: .milliseconds(250))
+        for _ in 0..<100 where page.window !== parent {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        XCTAssertTrue(page.window === parent)
+        XCTAssertEqual(rootCount, 1)
+        XCTAssertEqual(webPages(in: parent.contentView), [page])
+        let value = try await page.evaluateJavaScript("document.querySelector('textarea').value")
+        XCTAssertEqual(value as? String, "pending draft")
+    }
+
+    @MainActor
+    func testSidecarWindowRetainsViewAndIndependentLifecycleAcrossDocking() throws {
+        let manager = PluginSidecarHostManager(notificationCenter: NotificationCenter())
+        let panel = TerminalPluginSidecarPanel(id: "notes", title: "Notes", symbol: "pencil",
+            kind: .webview, exportName: "", webEntry: "index.html", priority: 1)
+        let id = "@test/windows"
+        let controller = PluginSidecarWindowController(pluginID: id, panel: panel, manager: manager)
+        let parent = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 500),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        parent.isReleasedWhenClosed = false
+        defer { manager.stopAll(); parent.close() }
+        let socket = try XCTUnwrap(parent.contentView)
+        let draft = NSTextView()
+        draft.string = "unsent"
+        var requestedDock = false
+        controller.mount(in: socket, hide: {
+            manager.updateActivePanel(pluginID: nil, panelID: nil, reason: "unmount")
+        }, show: { requestedDock = true }) { _ in draft }
+        manager.updateActivePanel(pluginID: id, panelID: panel.id, reason: "test")
+        controller.placement.toggle()
+        let window = try XCTUnwrap(controller.window)
+        XCTAssertNil(window.parent)
+        XCTAssertTrue(window.styleMask.contains([.resizable, .miniaturizable, .closable]))
+        XCTAssertTrue(draft.window === window)
+        XCTAssertTrue(manager.bringWindowForward(pluginID: id, panelID: panel.id))
+        XCTAssertTrue(controller.window === window)
+        XCTAssertTrue(manager.isPanelOpen(pluginID: id, panelID: panel.id))
+        manager.updateActivePanel(pluginID: id, panelID: "other", reason: "test")
+        manager.updateWindowVisibility(false, pluginID: id, panelID: panel.id, reason: "minimize")
+        XCTAssertFalse(manager.lifecycleState(pluginID: id, panelID: panel.id).isVisible)
+        XCTAssertTrue(manager.lifecycleState(pluginID: id, panelID: "other").isVisible)
+        controller.placement.toggle()
+        XCTAssertTrue(requestedDock)
+        let returning = try XCTUnwrap(manager.takeWindowForDock(pluginID: id, panelID: panel.id))
+        XCTAssertTrue(returning === controller)
+        returning.mount(in: socket, hide: {}, show: {}) { _ in XCTFail("Content rebuilt"); return NSView() }
+        manager.updateActivePanel(pluginID: id, panelID: panel.id, reason: "dock")
+        XCTAssertFalse(manager.isPanelOpen(pluginID: id, panelID: "other"))
+        XCTAssertTrue(draft.window === parent)
+        XCTAssertEqual(draft.string, "unsent")
+        XCTAssertNil(controller.window)
+        XCTAssertFalse(controller.placement.isDetached)
+        controller.detach()
+        manager.closeWindow(pluginID: id, panelID: panel.id)
+        XCTAssertNil(controller.window)
+        XCTAssertFalse(manager.isPanelOpen(pluginID: id, panelID: panel.id))
+        XCTAssertFalse(manager.bringWindowForward(pluginID: id, panelID: panel.id))
+    }
+
+    func testSidecarMoreMenuMatchesPanelCapabilities() {
+        func actions(_ kind: TerminalPluginSidecarPanel.Kind, export: String) -> [PluginSidecarMenuAction] {
+            let panel = TerminalPluginSidecarPanel(
+                id: "sample", title: "Sample", symbol: "square", kind: kind, exportName: export,
+                webEntry: kind == .webview ? "index.html" : nil, priority: 1
+            )
+            return PluginSidecarMenuAction.items(for: panel)
+        }
+        XCTAssertEqual(actions(.webview, export: ""), [.reload])
+        XCTAssertEqual(actions(.webview, export: "createPanel"), [.logs, .restart])
+        XCTAssertEqual(actions(.chat, export: "createChat"), [.logs, .restart, .clear])
+    }
+
+    @MainActor
+    func testTermBotModelListRequiresPermissionAndOnlyReturnsNames() async throws {
+        MuseTermKeychain._useTestStorage(true)
+        defer { MuseTermKeychain._useTestStorage(false) }
+        let suite = "termbot.models.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        preferences.aiProvider = .azureOpenAI
+        preferences.aiModel = "team-model"
+        preferences.aiBaseURL = "https://example.invalid"
+        XCTAssertTrue(preferences.saveAIAPIKey(UUID().uuidString))
+        let bridge = TerminalPluginHostBridge(preferences: preferences)
+        func models(_ permissions: [String]) async throws -> [String: Any] {
+            let plugin = TerminalPlugin(id: "@test/termbot", directory: FileManager.default.temporaryDirectory,
+                displayName: "termBot", version: "0.4.0", permissions: permissions, commands: [], preferences: [],
+                screenProviders: [], autoRespondProviders: [], suggestExport: nil, recordingExport: nil,
+                enabled: true, source: "local", entry: "worker.js")
+            return try await bridge.handleRPC(method: "host.ai.listModels",
+                params: ["provider": AIProviderKind.azureOpenAI.rawValue], plugin: plugin)
+        }
+        do {
+            _ = try await models(["sidecar.panel"])
+            XCTFail("Model discovery should require ai.chat")
+        } catch TerminalPluginError.missingPermission(let name) { XCTAssertEqual(name, "ai.chat") }
+        // Azure deployments have no discovery endpoint. Keep the manually configured model.
+        let response = try await models(["ai.chat"])
+        XCTAssertEqual(Set(response.keys), ["models"])
+        XCTAssertEqual(response["models"] as? [String], ["team-model"])
+        XCTAssertEqual(preferences.aiModel, "team-model")
+    }
+
+    @MainActor
+    func testTermBotLoadsLocalAssetsInWebKit() async throws {
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("examples/museterm-termbot")
+        let config = WKWebViewConfiguration()
+        config.setURLSchemeHandler(PluginLocalSchemeHandler(pluginDirectory: source),
+                                   forURLScheme: PluginLocalSchemeHandler.scheme)
+        let stub = """
+        window.museterm = {locale:'zh-Hans',theme:'dark',onMessage(cb){window.receive = cb},onOpen(){},onFocus(){},
+          postMessage(m){window.request = m.type; window.payload = m}}
+        """
+        config.userContentController.addUserScript(WKUserScript(source: stub,
+            injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 640), configuration: config)
+        let url = try XCTUnwrap(URL(string: "museterm-plugin://plugin/web/index.html"))
+        web.load(URLRequest(url: url))
+        for _ in 0..<100 {
+            try await Task.sleep(for: .milliseconds(50))
+            let ready = try await web.evaluateJavaScript("window.request === 'refresh' && document.querySelectorAll('nav button').length === 3 && getComputedStyle(document.body).display === 'flex'")
+            if ready as? Bool == true {
+                let selected = try await web.evaluateJavaScript("""
+                window.receive({type:'model',current:{provider:'mock',model:'initial'},
+                  providers:[{id:'mock',name:'Test',configured:true}]})
+                window.receive({type:'tabs',tabs:[{id:'one',shortID:'T001',title:'Test',targetKind:'local',environment:'local'}]})
+                const closed = () => document.querySelector('#picker').hidden &&
+                  document.querySelector('#models').hidden && document.activeElement === document.querySelector('textarea')
+                document.querySelector('#attach').click()
+                document.querySelector('#options button').click()
+                const tabClosed = closed()
+                document.querySelector('#attach').click()
+                document.querySelector('#model').click()
+                window.receive({...window.payload,models:['test/alternate']})
+                document.querySelector('.modelRow[title="test/alternate"]').click()
+                const modelClosed = closed()
+                document.querySelector('textarea').value = 'test'
+                document.querySelector('textarea').dispatchEvent(new Event('input'))
+                document.querySelector('#send').click()
+                tabClosed && modelClosed && window.payload.ids[0] === 'one' && window.payload.choice.model
+                """)
+                XCTAssertEqual(selected as? String, "test/alternate")
+                return
+            }
+        }
+        XCTFail("The local termBot sidecar did not initialize in WebKit")
+    }
+
+    @MainActor
+    func testTermBotSidecarWithSandboxedWorker() async throws {
+        let root = try makeTempDir("termbot")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = TerminalPluginStore(directory: root.appendingPathComponent("Plugins"))
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("examples/museterm-termbot")
+        try store.installLocal(from: source)
+        XCTAssertTrue(store.enabledSidebarEntryPanels().isEmpty)
+        store.setEnabled(true, id: "@niuwoai/museterm-termbot")
+        let entry = try XCTUnwrap(store.enabledSidebarEntryPanels().first)
+        XCTAssertEqual(entry.panel.id, "termbot")
+        guard let bun = TerminalPluginRuntime.detectBunExecutable() else {
+            throw XCTSkip("Bun executable not installed")
+        }
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        let first = try XCTUnwrap(workspace.selectedTab)
+        let bridge = TerminalPluginHostBridge(workspace: workspace)
+        let session = TerminalPluginSidecarSession(plugin: entry.plugin, panel: entry.panel,
+            hostBridge: bridge, sandboxEnabled: true, runtimeOverride: bun)
+        defer { session.stop() }
+        var events: [String] = []
+        session.onWebMessageFromPlugin = { json in events.append(json) }
+        try await session.start()
+        await session.sendWebMessageFromView(#"{"type":"send","text":"新建标签"}"#)
+        XCTAssertEqual(workspace.tabs.count, 2, session.lastError ?? "newTab")
+        await session.sendWebMessageFromView(#"{"type":"send","text":"切换到第一个标签"}"#)
+        XCTAssertEqual(workspace.selectedID, first.id)
+        XCTAssertTrue(events.contains { $0.contains("moved") })
+        events.removeAll()
+        await session.sendWebMessageFromView(#"{"type":"send","text":"切到第二个标签页，然后附加到上下文"}"#)
+        let second = try XCTUnwrap(workspace.tabs.last)
+        XCTAssertEqual(workspace.selectedID, second.id)
+        XCTAssertTrue(events.contains { $0.contains(#""context""#) && $0.contains(second.id.uuidString) })
+        events.removeAll()
+        await session.restart()
+        XCTAssertTrue(session.isRunning)
+        await session.sendWebMessageFromView(#"{"type":"send","text":"/tabs"}"#)
+        XCTAssertTrue(events.contains { $0.contains(#""list""#) })
+        XCTAssertNil(session.lastError)
+    }
+
+    @MainActor
+    func testTermBotTabPermissionsAndStableTargets() async throws {
+        let workspace = TerminalWorkspace(automaticallyStartProcesses: false, profileStore: nil)
+        let first = try XCTUnwrap(workspace.selectedTab)
+        let bridge = TerminalPluginHostBridge(workspace: workspace)
+        func plugin(_ permissions: [String]) -> TerminalPlugin {
+            TerminalPlugin(id: "@test/termbot", directory: FileManager.default.temporaryDirectory,
+                           displayName: "termBot", version: "0.1.0", permissions: permissions,
+                           commands: [], preferences: [], screenProviders: [], autoRespondProviders: [],
+                           suggestExport: nil, recordingExport: nil, enabled: true, source: "local", entry: "worker.js")
+        }
+        let full = plugin(["terminal.tabs", "terminal.read_context", "terminal.fill"])
+        let target = ["tabID": first.id.uuidString]
+        for (method, permissions) in [("listTabs", ["terminal.read_context"]), ("getContext", ["terminal.tabs"]),
+                                      ("getContext", ["terminal.read_context"]), ("newTab", ["terminal.fill"]),
+                                      ("focusTab", ["ai.chat"]), ("fill", ["terminal.tabs"])] {
+            do {
+                _ = try await bridge.handleRPC(method: "host.terminal." + method, params: target, plugin: plugin(permissions))
+                XCTFail("Missing permission for " + method)
+            } catch TerminalPluginError.missingPermission(let name) { XCTAssertFalse(name.isEmpty) }
+        }
+        let created = try await bridge.handleRPC(method: "host.terminal.newTab", params: [:], plugin: full)
+        let second = try XCTUnwrap(workspace.selectedTab)
+        XCTAssertEqual(created["id"] as? String, second.id.uuidString)
+        XCTAssertNotEqual(first.id, second.id)
+        let list = try await bridge.handleRPC(method: "host.terminal.listTabs", params: [:], plugin: full)
+        let tabs = try XCTUnwrap(list["tabs"] as? [[String: Any]])
+        XCTAssertEqual(tabs.count, 2)
+        XCTAssertEqual(Set(tabs[0].keys), ["id", "title", "shortID", "targetKind", "environment", "isSelected"])
+        let ctx = try await bridge.handleRPC(method: "host.terminal.getContext", params: target, plugin: full)
+        XCTAssertEqual(ctx["tabID"] as? String, first.id.uuidString)
+        XCTAssertEqual(workspace.selectedID, second.id)
+        for (method, id) in [("getContext", "bad"), ("focusTab", UUID().uuidString), ("fill", first.id.uuidString)] {
+            do {
+                _ = try await bridge.handleRPC(method: "host.terminal." + method, params: ["tabID": id, "command": "pwd"], plugin: full)
+                XCTFail("Unexpected fallback for " + method)
+            } catch TerminalPluginError.failed(let reason) {
+                XCTAssertEqual(reason, L10n.string("plugin.tabs.unavailable"))
+            }
+        }
+        _ = try await bridge.handleRPC(method: "host.terminal.focusTab", params: target, plugin: full)
+        XCTAssertEqual(workspace.selectedID, first.id)
+        for line in ["pwd\n", "ls\rpwd", "a\tb", "\u{1B}[A", "a\u{2028}b"] {
+            XCTAssertThrowsError(try bridge.fillTerminal(command: line, plugin: full))
+        }
+        XCTAssertFalse(try TerminalPluginFill.apply("pwd", plugin: full, in: workspace,
+            selectedID: first.id, environment: first.environment) { label, command in
+                XCTAssertTrue(label.contains(first.shortID))
+                XCTAssertEqual(command, "pwd")
+                return false
+            })
+        XCTAssertThrowsError(try TerminalPluginFill.apply("pwd", plugin: full, in: workspace,
+            selectedID: first.id, environment: first.environment) { _, _ in
+                workspace.select(second)
+                return true
+            }) { error in
+                guard case TerminalPluginError.failed(let message) = error else { return XCTFail("Expected blocked fill") }
+                XCTAssertEqual(message, L10n.string("plugin.fill.blocked"))
+            }
+    }
+
     private func makeTempDir(_ label: String) throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("museterm-plugin-center-\(label)-\(UUID().uuidString)", isDirectory: true)

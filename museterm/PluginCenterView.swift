@@ -740,6 +740,7 @@ struct PluginCenterView: View {
         case "sidecar.panel": return L10n.string("plugin.permission.sidecar_panel")
         case "ai.chat": return L10n.string("plugin.permission.ai_chat")
         case "terminal.read_context": return L10n.string("plugin.permission.terminal_read_context")
+        case "terminal.tabs": return L10n.string("plugin.permission.terminal_tabs")
         case "playbook.draft": return L10n.string("plugin.permission.playbook_draft")
         case "storage": return L10n.string("plugin.permission.storage")
         case "paste.history": return L10n.string("plugin.permission.paste_history")

@@ -182,12 +182,12 @@ struct PluginSidecarPanelView: View {
     var availableMaxWidth: CGFloat? = nil
     var isOccludedByOverlay: Bool = false
     let onDismiss: () -> Void
+    let onDock: () -> Void
 
     @ObservedObject private var sidecarManager = PluginSidecarHostManager.shared
     @State private var width: CGFloat = 390
     @State private var dragStartWidth: CGFloat?
     @State private var isHoveringResizeHandle = false
-    @State private var showLogs = false
 
     private var panelKey: String { "\(plugin.id)::\(panel.id)" }
     private var widthBounds: PluginSidecarWidthBounds {
@@ -220,26 +220,13 @@ struct PluginSidecarPanelView: View {
     var body: some View {
         HStack(spacing: 0) {
             resizeHandle
-            PluginSidecarSessionBody(
-                session: session,
-                plugin: plugin,
-                panel: panel,
-                preferences: preferences,
-                hostBridge: sidecarManager.hostBridge,
-                showLogs: $showLogs,
-                onDismiss: onDismiss
-            )
+            PluginSidecarMount(pluginID: plugin.id, panel: panel, manager: sidecarManager,
+                               overlay: isOccludedByOverlay, onDismiss: onDismiss, onDock: onDock) { placement in
+                PluginSidecarSessionBody(session: session, plugin: plugin, panel: panel,
+                    preferences: preferences, placement: placement)
+            }
             .frame(width: effectiveDisplayWidth)
             .frame(maxHeight: .infinity)
-            .background(preferences.skin.sidebarBackground)
-            .background(
-                PluginSidecarFocusObserverView(
-                    pluginID: plugin.id,
-                    panelID: panel.id,
-                    isOccludedByOverlay: isOccludedByOverlay,
-                    sidecarManager: sidecarManager
-                )
-            )
         }
         .onAppear { syncWidthForCurrentPanel() }
         .onChange(of: panelKey) { _ in syncWidthForCurrentPanel() }
@@ -314,7 +301,8 @@ private struct PluginSidecarFocusObserverView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> ObserverNSView {
         let view = ObserverNSView()
-        view.onWindowChange = { [weak coordinator = context.coordinator] window in
+        view.onWindowChange = { [weak coordinator = context.coordinator, weak view] window in
+            guard let view else { return }
             coordinator?.attach(to: window, hostView: view)
         }
         return view
@@ -414,7 +402,7 @@ private struct PluginSidecarFocusObserverView: NSViewRepresentable {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.sidecarManager.updateWindowVisibility(false, reason: "window_miniaturized")
+                    self?.reportVisibility(reason: "window_miniaturized")
                 }
             })
             observers.append(center.addObserver(
@@ -423,7 +411,7 @@ private struct PluginSidecarFocusObserverView: NSViewRepresentable {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.sidecarManager.updateWindowVisibility(true, reason: "window_deminiaturized")
+                    self?.reportVisibility(reason: "window_deminiaturized")
                     self?.evaluateFocus(reason: "window_deminiaturized")
                 }
             })
@@ -435,7 +423,7 @@ private struct PluginSidecarFocusObserverView: NSViewRepresentable {
                 Task { @MainActor [weak self] in
                     guard let self, let win = self.observedWindow else { return }
                     let visible = win.occlusionState.contains(.visible) && !win.isMiniaturized
-                    self.sidecarManager.updateWindowVisibility(visible, reason: visible ? "window_visible" : "window_occluded")
+                    self.reportVisibility(reason: visible ? "window_visible" : "window_occluded")
                     if visible {
                         self.evaluateFocus(reason: "window_visible")
                     }
@@ -447,7 +435,7 @@ private struct PluginSidecarFocusObserverView: NSViewRepresentable {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.sidecarManager.updateWindowVisibility(false, reason: "app_hidden")
+                    self?.reportVisibility(reason: "app_hidden")
                 }
             })
             observers.append(center.addObserver(
@@ -456,7 +444,7 @@ private struct PluginSidecarFocusObserverView: NSViewRepresentable {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.sidecarManager.updateWindowVisibility(true, reason: "app_unhidden")
+                    self?.reportVisibility(reason: "app_unhidden")
                     self?.evaluateFocus(reason: "app_unhidden")
                 }
             })
@@ -467,9 +455,14 @@ private struct PluginSidecarFocusObserverView: NSViewRepresentable {
                 }
             }
 
-            let visible = !window.isMiniaturized && window.occlusionState.contains(.visible)
-            sidecarManager.updateWindowVisibility(visible, reason: "window_attached")
+            reportVisibility(reason: "window_attached")
             evaluateFocus(reason: "window_attached")
+        }
+
+        private func reportVisibility(reason: String) {
+            guard let window = observedWindow else { return }
+            let visible = !NSApp.isHidden && !window.isMiniaturized && window.occlusionState.contains(.visible)
+            sidecarManager.updateWindowVisibility(visible, pluginID: pluginID, panelID: panelID, reason: reason)
         }
 
         func detach() {
@@ -521,39 +514,67 @@ private struct PluginSidecarFocusObserverView: NSViewRepresentable {
     }
 }
 
-private struct PluginSidecarSessionBody: View {
+nonisolated enum PluginSidecarMenuAction: String, Hashable {
+    case logs = "plugin.sidecar.logs.title"
+    case restart = "plugin.sidecar.restart"
+    case reload = "plugin.sidecar.reload"
+    case clear = "plugin.sidecar.clear"
+
+    static func items(for panel: TerminalPluginSidecarPanel) -> [Self] {
+        if panel.isPureWebView { return [.reload] }
+        return panel.kind == .chat ? [.logs, .restart, .clear] : [.logs, .restart]
+    }
+
+    var symbol: String {
+        switch self {
+        case .logs: return "terminal"
+        case .restart, .reload: return "arrow.clockwise"
+        case .clear: return "trash"
+        }
+    }
+}
+
+struct PluginSidecarSessionBody: View {
     @ObservedObject var session: TerminalPluginSidecarSession
     let plugin: TerminalPlugin
     let panel: TerminalPluginSidecarPanel
     @ObservedObject var preferences: TerminalPreferences
     let hostBridge: TerminalPluginHostBridge
-    @Binding var showLogs: Bool
-    let onDismiss: () -> Void
+    @ObservedObject var placement: PluginSidecarPlacement
+    @State private var showLogs = false
 
-    @State private var draftText = ""
-    @State private var includeContext = true
-    @State private var selectedProvider: AIProviderKind
-    @State private var selectedModel: String
-    @State private var webReloadToken = 0
+    @ObservedObject private var draft: Draft
+
+    // Changing windows can recreate SwiftUI's graph, including its @State.
+    // Keep the draft and page alive for the lifetime of the hosting view.
+    @MainActor
+    private final class Draft: ObservableObject {
+        @Published var text = ""
+        @Published var includeContext = true
+        @Published var selectedProvider: AIProviderKind
+        @Published var selectedModel: String
+        @Published var page = PluginSidecarWebView.Page()
+
+        init(preferences: TerminalPreferences) {
+            selectedProvider = preferences.aiProvider
+            selectedModel = preferences.aiModel.isEmpty ? preferences.aiProvider.defaultModel : preferences.aiModel
+        }
+    }
 
     init(
         session: TerminalPluginSidecarSession,
         plugin: TerminalPlugin,
         panel: TerminalPluginSidecarPanel,
         preferences: TerminalPreferences,
-        hostBridge: TerminalPluginHostBridge,
-        showLogs: Binding<Bool>,
-        onDismiss: @escaping () -> Void
+        placement: PluginSidecarPlacement
     ) {
         self.session = session
         self.plugin = plugin
         self.panel = panel
         self.preferences = preferences
-        self.hostBridge = hostBridge
-        self._showLogs = showLogs
-        self.onDismiss = onDismiss
-        _selectedProvider = State(initialValue: preferences.aiProvider)
-        _selectedModel = State(initialValue: preferences.aiModel.isEmpty ? preferences.aiProvider.defaultModel : preferences.aiModel)
+        self.hostBridge = session.hostBridge
+        self.placement = placement
+        draft = Draft(preferences: preferences)
     }
 
     var body: some View {
@@ -581,6 +602,14 @@ private struct PluginSidecarSessionBody: View {
                 webviewContent
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(preferences.skin.sidebarBackground)
+        .tint(preferences.skin.accent)
+        .preferredColorScheme(preferences.skin.preferredColorScheme)
+        .background(PluginSidecarFocusObserverView(
+            pluginID: plugin.id, panelID: panel.id, isOccludedByOverlay: placement.overlay,
+            sidecarManager: .shared
+        ))
         .task(id: "\(plugin.id)::\(panel.id)") {
             if !session.isRunning {
                 do {
@@ -624,7 +653,7 @@ private struct PluginSidecarSessionBody: View {
         return HStack(spacing: 8) {
             Image(systemName: panel.symbol)
                 .foregroundStyle(preferences.skin.accent)
-            if allPanels.count > 1 {
+            if allPanels.count > 1 && !placement.isDetached {
                 Menu {
                     ForEach(allPanels.indices, id: \.self) { idx in
                         let entry = allPanels[idx]
@@ -672,40 +701,17 @@ private struct PluginSidecarSessionBody: View {
                 }
             }
             Spacer()
-            if !panel.isPureWebView {
-                Button {
-                    showLogs.toggle()
-                } label: {
-                    Image(systemName: "terminal")
-                }
-                .buttonStyle(.borderless)
-                .help(L10n.string("plugin.sidecar.logs.title"))
-            }
-
-            Button {
-                if panel.isPureWebView {
-                    webReloadToken += 1
-                } else {
-                    session.stop()
-                    Task { try? await session.start() }
-                }
-            } label: {
-                Image(systemName: "arrow.clockwise")
+            let placementHelp = L10n.string(placement.isDetached ? "plugin.sidecar.dock" : "plugin.sidecar.detach")
+            Button(action: placement.toggle) {
+                Image(systemName: placement.isDetached ? "sidebar.right" : "arrow.up.right.square")
+                    .frame(width: 20, height: 22)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
-            .help(L10n.string("plugin.sidecar.restart"))
-
-            if panel.kind == .chat {
-                Button {
-                    session.clearMessages()
-                } label: {
-                    Image(systemName: "trash")
-                }
-                .buttonStyle(.borderless)
-                .help(L10n.string("plugin.sidecar.clear"))
-            }
-
-            Button(action: onDismiss) {
+            .accessibilityLabel(Text(placementHelp))
+            .help(placementHelp)
+            moreMenu
+            Button(action: placement.dismiss) {
                 Image(systemName: "xmark")
             }
             .buttonStyle(.borderless)
@@ -713,6 +719,34 @@ private struct PluginSidecarSessionBody: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            ForEach(PluginSidecarMenuAction.items(for: panel), id: \.self) { action in
+                if action == .clear { Divider() }
+                Button(role: action == .clear ? .destructive : nil) {
+                    switch action {
+                    case .logs: showLogs = true
+                    case .restart: Task { await session.restart() }
+                    case .reload: draft.page = PluginSidecarWebView.Page()
+                    case .clear: session.clearMessages()
+                    }
+                } label: {
+                    Label(L10n.string(action.rawValue), systemImage: action.symbol)
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 11, weight: .semibold))
+                .frame(width: 20, height: 22)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel(Text(L10n.string("plugin.sidecar.more")))
+        .help(L10n.string("plugin.sidecar.more"))
     }
 
     private var chatContent: some View {
@@ -778,7 +812,7 @@ private struct PluginSidecarSessionBody: View {
     private var chatToolbar: some View {
         HStack(spacing: 8) {
             if plugin.permissions.contains("ai.chat") {
-                Picker("", selection: $selectedProvider) {
+                Picker("", selection: $draft.selectedProvider) {
                     ForEach(AIProviderKind.allCases) { kind in
                         Text(kind.name).tag(kind)
                     }
@@ -787,20 +821,20 @@ private struct PluginSidecarSessionBody: View {
                 .pickerStyle(.menu)
                 .controlSize(.small)
                 .frame(maxWidth: 120)
-                .onChange(of: selectedProvider) { next in
-                    selectedModel = next == preferences.aiProvider && !preferences.aiModel.isEmpty
+                .onChange(of: draft.selectedProvider) { next in
+                    draft.selectedModel = next == preferences.aiProvider && !preferences.aiModel.isEmpty
                         ? preferences.aiModel
                         : next.defaultModel
                 }
 
-                TextField("Model", text: $selectedModel)
+                TextField("Model", text: $draft.selectedModel)
                     .textFieldStyle(.roundedBorder)
                     .font(.caption.monospaced())
                     .controlSize(.small)
             }
             Spacer(minLength: 4)
             if plugin.permissions.contains("terminal.read_context") {
-                Toggle(L10n.string("plugin.sidecar.context_toggle"), isOn: $includeContext)
+                Toggle(L10n.string("plugin.sidecar.context_toggle"), isOn: $draft.includeContext)
                     .toggleStyle(.checkbox)
                     .font(.caption)
                     .controlSize(.small)
@@ -857,7 +891,7 @@ private struct PluginSidecarSessionBody: View {
         HStack(alignment: .bottom, spacing: 8) {
             TextField(
                 L10n.string("plugin.sidecar.input.placeholder"),
-                text: $draftText,
+                text: $draft.text,
                 axis: .vertical
             )
             .textFieldStyle(.plain)
@@ -877,21 +911,21 @@ private struct PluginSidecarSessionBody: View {
                     .font(.title2)
             }
             .buttonStyle(.borderless)
-            .disabled(draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .padding(10)
     }
 
     private func submitDraft() {
-        let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        draftText = ""
+        draft.text = ""
         Task {
             await session.sendUserMessage(
                 text,
-                includeTerminalContext: includeContext,
-                provider: selectedProvider.rawValue,
-                model: selectedModel.trimmingCharacters(in: .whitespacesAndNewlines)
+                includeTerminalContext: draft.includeContext,
+                provider: draft.selectedProvider.rawValue,
+                model: draft.selectedModel.trimmingCharacters(in: .whitespacesAndNewlines)
             )
         }
     }
@@ -902,6 +936,7 @@ private struct PluginSidecarSessionBody: View {
             let htmlURL = plugin.directory.appendingPathComponent(webEntry)
             if FileManager.default.fileExists(atPath: htmlURL.path) {
                 PluginSidecarWebView(
+                    page: draft.page,
                     webEntry: webEntry,
                     plugin: plugin,
                     pluginDirectory: plugin.directory,
@@ -911,7 +946,7 @@ private struct PluginSidecarSessionBody: View {
                     session: session,
                     hostBridge: hostBridge
                 )
-                .id("\(plugin.id)::\(panel.id)::\(webReloadToken)")
+                .id(ObjectIdentifier(draft.page))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Text(L10n.format("plugin.error.missing_export", webEntry))
@@ -1034,6 +1069,13 @@ nonisolated enum SidecarWebRequest {
 }
 
 private struct PluginSidecarWebView: NSViewRepresentable {
+    @MainActor
+    final class Page {
+        var webView: WKWebView?
+        var coordinator: Coordinator?
+    }
+
+    let page: Page
     let webEntry: String
     let plugin: TerminalPlugin
     let pluginDirectory: URL
@@ -1044,15 +1086,19 @@ private struct PluginSidecarWebView: NSViewRepresentable {
     let hostBridge: TerminalPluginHostBridge
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(
+        if let coordinator = page.coordinator { return coordinator }
+        let coordinator = Coordinator(
             plugin: plugin,
             pluginDirectory: pluginDirectory,
             session: session,
             hostBridge: hostBridge
         )
+        page.coordinator = coordinator
+        return coordinator
     }
 
     func makeNSView(context: Context) -> WKWebView {
+        if let webView = page.webView { return webView }
         let contentController = WKUserContentController()
         contentController.add(context.coordinator, name: "musetermSidecar")
         contentController.add(context.coordinator, name: "musetermSidecarRPC")
@@ -1194,6 +1240,7 @@ private struct PluginSidecarWebView: NSViewRepresentable {
         context.coordinator.schemeHandler = schemeHandler
 
         let webView = WKWebView(frame: .zero, configuration: config)
+        page.webView = webView
         webView.navigationDelegate = context.coordinator
         webView.setValue(false, forKey: "drawsBackground")
         context.coordinator.webView = webView
@@ -1225,12 +1272,8 @@ private struct PluginSidecarWebView: NSViewRepresentable {
         }
     }
 
-    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
-        nsView.configuration.userContentController.removeScriptMessageHandler(forName: "musetermSidecar")
-        nsView.configuration.userContentController.removeScriptMessageHandler(forName: "musetermSidecarRPC")
-        coordinator.session.onWebMessageFromPlugin = nil
-        coordinator.session.onLifecycleEventForWebView = nil
-    }
+    // Dismantling the SwiftUI wrapper also happens during a window transfer.
+    // The page owns its message handlers. Session callbacks reference it weakly.
 
     private static func sidecarSkinCSS(for skin: TerminalVisualSkin) -> String {
         let base = PluginSkinTokens.cssVariablesBlock(for: skin)
