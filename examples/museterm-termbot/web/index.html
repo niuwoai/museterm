@@ -52,11 +52,17 @@
   <footer>
     <section id="models" role="dialog" aria-labelledby="modelsTitle" hidden>
       <div class="bar"><strong id="modelsTitle"></strong><button id="closeModels"></button></div>
-      <div class="bar"><select id="provider"></select><button id="reloadModels"></button></div>
-      <input id="modelSearch" maxlength="256" autocomplete="off" spellcheck="false">
-      <div id="modelStatus" role="status"></div>
-      <div id="modelList"></div>
-      <button id="follow"></button>
+      <div class="bar">
+        <button id="provider" aria-haspopup="listbox" aria-controls="providerList" aria-expanded="false"><b></b></button>
+        <button id="reloadModels"></button>
+      </div>
+      <div id="modelResults">
+        <div id="providerList" role="listbox" hidden></div>
+        <div id="searchBox"><input id="modelSearch" maxlength="256" autocomplete="off" spellcheck="false"></div>
+        <div id="modelStatus" role="status"></div>
+        <div id="modelList"></div>
+        <button id="follow"></button>
+      </div>
     </section>
     <section id="picker" role="dialog" aria-labelledby="pickerTitle" hidden>
       <div class="bar"><strong id="pickerTitle"></strong><button id="dismiss"></button></div>

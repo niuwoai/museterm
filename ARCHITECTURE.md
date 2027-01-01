@@ -1,6 +1,6 @@
 # MuseTerm 架构
 
-> 当前版本：v1.301.0（Build 490）
+> 当前版本：v1.301.0-rc1（Build 491）
 
 `PluginSidecarMount` 将同一个 `NSHostingView` 在主窗口侧栏和独立 `NSWindow` 之间移动。每个面板保留自己的宿主连接，分离时单独跟踪窗口可见性和焦点。切换容器不重启 Worker 或重新加载 WebView。停靠时恢复原侧栏宽度，关闭窗口、停用插件时清理窗口登记。
 

@@ -1,6 +1,6 @@
 # termBot
 
-MuseTerm 的可选侧栏聊天插件。0.2.0-rc1 需要 MuseTerm 1.299.0 或更高版本，以及宿主支持的 Bun 或 Node.js。插件本身没有第三方依赖。
+MuseTerm 的可选侧栏聊天插件。0.2.0-rc2 需要 MuseTerm 1.299.0 或更高版本，以及宿主支持的 Bun 或 Node.js。插件本身没有第三方依赖。
 
 ## 上手
 
@@ -10,6 +10,8 @@ MuseTerm 的可选侧栏聊天插件。0.2.0-rc1 需要 MuseTerm 1.299.0 或更�
 4. 对于可识别的单行 Shell 建议，核对命令、短编号和环境，点击「确认并填入…」。插件切到目标后由 MuseTerm 弹窗确认。生产环境或危险命令需要再次确认。请检查终端已有输入，再自行按回车。
 
 ## 切换模型
+
+服务商菜单只显示已配置的服务商。用鼠标点选，或用方向键移动、回车选择。按 Esc 可收起列表并保留原选择。选定服务商后光标回到模型搜索框，点击右侧刷新图标可重新获取列表。
 
 点击输入框底部的模型名，在菜单里选择服务商和模型。支持刷新列表、搜索，也可以直接输入模型 ID 并点击对应选项。自动获取模型列表需要 MuseTerm 1.300.0-rc1 或更高版本。1.299.0 可手动输入。列表请求不附带终端或聊天内容。
 
@@ -23,4 +25,4 @@ MuseTerm 的可选侧栏聊天插件。0.2.0-rc1 需要 MuseTerm 1.299.0 或更�
 
 ## 验证
 
-在仓库根目录运行 `node --test examples/museterm-termbot/test/worker.test.js`。本机有 Playwright 和 Chrome 时可运行 `node examples/museterm-termbot/test/ui.cjs`，使用模拟标签和模型测试两种侧栏宽度、主题和语言。预览保存在 `.scratch/termbot-0.2.0-rc1/`。
+在仓库根目录运行 `node --test examples/museterm-termbot/test/worker.test.js`。本机有 Playwright 和 Chrome 时可运行 `node examples/museterm-termbot/test/ui.cjs`，使用模拟标签和模型测试两种侧栏宽度、主题和语言。预览保存在 `.scratch/termbot-0.2.0-rc2/`。

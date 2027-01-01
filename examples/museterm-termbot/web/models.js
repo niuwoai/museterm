@@ -13,6 +13,7 @@ function createModelPicker({ $, t, zh, post, label, el, icon, closeTabs, finishS
   const panel = $('#models')
   const button = $('#model')
   const selector = $('#provider')
+  const menu = $('#providerList')
   const search = $('#modelSearch')
   const list = $('#modelList')
   const status = $('#modelStatus')
@@ -36,9 +37,48 @@ function createModelPicker({ $, t, zh, post, label, el, icon, closeTabs, finishS
   }
 
   function close() {
+    hideProviders()
     panel.hidden = true
     button.setAttribute('aria-expanded','false')
     request++
+  }
+
+  function hideProviders() {
+    menu.hidden = true
+    selector.setAttribute('aria-expanded','false')
+  }
+
+  function showProviders() {
+    menu.hidden = false
+    selector.setAttribute('aria-expanded','true')
+    menu.querySelector('[aria-selected=true]')?.focus()
+  }
+
+  function setProvider(entry) {
+    hideProviders()
+    selector.disabled = !entry
+    selector.value = entry?.id || ''
+    const name = entry?.name || entry?.id || copy.provider
+    $('#provider b').textContent = name
+    selector.setAttribute('aria-label', entry ? copy.provider + ' · ' + name : name)
+    for (const row of menu.children) row.setAttribute('aria-selected', row.dataset.id === entry?.id)
+  }
+
+  function providerOption(entry) {
+    const row = el('div','providerOption')
+    row.setAttribute('role','option')
+    row.tabIndex = -1
+    row.dataset.id = entry.id
+    row.append(el('span','',entry.name || entry.id),icon('check',15))
+    row.onclick = () => {
+      if (selector.value !== entry.id) {
+        setProvider(entry)
+        search.value = ''
+        load()
+      } else hideProviders()
+      search.focus()
+    }
+    return row
   }
 
   function choose(value) {
@@ -79,7 +119,6 @@ function createModelPicker({ $, t, zh, post, label, el, icon, closeTabs, finishS
     const provider = selector.value
     const available = providers.some(p => p.id === provider && p.configured)
     search.disabled = $('#reloadModels').disabled = !available
-    selector.disabled = !selector.options.length
     discovered = []
     status.textContent = available ? copy.loading : copy.setup
     request++
@@ -93,9 +132,9 @@ function createModelPicker({ $, t, zh, post, label, el, icon, closeTabs, finishS
     panel.hidden = false
     button.setAttribute('aria-expanded','true')
     const available = providers.filter(p => p.configured)
-    selector.replaceChildren(...available.map(p => new Option(p.name || p.id,p.id)))
+    menu.replaceChildren(...available.map(providerOption))
     const preferred = active().provider
-    if (available.some(p => p.id === preferred)) selector.value = preferred
+    setProvider(available.find(p => p.id === preferred) || available[0])
     search.value = ''
     load()
     if (!search.disabled) search.focus()
@@ -116,16 +155,39 @@ function createModelPicker({ $, t, zh, post, label, el, icon, closeTabs, finishS
   }
 
   $('#modelsTitle').textContent = copy.title
-  label(selector,copy.provider)
-  label(search,copy.search)
+  selector.prepend(icon('provider',16))
+  selector.append(icon('chevron',14))
+  menu.setAttribute('aria-label',copy.provider)
+  $('#searchBox').prepend(icon('search',15))
+  search.setAttribute('aria-label',copy.search)
   search.placeholder = copy.search
   label($('#closeModels'),t.close)
   $('#closeModels').append(icon('close'))
   $('#closeModels').onclick = () => { close(); button.focus() }
-  $('#reloadModels').textContent = copy.reload
+  label($('#reloadModels'),copy.reload)
+  $('#reloadModels').append(icon('refresh',16))
   $('#reloadModels').onclick = load
   $('#follow').onclick = () => choose(undefined)
-  selector.onchange = () => { search.value = ''; load(); search.focus() }
+  selector.onclick = () => menu.hidden ? showProviders() : hideProviders()
+  selector.onkeydown = event => {
+    if (!['ArrowUp','ArrowDown'].includes(event.key)) return
+    event.preventDefault()
+    showProviders()
+  }
+  menu.onkeydown = event => {
+    const row = event.target
+    const next = { ArrowUp:row.previousElementSibling, ArrowDown:row.nextElementSibling,
+      Home:menu.firstElementChild, End:menu.lastElementChild }
+    if (event.key === 'Enter' || event.key === ' ') row.click()
+    else if (Object.hasOwn(next,event.key)) next[event.key]?.focus()
+    else return
+    event.preventDefault()
+  }
+  function dismissProviders(event) {
+    if (!menu.hidden && !menu.contains(event.target) && !selector.contains(event.target)) hideProviders()
+  }
+  document.addEventListener('focusin',dismissProviders)
+  document.addEventListener('pointerdown',dismissProviders)
   search.oninput = render
   search.onkeydown = event => {
     if (event.isComposing) return
@@ -140,7 +202,9 @@ function createModelPicker({ $, t, zh, post, label, el, icon, closeTabs, finishS
   }
   button.onclick = () => panel.hidden ? open() : close()
   document.addEventListener('keydown', event => {
-    if (!panel.hidden && event.key === 'Escape') { close(); button.focus() }
+    if (panel.hidden || event.key !== 'Escape' || event.isComposing) return
+    if (!menu.hidden) { hideProviders(); selector.focus() }
+    else { close(); button.focus() }
   })
   document.addEventListener('pointerdown', event => {
     if (!panel.contains(event.target) && !button.contains(event.target) && !panel.hidden) close()

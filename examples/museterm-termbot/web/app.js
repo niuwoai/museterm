@@ -32,6 +32,8 @@ let reply
 let reviewing = false
 let comparing = false
 const paths = {
+  provider:'M3 7l9-4 9 4-9 4zM3 12l9 4 9-4M3 17l9 4 9-4', chevron:'M6 9l6 6 6-6',
+  refresh:'M20 10a8 8 0 1 0-2 8M20 4v6h-6', search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0zM15 15l6 6',
   terminal:'M4 5h16v14H4z M8 9l3 3-3 3m5 0h3', reset:'M11 5H5v14h14v-6M10 14l1-4 8-8 3 3-8 8z',
   arrow:'M6 12h12m-5-5 5 5-5 5', list:'M3 6h2m4 0h12M3 12h2m4 0h12M3 18h2m4 0h12',
   create:'M4 4h16v16H4zM8 12h8m-4-4v8', compare:'M3 5h7v14H3zM14 5h7v14h-7z',
