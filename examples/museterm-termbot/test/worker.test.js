@@ -2,6 +2,49 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fixture } from './fixture.js'
 
+test('model discovery returns names without reading tabs or sending chat', async () => {
+  const f = fixture()
+  await f.run({ type:'models', provider:'secondary', request:3 })
+  assert.deepEqual(f.events.at(-1),{type:'models',provider:'secondary',request:3,models:['team-local']})
+  assert.equal(f.reads.length + f.requests.length,0)
+})
+
+test('old host and offline catalog allow manual entry without exposing raw errors', async () => {
+  const f = fixture()
+  delete f.host.ai.listModels
+  await f.run({type:'models',provider:'mock',request:1})
+  assert.equal(f.events.at(-1).status,'manual')
+  f.host.ai.listModels = async () => { throw Error('private details') }
+  await f.run({type:'models',provider:'mock',request:2})
+  assert.deepEqual(f.events.at(-1),{type:'models',provider:'mock',request:2,models:[],status:'unavailable'})
+  await f.run({type:'send',text:'hello',choice:{ provider:'mock',model:'team/manual' }})
+  assert.equal(f.requests.at(-1).model,'team/manual')
+})
+
+test('model selection follows the send action, excludes history from other providers and can reset', async () => {
+  const f = fixture()
+  await f.run({type:'refresh'})
+  await f.send('first')
+  await f.run({type:'send',text:'second',choice:{provider:'mock',model:'team/other'}})
+  assert.equal(f.requests[1].messages.length,3)
+  await f.run({type:'send',text:'third',choice:{provider:'secondary',model:'team-local'}})
+  assert.equal(f.requests[2].provider,'secondary')
+  assert.deepEqual(f.requests[2].messages,[{role:'user',content:'third'}])
+  await f.send('fourth')
+  assert.equal(f.requests[3].model,undefined)
+  assert.equal(f.requests[3].provider,undefined)
+  assert.deepEqual(f.requests[3].messages,[{role:'user',content:'fourth'}])
+})
+
+test('invalid model or missing provider never falls back to global AI or reads terminal content', async () => {
+  const f = fixture()
+  for (const choice of [{provider:'missing',model:'some-model'},{provider:'mock',model:'x\ny'}]) {
+    await f.run({type:'send',text:'hello',choice,ids:['id-0']})
+    assert.equal(f.events.at(-1).code,'aiError')
+  }
+  assert.equal(f.requests.length + f.reads.length,0)
+})
+
 test('local actions never read screens or contact a model', async () => {
   const f = fixture()
   for (const text of ['列出所有标签页', '切到第 2 个标签', 'switch to tab 3', '/go #A012', '切换到 api-server', '新建本地标签页']) {

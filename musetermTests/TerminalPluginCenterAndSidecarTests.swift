@@ -6,6 +6,38 @@ import XCTest
 
 final class TerminalPluginCenterAndSidecarTests: XCTestCase {
     @MainActor
+    func testTermBotModelListRequiresPermissionAndOnlyReturnsNames() async throws {
+        MuseTermKeychain._useTestStorage(true)
+        defer { MuseTermKeychain._useTestStorage(false) }
+        let suite = "termbot.models.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = TerminalPreferences(defaults: defaults)
+        preferences.aiProvider = .azureOpenAI
+        preferences.aiModel = "team-model"
+        preferences.aiBaseURL = "https://example.invalid"
+        XCTAssertTrue(preferences.saveAIAPIKey(UUID().uuidString))
+        let bridge = TerminalPluginHostBridge(preferences: preferences)
+        func models(_ permissions: [String]) async throws -> [String: Any] {
+            let plugin = TerminalPlugin(id: "@test/termbot", directory: FileManager.default.temporaryDirectory,
+                displayName: "termBot", version: "0.2.0", permissions: permissions, commands: [], preferences: [],
+                screenProviders: [], autoRespondProviders: [], suggestExport: nil, recordingExport: nil,
+                enabled: true, source: "local", entry: "worker.js")
+            return try await bridge.handleRPC(method: "host.ai.listModels",
+                params: ["provider": AIProviderKind.azureOpenAI.rawValue], plugin: plugin)
+        }
+        do {
+            _ = try await models(["sidecar.panel"])
+            XCTFail("Model discovery should require ai.chat")
+        } catch TerminalPluginError.missingPermission(let name) { XCTAssertEqual(name, "ai.chat") }
+        // Azure deployments have no discovery endpoint. Keep the manually configured model.
+        let response = try await models(["ai.chat"])
+        XCTAssertEqual(Set(response.keys), ["models"])
+        XCTAssertEqual(response["models"] as? [String], ["team-model"])
+        XCTAssertEqual(preferences.aiModel, "team-model")
+    }
+
+    @MainActor
     func testTermBotLoadsLocalAssetsInWebKit() async throws {
         let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("examples/museterm-termbot")
@@ -13,8 +45,8 @@ final class TerminalPluginCenterAndSidecarTests: XCTestCase {
         config.setURLSchemeHandler(PluginLocalSchemeHandler(pluginDirectory: source),
                                    forURLScheme: PluginLocalSchemeHandler.scheme)
         let stub = """
-        window.museterm = {locale:'zh-Hans',theme:'dark',onMessage(){},onOpen(){},onFocus(){},
-          postMessage(m){window.request = m.type}}
+        window.museterm = {locale:'zh-Hans',theme:'dark',onMessage(cb){window.receive = cb},onOpen(){},onFocus(){},
+          postMessage(m){window.request = m.type; window.payload = m}}
         """
         config.userContentController.addUserScript(WKUserScript(source: stub,
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -24,7 +56,22 @@ final class TerminalPluginCenterAndSidecarTests: XCTestCase {
         for _ in 0..<100 {
             try await Task.sleep(for: .milliseconds(50))
             let ready = try await web.evaluateJavaScript("window.request === 'refresh' && document.querySelectorAll('nav button').length === 3 && getComputedStyle(document.body).display === 'flex'")
-            if ready as? Bool == true { return }
+            if ready as? Bool == true {
+                let selected = try await web.evaluateJavaScript("""
+                window.receive({type:'model',current:{provider:'mock',model:'initial'},
+                  providers:[{id:'mock',name:'Test',configured:true}]})
+                document.querySelector('#attach').click()
+                document.querySelector('#model').click()
+                window.receive({...window.payload,models:['test/alternate']})
+                document.querySelector('.modelRow[title="test/alternate"]').click()
+                document.querySelector('textarea').value = 'test'
+                document.querySelector('textarea').dispatchEvent(new Event('input'))
+                document.querySelector('#send').click()
+                window.payload.choice.model
+                """)
+                XCTAssertEqual(selected as? String, "test/alternate")
+                return
+            }
         }
         XCTFail("The local termBot sidecar did not initialize in WebKit")
     }

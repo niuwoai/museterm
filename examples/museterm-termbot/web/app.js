@@ -57,6 +57,7 @@ function label(button, text) {
   button.setAttribute('aria-label', text)
 }
 const post = (type, fields = {}) => host.postMessage({ type, ...fields })
+const models = createModelPicker({ $, t, zh, post, label, el, icon, picker, input })
 const nameOf = tab => '#' + tab.shortID + ' · ' + tab.title
 const scroll = () => { $('main').scrollTop = $('main').scrollHeight }
 function controls() {
@@ -64,6 +65,7 @@ function controls() {
   send.replaceChildren(icon(reply ? 'stop' : 'up', 19))
   label(send, reply ? t.stop : t.send)
   $('#attach').disabled = !!reply || reviewing
+  $('#model').disabled = !!reply || reviewing
   $('#reset').disabled = reviewing
   $('#current').disabled = !!reply || reviewing
   document.querySelectorAll('#thread button').forEach(btn => { btn.disabled = !!reply || reviewing })
@@ -106,12 +108,14 @@ function selection() {
   $('#note').textContent = selected.size ? t.sharing : t.note
 }
 function openPicker(compare) {
+  models.close()
   comparing = compare
   picker.hidden = false
   selection()
   post('refresh')
 }
 function start() {
+  models.close()
   picker.hidden = true
   $('#home').hidden = true
   const container = el('article')
@@ -130,7 +134,7 @@ function ask(text, ids = [...selected.keys()]) {
   bubble.append(text)
   $('#thread').append(bubble)
   start()
-  post('send', { text, ids })
+  post('send', { text, ids, choice: models.choice })
 }
 function finish(text) {
   if (!reply) start()
@@ -189,10 +193,7 @@ host.onMessage(message => {
       $('#current b').textContent = tabs.find(t => t.isSelected)?.title || t.empty
       selection()
       break
-    case 'model':
-      $('#model').textContent = message.configured ? message.name || t.model : t.settings
-      $('#model').title = $('#model').textContent
-      break
+    case 'model': case 'models': models.receive(message); break
     case 'delta':
       if (!reply) break
       if (reply.textContent === t.waiting) reply.textContent = ''
@@ -228,6 +229,7 @@ label($('#current'), t.list)
 $('#reset').append(icon('reset'))
 label($('#reset'),t.reset)
 $('#reset').onclick = () => {
+  models.close()
   post('clear')
   reply = undefined
   selected.clear()

@@ -1,6 +1,6 @@
 # termBot
 
-MuseTerm 的可选侧栏聊天插件。0.1.0 需要 MuseTerm 1.299.0 或更高版本，以及宿主支持的 Bun 或 Node.js。插件本身没有第三方依赖。
+MuseTerm 的可选侧栏聊天插件。0.2.0 需要 MuseTerm 1.299.0 或更高版本，以及宿主支持的 Bun 或 Node.js。插件本身没有第三方依赖。
 
 ## 上手
 
@@ -8,6 +8,12 @@ MuseTerm 的可选侧栏聊天插件。0.1.0 需要 MuseTerm 1.299.0 或更高�
 2. 点击右侧栏的对话图标。试试「列出所有标签页」「切到第 2 个标签」「切换到 api-server」「新建本地标签页」。也支持 `/tabs`、`/go #A012`、`/new`。有重名时点击列表确认目标。以上操作在本机处理。
 3. 先在 MuseTerm 中配置 AI，再试「对比多个标签页」。按顺序选择二至四个标签，检查问题后发送。普通聊天也可以只附加一个标签。选择会保留到移除标签或新建对话。
 4. 对于可识别的单行 Shell 建议，核对命令、短编号和环境，点击「确认并填入…」。插件切到目标后由 MuseTerm 弹窗确认。生产环境或危险命令需要再次确认。请检查终端已有输入，再自行按回车。
+
+## 切换模型
+
+点击输入框底部的模型名，在菜单里选择服务商和模型。支持刷新列表、搜索，也可以直接输入模型 ID 并点击对应选项。自动获取模型列表需要 MuseTerm 1.300.0 或更高版本。1.299.0 可手动输入。列表请求不附带终端或聊天内容。
+
+选择只对当前面板生效。点击「跟随 MuseTerm 设置」恢复全局默认。切换服务商后不会把旧问答带入下一次请求，已选的终端标签仍会随下一条问题附加。切换前可先移除标签。
 
 ## 数据与权限
 
@@ -17,4 +23,4 @@ MuseTerm 的可选侧栏聊天插件。0.1.0 需要 MuseTerm 1.299.0 或更高�
 
 ## 验证
 
-在仓库根目录运行 `node --test examples/museterm-termbot/test/worker.test.js`。本机有 Playwright 和 Chrome 时可运行 `node examples/museterm-termbot/test/ui.cjs`，使用模拟标签和模型测试两种侧栏宽度、主题和语言。预览保存在 `.scratch/termbot/`。
+在仓库根目录运行 `node --test examples/museterm-termbot/test/worker.test.js`。本机有 Playwright 和 Chrome 时可运行 `node examples/museterm-termbot/test/ui.cjs`，使用模拟标签和模型测试两种侧栏宽度、主题和语言。预览保存在 `.scratch/termbot-0.2.0/`。

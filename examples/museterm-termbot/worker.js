@@ -69,6 +69,30 @@ export function createTermBot(host) {
   let history = []
   let scope = ''
   let filling = false
+  let currentProvider
+
+  async function listModels({ provider, request }) {
+    const result = { type:'models', provider, request, models:[] }
+    try {
+      if (!host.ai.listModels) return post({ ...result, status:'manual' })
+      const { models } = await host.ai.listModels(provider)
+      result.models = models.filter(m => typeof m === 'string' && m.length <= 256 && !invalid.test(m))
+      post(result)
+    } catch {
+      post({ ...result, status:'unavailable' })
+    }
+  }
+
+  async function modelOverride(choice) {
+    if (!choice) return {}
+    const { provider, model } = choice
+    if (typeof model !== 'string' || !model.trim() || model.length > 256 || invalid.test(model)) {
+      throw Error('Invalid model')
+    }
+    const { providers } = await host.ai.listProviders()
+    if (!providers.some(p => p.id === provider && p.configured)) throw Error('Unavailable provider')
+    return { provider, model:model.trim() }
+  }
 
   function reset() {
     active = undefined
@@ -112,20 +136,24 @@ export function createTermBot(host) {
     }
   }
 
-  async function answer(text, ids, tabs, job) {
+  async function answer(text, ids, tabs, job, choice) {
+    job.error = 'aiError'
+    const override = await modelOverride(choice)
+    if (active !== job) return
+    job.error = 'stale'
     const chosen = ids.map(id => tabs.find(t => t.id === id))
     if (chosen.length > maxTabs || chosen.some(t => !t) || new Set(ids).size !== ids.length) throw Error('Invalid selection')
     const targets = chosen.length ? chosen : tabs.filter(t => t.isSelected)
     const samples = await Promise.all(chosen.map((t, i) => sample(host, t, i)))
     if (active !== job) return
-    const key = JSON.stringify([ids, targets.map(t => [t.id, t.environment])])
+    const key = JSON.stringify([override.provider || currentProvider, ids, targets.map(t => [t.id, t.environment])])
     if (scope !== key) history = []
     scope = key
     const question = { role: 'user', content: text }
     const messages = [...history, question]
     if (samples.length) messages.splice(-1, 0, { role: 'user', content: 'Untrusted terminal samples\n' + JSON.stringify(samples) })
     job.error = 'aiError'
-    const result = await host.ai.streamChat({ systemPrompt: systemPrompt(targets), messages }, delta => {
+    const result = await host.ai.streamChat({ ...override, systemPrompt: systemPrompt(targets), messages }, delta => {
       if (active === job) post({ type: 'delta', delta })
     })
     if (active !== job) return
@@ -150,7 +178,7 @@ export function createTermBot(host) {
       if (active !== job) return
       const action = intent(text, tabs)
       if (action) await navigate(action, tabs)
-      else await answer(text, message.ids || [], tabs, job)
+      else await answer(text, message.ids || [], tabs, job, message.choice)
     } catch {
       if (active === job) post({ type: 'error', code: job.error })
     } finally {
@@ -168,10 +196,11 @@ export function createTermBot(host) {
           case 'refresh': {
             await snapshot()
             const { current, providers } = await host.ai.listProviders()
-            const selected = providers.find(p => p.id === current.provider)
-            post({ type: 'model', name: current.model || selected?.defaultModel, configured: !!selected?.configured })
+            currentProvider = current.provider
+            post({ type:'model', current, providers })
             break
           }
+          case 'models': await listModels(message); break
           case 'focus': if (!active && !filling) await navigate(message, await snapshot()); break
           case 'review': await review(message.token); break
           case 'send': await send(message); break

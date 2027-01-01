@@ -50,6 +50,18 @@ final class TerminalPluginHostBridge {
             try requirePermission("ai.chat", on: plugin)
             return listProvidersPayload()
 
+        case "host.ai.listModels":
+            try requirePermission("ai.chat", on: plugin)
+            guard plugin.enabled, let preferences, let raw = params["provider"] as? String,
+                  let provider = AIProviderKind(rawValue: raw) else {
+                throw TerminalPluginError.invalidResponse("Invalid AI provider")
+            }
+            let discovery = try modelDiscovery(provider, preferences: preferences)
+            let names = try await discovery.fetch()
+            let choice = AICommandModelChoice(provider: provider,
+                model: provider == preferences.aiProvider ? preferences.aiModel : "")
+            return ["models": choice.models(discovered: names)]
+
         case "host.ai.streamChat":
             try requirePermission("ai.chat", on: plugin)
             guard let session else {
@@ -296,18 +308,29 @@ final class TerminalPluginHostBridge {
 
     // MARK: - AI Provider Proxy (zero API key exposure)
 
+    private func modelDiscovery(_ provider: AIProviderKind, preferences: TerminalPreferences) throws -> AIModelDiscovery {
+        let base = provider == preferences.aiProvider ? preferences.aiBaseURL : provider.defaultBaseURL
+        let url = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !url.isEmpty else { throw AIExplainError.missingBaseURL }
+        let saved = preferences.loadAIAPIKey(for: provider)
+        let key = saved.isEmpty && provider == .magpie ? AIProviderKind.magpieLocalGatewayAPIKey : saved
+        guard provider.isLocalProvider || !key.isEmpty else { throw AIExplainError.missingAPIKey(provider.name) }
+        return AIModelDiscovery(provider: provider, baseURL: url, apiKey: key)
+    }
+
     private func listProvidersPayload() -> [String: Any] {
         guard let preferences else {
             return ["current": ["provider": "", "model": ""], "providers": []]
         }
         let providers: [[String: Any]] = AIProviderKind.allCases.map { kind in
             let hasKey = kind.isLocalProvider || !preferences.loadAIAPIKey(for: kind).isEmpty
+            let base = kind == preferences.aiProvider ? preferences.aiBaseURL : kind.defaultBaseURL
             return [
                 "id": kind.rawValue,
                 "name": kind.name,
                 "defaultModel": kind.defaultModel,
                 "isLocal": kind.isLocalProvider,
-                "configured": hasKey,
+                "configured": hasKey && !base.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             ]
         }
         return [
@@ -331,13 +354,13 @@ final class TerminalPluginHostBridge {
         let modelRaw = (params["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let config: AIExplainClient.Configuration
-        if let providerRaw, !providerRaw.isEmpty,
-           let kind = AIProviderKind(rawValue: providerRaw),
-           let modelRaw, !modelRaw.isEmpty {
-            config = try await AIExplainClient.Configuration.resolving(
-                preferences: preferences,
-                choice: AICommandModelChoice(provider: kind, model: modelRaw)
-            )
+        if let providerRaw, !providerRaw.isEmpty, let modelRaw, !modelRaw.isEmpty {
+            guard let kind = AIProviderKind(rawValue: providerRaw) else {
+                throw TerminalPluginError.invalidResponse("Invalid AI provider")
+            }
+            let endpoint = try modelDiscovery(kind, preferences: preferences)
+            config = AIExplainClient.Configuration(provider: kind, providerName: kind.name,
+                model: modelRaw, baseURL: endpoint.baseURL, apiKey: endpoint.apiKey)
         } else if let modelRaw, !modelRaw.isEmpty {
             config = try await AIExplainClient.Configuration.resolving(
                 preferences: preferences,

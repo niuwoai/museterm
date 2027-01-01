@@ -1,6 +1,8 @@
 # MuseTerm 架构
 
-> 当前版本：v1.299.0（Build 486）
+> 当前版本：v1.300.0（Build 487）
+
+termBot 的模型菜单通过 Worker 调用 `host.ai.listModels(provider)`。宿主使用与聊天相同的服务地址和凭据查询模型，只向插件返回模型名。WebView 在内存中保存面板选择，Worker 在发送前检查服务商和模型 ID，按服务商隔离对话历史。
 
 termBot 作为独立的 WebView 插件随应用打包。Worker 负责本地标签指令、上下文选择、对话历史与待确认命令。通用宿主接口按权限和 UUID 操作当前窗口的标签，模型只接收临时代号和用户选择的脱敏片段。WebView 提交建议编号，Worker 查回命令并核对目标。Swift 在原生确认后重新校验目标与环境，仅向终端发送单行命令字节。
 

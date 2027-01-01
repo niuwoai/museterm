@@ -127,6 +127,8 @@ export interface SidecarTerminalContext {
 export interface SidecarHostAPI {
   preferences: Record<string, string | number | boolean>
   ai: {
+    /** Available on MuseTerm 1.300.0 and later. */
+    listModels?(provider: string): Promise<{ models: string[] }>
     listProviders(): Promise<{
       current: { provider: string; model: string }
       providers: Array<{ id: string; name: string; defaultModel: string; isLocal: boolean; configured: boolean }>

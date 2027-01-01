@@ -1,6 +1,6 @@
 {
   "name": "@niuwoai/museterm-termbot",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "termBot · A chat companion for MuseTerm tabs",

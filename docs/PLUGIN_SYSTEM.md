@@ -297,6 +297,10 @@ AGY 优化器在主仓保留内置副本，并与独立插件仓同步。索引�
 - 不让插件读取应用里的模型 API Key 或密钥库明文。
 - 不做项目仓库级 `.museterm/` 自动加载。
 
+## 从侧栏查询模型
+
+MuseTerm 1.300.0 起，已启用且获得 `ai.chat` 权限的插件可在 Worker 中调用 `await host.ai.listModels(provider)`，返回 `{ models: string[] }`。通过 `host.ai.listProviders()` 获取服务商 ID。老版本宿主可先判断 `host.ai.listModels` 是否存在。服务商不支持列出模型或查询失败时允许用户填写 ID。向 `host.ai.streamChat` 同时传入 `provider` 和 `model` 可指定本次请求的模型，不改变全局设置。
+
 ## 从侧栏管理标签
 
 从 MuseTerm 1.299.0 和插件 SDK 0.4.0 开始，已启用的侧栏 Worker 可以通过以下接口操作当前窗口。参考 [termBot](../examples/museterm-termbot/README.md)。

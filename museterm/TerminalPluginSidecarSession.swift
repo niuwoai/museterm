@@ -1313,6 +1313,7 @@ final class TerminalPluginSidecarSession: ObservableObject {
       preferences,
       ai: {
         listProviders: () => callHost("host.ai.listProviders", {}),
+        listModels: (provider) => callHost("host.ai.listModels", { provider }),
         streamChat: async (req, onChunk) => {
           const streamId = `s-${nextPluginId++}`;
           if (typeof onChunk === "function") {
