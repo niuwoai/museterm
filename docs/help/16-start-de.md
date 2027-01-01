@@ -11,7 +11,7 @@ Wenn Sie Homebrew nutzen, installieren Sie MuseTerm über das [offizielle Tap](h
 
     brew install --cask niuwoai/tap/museterm
 
-Alternativ laden Sie [MuseTerm 1.298.0 für macOS](https://img.niuwoai.com/mac-apps/MuseTerm-1.298.0.dmg) herunter. Öffnen Sie das Disk-Image und ziehen Sie die App in den Ordner „Programme“. Starten Sie MuseTerm von dort. Falls macOS die App nicht verifizieren kann, brechen Sie den Vorgang ab und prüfen Sie die Downloadquelle.
+Alternativ laden Sie [MuseTerm 1.303.0 für macOS](https://img.niuwoai.com/mac-apps/MuseTerm-1.303.0.dmg) herunter. Öffnen Sie das Disk-Image und ziehen Sie die App in den Ordner „Programme“. Starten Sie MuseTerm von dort. Falls macOS die App nicht verifizieren kann, brechen Sie den Vorgang ab und prüfen Sie die Downloadquelle.
 
 Mit **Allow and send** am unteren Fensterrand stimmen Sie einer einmaligen Installationszählung zu. Bei **Don’t send** oder ohne Auswahl wird nichts gesendet. Die Erfassung detaillierter Nutzungsstatistiken ist ausgesetzt.
 
