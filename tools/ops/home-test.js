@@ -4,7 +4,7 @@
   if (location.origin !== "https://museterm.app") return;
   const end = Date.parse("2027-01-29T06:00:00Z");
   const key = "museterm.home.v1";
-  const preference = "museterm.analytics.v2";
+  const preference = "museterm.analytics.v3";
   const home = location.pathname === "/";
   const valid = value => value === "A" || value === "B";
   const active = () => Date.now() < end;
@@ -18,7 +18,11 @@
   }
   function stored() {
     try {
-      if (localStorage.getItem(preference) === "allow") return localStorage.getItem(key);
+      const choice = localStorage.getItem(preference);
+      // Keep an existing experiment assignment while asking for updated consent.
+      if (choice === "allow" || (choice === null && localStorage.getItem("museterm.analytics.v2") === "allow")) {
+        return localStorage.getItem(key);
+      }
     } catch { /* A private browser can still display either version. */ }
     return null;
   }

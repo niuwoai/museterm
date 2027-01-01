@@ -56,7 +56,9 @@ async function layout(page, name, width) {
     assert.match(await article.innerText(), /Detailed usage statistics are paused/);
     assert.match(await article.innerText(), /We operate both MuseTerm and some\.im/);
     assert.match(await article.innerText(), /process and access these statistics in mainland China/);
-    assert.match(await article.locator(".kicker").innerText(), /January 1, 2027/i);
+    assert.match(await article.locator(".kicker").innerText(), /January 2, 2027/i);
+    assert.match(await article.innerText(), /utm_source.*utm_term/);
+    assert.match(await article.innerText(), /session storage.*30 minutes/i);
     assert.ok(await article.locator('a[href="mailto:support@museterm.app"]').first().isVisible());
   }
   const targets = await page.locator("a[href],img[src]").evaluateAll(links => links.map(link => link.href || link.src));
