@@ -1,0 +1,3 @@
+[mcp_servers.museterm]
+command = "/Users/REPLACE_ME/.local/bin/museterm"
+args = ["mcp"]

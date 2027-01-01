@@ -4,14 +4,17 @@
   const canonical = document.querySelector('link[rel="canonical"]')?.href;
   if (location.origin !== origin || !canonical?.startsWith(origin + "/")) return;
   const id = "G-6VZFPFMP3W";
-  const preference = "museterm.analytics.v1";
+  const legacyPreference = "museterm.analytics.v1";
+  const preference = "museterm.analytics.v2";
+  const umamiSite = "56e1b6ef-ac77-488b-a001-116931c55a2a";
+  const downloadEvent = "museterm_download_click";
   const disabled = "ga-disable-" + id;
   const lifetime = 180 * 24 * 60 * 60;
   let started = false;
   const labels = {
-    en: ["Website analytics", "Help improve MuseTerm", "May we use Google Analytics cookies to see which pages people visit and count download clicks?", "Privacy policy", "Decline", "Allow", "Cookie settings"],
-    ja: ["アクセス解析", "MuseTerm の改善にご協力ください", "ページの閲覧状況とダウンロードのクリック数を調べるため、Google Analytics の Cookie を許可しますか？", "プライバシーポリシー", "拒否", "許可", "Cookie 設定"],
-    de: ["Webanalyse", "MuseTerm verbessern", "Dürfen wir mit Google Analytics Cookies Seitenaufrufe und Klicks auf Downloads zählen?", "Datenschutz", "Ablehnen", "Erlauben", "Cookie-Einstellungen"]
+    en: ["Website analytics", "Help improve MuseTerm", "May we count page views and Mac download clicks with Google Analytics cookies and our own cookie-free Umami server?", "Privacy policy", "Decline", "Allow", "Cookie settings"],
+    ja: ["アクセス解析", "MuseTerm の改善にご協力ください", "Google Analytics（Cookie 使用）と自社運営の Umami（Cookie 不使用）でページ閲覧と Mac 版のダウンロードクリックを集計してもよろしいですか？", "プライバシーポリシー", "拒否", "許可", "Cookie 設定"],
+    de: ["Webanalyse", "MuseTerm verbessern", "Dürfen wir Seitenaufrufe und Mac-Download-Klicks mit Google Analytics (mit Cookies) und unserem eigenen Umami-Server (ohne Cookies) zählen?", "Datenschutz", "Ablehnen", "Erlauben", "Cookie-Einstellungen"]
   };
   const [notice, title, question, policy, reject, accept, preferences] = labels[document.documentElement.lang] || labels.en;
 
@@ -26,16 +29,34 @@
 
   function readChoice() {
     try {
-      return localStorage.getItem(preference);
+      const choice = localStorage.getItem(preference);
+      if (choice !== null) return choice;
+      return localStorage.getItem(legacyPreference) === "decline" ? "decline" : null;
     } catch {
       return null;
     }
+  }
+
+  function recordVisit(name) {
+    if (!started || window[disabled]) return;
+    const payload = {
+      website: umamiSite, hostname: location.hostname,
+      url: new URL(canonical).pathname, referrer: referral(), name
+    };
+    fetch("https://stats.niuwoai.com/api/send", {
+      method: "POST", credentials: "omit", referrerPolicy: "no-referrer",
+      redirect: "error", keepalive: true, headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({type:"event", payload})
+    }).then(response => {
+      if (!response.ok) console.warn("Umami rejected an event", response.status);
+    }).catch(() => console.warn("Umami unavailable"));
   }
 
   function start() {
     if (started) return;
     started = true;
     window[disabled] = false;
+    recordVisit();
     window.dataLayer = window.dataLayer || [];
     function gtag() { window.dataLayer.push(arguments); }
     gtag("consent", "default", {
@@ -51,7 +72,8 @@
       const link = event.target.closest?.("a[href]");
       if (window[disabled] || link?.origin !== "https://img.niuwoai.com") return;
       if (/^\/mac-apps\/MuseTerm-[\d.]+(?:-rc\d+)?\.dmg$/.test(link.pathname)) {
-        gtag("event", "museterm_download_click", { platform: "macos" });
+        recordVisit(downloadEvent);
+        gtag("event", downloadEvent, { platform: "macos" });
       }
     });
     const tag = document.createElement("script");
@@ -92,6 +114,7 @@
   function choose(choice) {
     try {
       localStorage.setItem(preference, choice);
+      localStorage.removeItem(legacyPreference);
     } catch {
       // Keep the decision on this page only when browser storage is unavailable.
     }

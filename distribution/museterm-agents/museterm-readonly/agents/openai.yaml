@@ -1,0 +1,4 @@
+interface:
+  display_name: "MuseTerm read-only check"
+  short_description: "Inspect one authorized practice tab without sending input"
+  default_prompt: "Use $museterm-readonly to check the marker in my selected practice tab."

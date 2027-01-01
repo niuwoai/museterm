@@ -1,10 +1,16 @@
 ---
 title: "MuseTerm Help for Mac"
 order: 0
-description: "Set up a Mac terminal, check a Linux host, or manage a MuseTerm Ops subscription."
+description: "Install MuseTerm on Mac, use termBot to explain terminal errors, connect to SSH hosts and manage MuseTerm Ops."
 ---
 
+## Chat with your terminal tabs
+
+[Set up termBot, the AI terminal assistant for Mac](17-termbot.md). Ask what failed in your current tab or compare output from two SSH sessions. You review each suggested command before it goes into your terminal.
+
 ## Choose your starting point
+
+Browse [free developer tools](https://museterm.app/tools.html) or [download the agent starter kit](https://museterm.app/agents.html).
 
 New to MuseTerm? [Install the Mac app](01-start.md) and open a local shell. If you already manage servers, [try a sample incident](02-checks.md) before connecting to a client host. You can use the terminal without an AI provider.
 

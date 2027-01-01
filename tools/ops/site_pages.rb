@@ -4,6 +4,7 @@ require "cgi"
 require "open3"
 require "yaml"
 require_relative "guide_languages"
+require_relative "tool_pages"
 
 module SitePages
   module_function
@@ -100,6 +101,7 @@ module SitePages
                     .sub('<a href="index.html" aria-current="page">Overview</a>', '<a href="index.html">Overview</a>')
                     .sub('<a href="#features">Features</a>', '')
                     .sub('href="help-start.html">Get started', 'href="demo.html">Try the demo')
+    ToolPages.build(destination, shell)
     File.write(File.join(destination, "terminal-handoff.html"), watch_page(template, shell))
     {"help" => "Help center", "legal" => "Policies"}.each do |folder, label|
       group = pages(folder)
