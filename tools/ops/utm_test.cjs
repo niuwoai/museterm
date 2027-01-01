@@ -7,6 +7,7 @@ const origin = "https://museterm.app";
 const endpoint = "https://stats.niuwoai.com/api/send";
 const query = "utm_source=x&utm_medium=social&utm_campaign=termbot_launch&utm_content=3tabs_12s";
 const paid = query.replace("=social", "=paid_social") + "&utm_term=mac_terminal";
+const googleAds = "utm_source=google&utm_medium=cpc&utm_campaign=museterm_us_search_termbot&utm_content=mac_terminal";
 const saved = "museterm.campaign.v1";
 const live = process.argv.includes("--live");
 const realTag = process.argv.includes("--gtag");
@@ -77,11 +78,12 @@ async function landing(browser, campaign) {
   const ga = await config(page);
   assert.equal(ga.page_location, origin + "/");
   assert.equal(ga.page_referrer, referrer);
-  assert.equal(ga.campaign_source, "x");
-  assert.equal(ga.campaign_medium, campaign === paid ? "paid_social" : "social");
-  assert.equal(ga.campaign_name, "termbot_launch");
-  assert.equal(ga.campaign_content, "3tabs_12s");
-  assert.equal(ga.campaign_term, campaign === paid ? "mac_terminal" : undefined);
+  const labels = new URLSearchParams(campaign);
+  assert.equal(ga.campaign_source, labels.get("utm_source"));
+  assert.equal(ga.campaign_medium, labels.get("utm_medium"));
+  assert.equal(ga.campaign_name, labels.get("utm_campaign"));
+  assert.equal(ga.campaign_content, labels.get("utm_content"));
+  assert.equal(ga.campaign_term, labels.get("utm_term") ?? undefined);
   assert.equal(JSON.stringify([ga,await session(page)]).includes(secret), false);
   if (realTag) {
     const deadline = Date.now() + 15000;
@@ -93,10 +95,10 @@ async function landing(browser, campaign) {
       const hit = google.find(h => h.en === name);
       assert.equal(hit.dr || "",referrer);
       assert.equal(hit.dl, origin + "/");
-      assert.equal(hit.cs, "x");
+      assert.equal(hit.cs, ga.campaign_source);
       assert.equal(hit.cm, ga.campaign_medium);
-      assert.equal(hit.cn, "termbot_launch");
-      assert.equal(hit.cc, "3tabs_12s");
+      assert.equal(hit.cn, ga.campaign_name);
+      assert.equal(hit.cc, ga.campaign_content);
       assert.equal(hit.ck, ga.campaign_term);
     }
   }
@@ -140,6 +142,7 @@ async function rejectUnsafe(browser) {
   await page.goto(origin + "/?" + query);
   await allow(page);
   for (const unsafe of [
+    googleAds.replace("mac_terminal", "mac_terminal_1234"), googleAds + "&utm_campaign=museterm",
     query + "&utm_source=x", query + "&utm_term=example%40example.org",
     query + "&utm_term=" + "a".repeat(256), query + "&utm_term=hello%0A",
     query.replace("termbot_launch","customer_1234"), "utm_content=video",
@@ -176,7 +179,7 @@ async function priorChoice(browser, choice) {
 (async () => {
   const browser = await chromium.launch({channel:"chrome"});
   try {
-    for (const campaign of [query,paid]) await landing(browser,campaign);
+    for (const campaign of [query,paid,googleAds]) await landing(browser,campaign);
     if (!live && !realTag) {
       await navigation(browser);
       await rejectUnsafe(browser);

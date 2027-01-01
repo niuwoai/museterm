@@ -13,8 +13,8 @@
   const campaigns = {
     utm_source: ["x", "twitter", "github", "reddit", "youtube", "linkedin", "newsletter", "google", "bing"],
     utm_medium: ["social", "paid_social", "organic_social", "referral", "email", "cpc", "video"],
-    utm_campaign: ["termbot_launch", "termbot", "museterm"],
-    utm_content: ["3tabs_12s", "termbot_demo", "mcp_demo", "video", "image", "text"],
+    utm_campaign: ["termbot_launch", "termbot", "museterm", "museterm_us_search_termbot"],
+    utm_content: ["3tabs_12s", "termbot_demo", "mcp_demo", "video", "image", "text", "mac_terminal"],
     utm_term: ["termbot", "museterm", "terminal", "mac_terminal", "ssh", "ai_terminal"]
   };
   const umamiSite = "56e1b6ef-ac77-488b-a001-116931c55a2a";
