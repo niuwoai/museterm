@@ -521,6 +521,26 @@ private struct PluginSidecarFocusObserverView: NSViewRepresentable {
     }
 }
 
+nonisolated enum PluginSidecarMenuAction: String, Hashable {
+    case logs = "plugin.sidecar.logs.title"
+    case restart = "plugin.sidecar.restart"
+    case reload = "plugin.sidecar.reload"
+    case clear = "plugin.sidecar.clear"
+
+    static func items(for panel: TerminalPluginSidecarPanel) -> [Self] {
+        if panel.isPureWebView { return [.reload] }
+        return panel.kind == .chat ? [.logs, .restart, .clear] : [.logs, .restart]
+    }
+
+    var symbol: String {
+        switch self {
+        case .logs: return "terminal"
+        case .restart, .reload: return "arrow.clockwise"
+        case .clear: return "trash"
+        }
+    }
+}
+
 private struct PluginSidecarSessionBody: View {
     @ObservedObject var session: TerminalPluginSidecarSession
     let plugin: TerminalPlugin
@@ -672,39 +692,7 @@ private struct PluginSidecarSessionBody: View {
                 }
             }
             Spacer()
-            if !panel.isPureWebView {
-                Button {
-                    showLogs.toggle()
-                } label: {
-                    Image(systemName: "terminal")
-                }
-                .buttonStyle(.borderless)
-                .help(L10n.string("plugin.sidecar.logs.title"))
-            }
-
-            Button {
-                if panel.isPureWebView {
-                    webReloadToken += 1
-                } else {
-                    session.stop()
-                    Task { try? await session.start() }
-                }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .buttonStyle(.borderless)
-            .help(L10n.string("plugin.sidecar.restart"))
-
-            if panel.kind == .chat {
-                Button {
-                    session.clearMessages()
-                } label: {
-                    Image(systemName: "trash")
-                }
-                .buttonStyle(.borderless)
-                .help(L10n.string("plugin.sidecar.clear"))
-            }
-
+            moreMenu
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
             }
@@ -713,6 +701,34 @@ private struct PluginSidecarSessionBody: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            ForEach(PluginSidecarMenuAction.items(for: panel), id: \.self) { action in
+                if action == .clear { Divider() }
+                Button(role: action == .clear ? .destructive : nil) {
+                    switch action {
+                    case .logs: showLogs = true
+                    case .restart: Task { await session.restart() }
+                    case .reload: webReloadToken += 1
+                    case .clear: session.clearMessages()
+                    }
+                } label: {
+                    Label(L10n.string(action.rawValue), systemImage: action.symbol)
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 11, weight: .semibold))
+                .frame(width: 20, height: 22)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel(Text(L10n.string("plugin.sidecar.more")))
+        .help(L10n.string("plugin.sidecar.more"))
     }
 
     private var chatContent: some View {

@@ -878,6 +878,7 @@ final class TerminalPluginSidecarSession: ObservableObject {
                 return
             }
             Task { @MainActor [weak self] in
+                guard self?.stdoutHandle === handle else { return }
                 self?.consumeStdout(chunk)
             }
         }
@@ -889,12 +890,15 @@ final class TerminalPluginSidecarSession: ObservableObject {
             }
             let text = String(decoding: chunk, as: UTF8.self)
             Task { @MainActor [weak self] in
+                guard self?.stderrHandle === handle else { return }
                 self?.appendStderr(text)
             }
         }
         proc.terminationHandler = { [weak self] terminated in
             let code = terminated.terminationStatus
             Task { @MainActor [weak self] in
+                // The previous worker can finish after the replacement has already started.
+                guard self?.process === terminated else { return }
                 self?.handleProcessTerminated(status: code)
             }
         }
@@ -907,8 +911,17 @@ final class TerminalPluginSidecarSession: ObservableObject {
             hasCompletedInit = true
             flushPendingLifecycleEvents()
         } catch {
-            stop()
+            if process === proc { stop() }
             throw error
+        }
+    }
+
+    func restart() async {
+        stop()
+        do {
+            try await start()
+        } catch {
+            if !isRunning { lastError = error.localizedDescription }
         }
     }
 
@@ -923,6 +936,7 @@ final class TerminalPluginSidecarSession: ObservableObject {
         process = nil
         stdinHandle = nil
         stdoutHandle = nil
+        stdoutBuffer.removeAll()
         stderrHandle = nil
         isRunning = false
         hasCompletedInit = false

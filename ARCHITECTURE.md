@@ -1,6 +1,8 @@
 # MuseTerm 架构
 
-> 当前版本：v1.300.0-rc1（Build 488）
+> 当前版本：v1.300.0-rc2（Build 489）
+
+插件侧栏共用 `PluginSidecarSessionBody` 标题栏。`PluginSidecarMenuAction` 按面板类型决定「更多操作」菜单项。纯网页使用重载标识重建 WebView，带进程的插件重启时校验进程和管道归属，丢弃上一进程的残留输出。
 
 termBot 的标签和模型选择器共用 `finishSelection()` 收起弹窗并恢复输入焦点。已选标签和用户草稿独立于弹窗可见状态。见[侧栏选择器交互规范](docs/PLUGIN_SYSTEM.md#侧栏选择器交互规范)。
 

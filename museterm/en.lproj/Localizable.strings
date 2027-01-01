@@ -2524,9 +2524,11 @@
 "plugin.sidecar.toggle.open" = "Open Right Sidebar";
 "plugin.sidecar.toggle.close" = "Close Right Sidebar";
 "plugin.sidecar.open_action" = "Open %@";
-"plugin.sidecar.logs.title" = "Sidecar Logs";
+"plugin.sidecar.more" = "More actions";
+"plugin.sidecar.logs.title" = "View Plugin Logs";
 "plugin.sidecar.logs.empty" = "No stderr logs recorded yet.";
-"plugin.sidecar.restart" = "Restart sidecar worker";
+"plugin.sidecar.restart" = "Restart Plugin";
+"plugin.sidecar.reload" = "Reload Page";
 "plugin.sidecar.clear" = "Clear conversation";
 "plugin.sidecar.empty.title" = "%@ is ready";
 "plugin.sidecar.empty.detail" = "Ask a question below. MuseTerm proxies your configured model while keeping API keys and secrets out of the plugin.";

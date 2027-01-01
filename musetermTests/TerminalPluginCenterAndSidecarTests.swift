@@ -5,6 +5,19 @@ import XCTest
 @testable import museterm
 
 final class TerminalPluginCenterAndSidecarTests: XCTestCase {
+    func testSidecarMoreMenuMatchesPanelCapabilities() {
+        func actions(_ kind: TerminalPluginSidecarPanel.Kind, export: String) -> [PluginSidecarMenuAction] {
+            let panel = TerminalPluginSidecarPanel(
+                id: "sample", title: "Sample", symbol: "square", kind: kind, exportName: export,
+                webEntry: kind == .webview ? "index.html" : nil, priority: 1
+            )
+            return PluginSidecarMenuAction.items(for: panel)
+        }
+        XCTAssertEqual(actions(.webview, export: ""), [.reload])
+        XCTAssertEqual(actions(.webview, export: "createPanel"), [.logs, .restart])
+        XCTAssertEqual(actions(.chat, export: "createChat"), [.logs, .restart, .clear])
+    }
+
     @MainActor
     func testTermBotModelListRequiresPermissionAndOnlyReturnsNames() async throws {
         MuseTermKeychain._useTestStorage(true)
@@ -112,6 +125,12 @@ final class TerminalPluginCenterAndSidecarTests: XCTestCase {
         await session.sendWebMessageFromView(#"{"type":"send","text":"切换到第一个标签"}"#)
         XCTAssertEqual(workspace.selectedID, first.id)
         XCTAssertTrue(events.contains { $0.contains("moved") })
+        events.removeAll()
+        await session.restart()
+        XCTAssertTrue(session.isRunning)
+        await session.sendWebMessageFromView(#"{"type":"send","text":"/tabs"}"#)
+        XCTAssertTrue(events.contains { $0.contains(#""list""#) })
+        XCTAssertNil(session.lastError)
     }
 
     @MainActor
