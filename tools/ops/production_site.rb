@@ -3,6 +3,10 @@
 require_relative "search_metadata"
 
 module ProductionSite
+  APP_VERSION = File.read(File.expand_path("../../museterm/AppVersion.swift", __dir__))[/static let value = "([^"]+)"/, 1]
+  abort "Invalid release version" unless APP_VERSION&.match?(/\A\d+\.\d+\.\d+(?:-rc\d+)?\z/)
+  # Website patches must never change the Mac installer or a subsequent release.
+  SITE_REVISION = APP_VERSION == "1.307.0" ? "1.307.0-rc1" : APP_VERSION
   ORIGIN = SearchMetadata::ORIGIN
   WIDTHS = [784, 1400, 2240].freeze
   LOCAL_PAGES = %w[demo.html report.html help-tools.html tools.html agents.html].freeze
@@ -58,8 +62,8 @@ module ProductionSite
       html.sub!("connect-src 'none'", CONNECT)
       html.sub!("script-src 'self'", SCRIPT)
       timing = page == "index.html" ? "" : " defer"
-      head += %Q(\n  <script#{timing} src="home-test.js"></script>)
-      head += "\n  <link rel=\"stylesheet\" href=\"analytics.css\">\n  <script defer src=\"analytics.js?home1\"></script>"
+      head += %Q(\n  <script#{timing} src="home-test.js?#{SITE_REVISION}"></script>)
+      head += "\n  <link rel=\"stylesheet\" href=\"analytics.css\">\n  <script defer src=\"analytics.js?#{SITE_REVISION}\"></script>"
     end
     html.sub!("</head>", "  #{head}\n</head>") || abort("No head in #{page}")
     File.write(path, html)

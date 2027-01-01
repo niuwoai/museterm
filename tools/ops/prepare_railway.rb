@@ -13,8 +13,7 @@ ProductionSite.publish(public_dir)
 slugs = Dir.children(public_dir).grep(/\.html\z/).sort.reject { |name| name == "index.html" }
 abort "Unexpected page name" unless slugs.all? { |name| name.match?(/\A[a-z0-9-]+\.html\z/) }
 pattern = slugs.map { |name| File.basename(name, ".html") }.join("|")
-version = File.read(File.expand_path("../../museterm/AppVersion.swift", __dir__))[/static let value = "([^"]+)"/, 1]
-abort "Invalid release version" unless version&.match?(/\A\d+\.\d+\.\d+(?:-rc\d+)?\z/)
+version = ProductionSite::SITE_REVISION
 %w[Dockerfile railway.json default.conf.template].each do |file|
   source = File.read(File.join(__dir__, "railway", file))
   source.gsub!("__PAGE_NAMES__", pattern)
