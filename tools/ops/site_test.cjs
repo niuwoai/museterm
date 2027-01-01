@@ -16,9 +16,10 @@ const testCatalog = process.env.OPS_TEST_CATALOG &&
   JSON.parse(fs.readFileSync(process.env.OPS_TEST_CATALOG, "utf8"));
 const pageURL = name => pathToFileURL(path.join(root, name + ".html")).href;
 const pages = ["index","ops","demo","pricing","report","policies","privacy","terms","refunds",
-  "help","help-start","help-checks","help-schedules","help-billing",
+  "help","help-start","help-termbot","help-checks","help-schedules","help-billing",
   "help-ssh-config","help-port-forwarding","help-claude-code","help-linux-checklist","terminal-handoff",
-  "help-compare","help-codex","help-docker","help-nginx","help-tls","help-tools","help-start-ja","help-start-de"];
+  "help-compare","help-codex","help-docker","help-nginx","help-tls","help-tools","help-start-ja","help-start-de",
+  "tools","agents","tool-ssh-config","tool-ssh-tunnel","tool-nginx","tool-docker-compose","tool-cron","tool-chmod","tool-regex","tool-mcp"];
 const external = new Set(["mailto:support@museterm.app", "https://creem.io/portal/login",
   "https://man.openbsd.org/ssh_config.5", "https://man.openbsd.org/ssh_config.5#LocalForward",
   "https://code.claude.com/docs/en/mcp",
@@ -38,13 +39,24 @@ async function layout(page, name, width) {
   for (const required of ["help.html","pricing.html","terms.html","privacy.html","refunds.html",
     "mailto:support@museterm.app","https://creem.io/portal/login"]) assert.ok(footer.includes(required));
   assert.equal(await page.locator("h1").count(),1);
+  const installation = ["help-start","help-start-ja","help-start-de"].includes(name);
+  assert.equal(await page.locator("a[lang]").count(), installation ? 3 : 0, name);
+  assert.equal(await page.locator('[lang^="zh"], [hreflang^="zh"]').count(),0);
+  if (name === "tools" || name.startsWith("tool-")) {
+    assert.equal(await page.locator('.installPrompt a[href="help-start.html"]').count(),1);
+  }
+  if (name === "help-termbot") {
+    assert.match(await page.innerText("article"), /Press Return yourself/);
+    assert.equal(await page.locator('article a[href="help-start.html"]').count(),1);
+  }
   if (name === "privacy") {
     const article = page.locator("article");
     assert.match(await article.innerText(), /杭州若然科技有限公司/);
+    assert.match(await article.innerText(), /stats\.niuwoai\.com/);
     assert.match(await article.innerText(), /Detailed usage statistics are paused/);
     assert.match(await article.innerText(), /We operate both MuseTerm and some\.im/);
     assert.match(await article.innerText(), /process and access these statistics in mainland China/);
-    assert.match(await article.locator(".kicker").innerText(), /December 31, 2026/i);
+    assert.match(await article.locator(".kicker").innerText(), /January 1, 2027/i);
     assert.ok(await article.locator('a[href="mailto:support@museterm.app"]').first().isVisible());
   }
   const targets = await page.locator("a[href],img[src]").evaluateAll(links => links.map(link => link.href || link.src));
@@ -56,7 +68,8 @@ async function layout(page, name, width) {
     assert.equal(url.protocol, "file:");
     assert.ok(fs.existsSync(url), name + " broken link " + url.pathname);
     const demoState = /\/(demo|report)\.html$/.test(url.pathname) && /^#(run|repeat|recover)(-lab)?$/.test(url.hash);
-    if (url.hash && !demoState) assert.ok(fs.readFileSync(url,"utf8").includes('id="' + url.hash.slice(1) + '"'), target);
+    const fileURL = url.pathname.endsWith("/") ? new URL("index.html", url) : url;
+    if (url.hash && !demoState) assert.ok(fs.readFileSync(fileURL,"utf8").includes('id="' + url.hash.slice(1) + '"'), target);
   }
   if (output && [1440, 390].includes(width)) {
     await page.screenshot({ path: path.join(output, name + "-" + width + ".png") });
@@ -82,9 +95,21 @@ async function walkthrough(page) {
   await page.goto(pageURL("index"));
   assert.equal(await page.textContent(".mast .brand"), "MuseTerm");
   assert.equal(await page.locator("#sample").count(), 0);
-  assert.ok(await page.locator(".terminalShot img").evaluate(img => img.naturalWidth > 0));
+  await page.locator(".terminalShot img").scrollIntoViewIfNeeded();
+  await page.locator(".terminalShot img").evaluate(img => img.decode());
   assert.match(await page.getAttribute(".terminalShot img", "src"), /-en\.png$/);
   assert.match(await page.getAttribute("video", "src"), /-en\.mp4$/);
+  await page.click('[href="#termbot"]');
+  await page.click('[data-example="compare"]');
+  assert.ok(await page.locator(".botApi").isVisible());
+  assert.match(await page.innerText(".botAnswer"), /port 3001/);
+  await page.click('[data-example="switch"]');
+  assert.ok(await page.locator(".botApi").isVisible());
+  assert.match(await page.innerText(".botAnswer"), /Switched to API/);
+  assert.equal(await page.locator(".botCurrent").innerText(),"1 · API");
+  assert.ok(await page.locator(".botWeb").isHidden());
+  await page.click('[data-example="explain"]');
+  assert.match(await page.innerText(".botQuestion"), /What went wrong here/);
   await page.click("#watch");
   await page.waitForFunction(() => document.querySelector("video").currentTime > 0, null, {timeout:5000});
   assert.equal(await page.locator("video").evaluate(video => video.duration), 24);

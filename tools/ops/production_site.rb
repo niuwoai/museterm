@@ -5,9 +5,9 @@ require_relative "search_metadata"
 module ProductionSite
   ORIGIN = SearchMetadata::ORIGIN
   WIDTHS = [784, 1400, 2240].freeze
-  LOCAL_PAGES = %w[demo.html report.html help-tools.html].freeze
+  LOCAL_PAGES = %w[demo.html report.html help-tools.html tools.html agents.html].freeze
   SCRIPT = "script-src 'self' https://www.googletagmanager.com"
-  CONNECT = "connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com"
+  CONNECT = "connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com https://stats.niuwoai.com/api/send"
   POLICY = "#{SCRIPT}; #{CONNECT}"
   module_function
 
@@ -32,8 +32,9 @@ module ProductionSite
   def responsive_media(html, page)
     sources = WIDTHS.map { |w| "terminal-#{w}.webp #{w}w" }.join(", ")
     hero = page == "index.html"
-    loading = hero ? 'fetchpriority="high"' : 'loading="lazy" width="2240" height="1360"'
-    sizes = hero ? "min(90vw, 1000px)" : "min(90vw, 760px)"
+    loading = 'loading="lazy"'
+    loading += ' width="2240" height="1360"' unless page == "index.html"
+    sizes = page == "index.html" ? "min(90vw, 1000px)" : "min(90vw, 760px)"
     html.gsub!(%r{<img src="(?:\./)?museterm-overview-en.png"}) do |image|
       %Q(#{image} #{loading} decoding="async" srcset="#{sources}" sizes="#{sizes}")
     end
@@ -46,10 +47,11 @@ module ProductionSite
     metadata = SearchMetadata.new(page, html)
     head = metadata.head
     html.gsub!('href="index.html"', 'href="./"')
+    html.gsub!('href="index.html#', 'href="./#')
     html.sub!('<main id="main"', metadata.navigation + '<main id="main"')
     html.sub!('property="og:type" content="website"', 'property="og:type" content="video.other"') if page == SearchMetadata::WATCH
     responsive_media(html, page)
-    unless LOCAL_PAGES.include?(page)
+    unless LOCAL_PAGES.include?(page) || page.start_with?("tool-")
       abort "Unexpected content policy on #{page}" unless html.include?("connect-src 'none'") && html.include?("script-src 'self'")
       html.sub!("connect-src 'none'", CONNECT)
       html.sub!("script-src 'self'", SCRIPT)

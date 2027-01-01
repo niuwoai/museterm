@@ -18,7 +18,7 @@ class SearchMetadata
   SITE = { "@type" => "WebSite", "@id" => "#{HOME}#website", name: "MuseTerm",
            url: HOME, inLanguage: "en", publisher: BRAND }.freeze
   SECTIONS = {
-    "help.html" => "Help center", "ops.html" => "MuseTerm Ops", "policies.html" => "Policies"
+    "tools.html" => "Free developer tools", "help.html" => "Help center", "ops.html" => "MuseTerm Ops", "policies.html" => "Policies"
   }.freeze
 
   def initialize(page, html)
@@ -31,6 +31,7 @@ class SearchMetadata
   end
 
   def section
+    return "tools.html" if @page.start_with?("tool-")
     return "help.html" if @page.start_with?("help-")
     return "ops.html" if %w[demo.html pricing.html].include?(@page)
     "policies.html" if %w[terms.html refunds.html privacy.html].include?(@page)
@@ -61,6 +62,9 @@ class SearchMetadata
     if @page == WATCH
       { "@type" => "VideoObject", name: @heading, description: @desc, contentUrl: VIDEO,
         thumbnailUrl: SCREEN, uploadDate: UPLOADED_AT, duration: "PT24S", inLanguage: "en" }
+    elsif @page.start_with?("tool-")
+      { "@type" => "WebApplication", name: @heading, url: @url, description: @desc,
+        applicationCategory: "DeveloperApplication", operatingSystem: "Web browser", isAccessibleForFree: true }
     elsif @page.start_with?("help-")
       { "@type" => "TechArticle", headline: @heading, description: @desc, url: @url,
         inLanguage: @lang, author: { "@id" => BRAND["@id"] } }
@@ -68,7 +72,7 @@ class SearchMetadata
   end
 
   def structured_data
-    kind = %w[help.html policies.html].include?(@page) ? "CollectionPage" : "WebPage"
+    kind = %w[help.html policies.html tools.html].include?(@page) ? "CollectionPage" : "WebPage"
     data = { "@type" => kind, "@id" => "#{@url}#page", url: @url, name: @name, description: @desc,
              inLanguage: @lang, isPartOf: SITE, mainEntity: entity }.compact
     data[:breadcrumb] = breadcrumb unless @url == HOME

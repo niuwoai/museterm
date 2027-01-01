@@ -24,6 +24,32 @@
     tag.replaceChildren(svg);
   }
 
+  const demo = document.querySelector("#termbot");
+  if (demo) {
+    const examples = {
+      switch: ["Switch to tab 1", "Switched to API. This tab switch stays on your Mac."],
+      explain: [demo.querySelector(".botQuestion").textContent, demo.querySelector(".botAnswer").textContent],
+      compare: ["Compare tabs 1 and 2", "The API in tab 1 is already listening on port 3000. Keep it running and configure the web server in tab 2 to use port 3001."]
+    };
+    demo.querySelector(".botSteps").hidden = false;
+    const buttons = demo.querySelectorAll("[data-example]");
+    for (const button of buttons) {
+      button.addEventListener("click", () => {
+        const key = button.dataset.example;
+        const [question, answer] = examples[key];
+        for (const item of buttons) item.setAttribute("aria-pressed", String(item === button));
+        demo.querySelector(".botQuestion").textContent = question;
+        demo.querySelector(".botAnswer").textContent = answer;
+        const apiOnly = key === "switch";
+        demo.querySelector(".botWeb").hidden = apiOnly;
+        demo.querySelector(".botApi").hidden = key === "explain";
+        const tabs = demo.querySelectorAll(".botTabs span");
+        tabs[0].classList.toggle("botCurrent", apiOnly);
+        tabs[1].classList.toggle("botCurrent", !apiOnly);
+        demo.classList.toggle("comparing", key === "compare");
+      });
+    }
+  }
   const menu = document.querySelector(".menu");
   const recording = document.querySelector("#tour video");
   if (recording) {

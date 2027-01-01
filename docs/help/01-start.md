@@ -12,6 +12,8 @@ Using Homebrew? Run `brew install --cask niuwoai/tap/museterm` from the [officia
 2. Open the disk image, drag MuseTerm into Applications and launch it from there.
 3. The bottom bar asks whether to send a one-time installation count. Choose **Allow and send** or **Don’t send**. Ignoring it sends nothing. Detailed usage statistics are paused. At the shell prompt, type `pwd` and press Return. You should see your current folder. This local session needs no server or AI account.
 
+Want to ask about an error in this tab? [Enable termBot and choose a model](17-termbot.md).
+
 If macOS cannot verify the application, stop and check the source of the download. Send the exact warning to support without sharing account information.
 
 ## Connect to a Linux server

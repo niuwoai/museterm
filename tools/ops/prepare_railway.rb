@@ -22,9 +22,9 @@ abort "Invalid release version" unless version&.match?(/\A\d+\.\d+\.\d+(?:-rc\d+
 end
 Dir.children(public_dir).each do |name|
   file = File.join(public_dir, name)
-  allowed = name.match?(/\.(html|css|png|webp|mp4|js)\z/) || %w[sitemap.xml robots.txt].include?(name)
+  allowed = name.match?(/\.(html|css|png|webp|mp4|js)\z/) || %w[sitemap.xml robots.txt museterm-agents.zip].include?(name)
   abort "Unexpected asset" unless File.file?(file) && !File.symlink?(file) && allowed
-  next if name.end_with?(".mp4", ".png", ".webp")
+  next if name.end_with?(".mp4", ".png", ".webp", ".zip")
   abort "Unexpected private preview data" if File.read(file).match?(%r{creem_test_|creem_claim_|creem\.io/test/|window.creemTestLinks\s*=|/Users/})
 end
 puts "Railway site v#{version} ready"
